@@ -1,6 +1,7 @@
 package kkagong.be.domain.guest.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -16,7 +17,10 @@ import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.UUID;
+import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -28,6 +32,7 @@ import kkagong.be.global.exception.ErrorCode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,10 +40,12 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
@@ -54,11 +61,14 @@ class GuestSessionIntegrationTest {
 
   private static final String SIGNUP_URL = "/api/v1/guests/signup";
   private static final String ME_URL = "/api/v1/guests/me";
+  private static final String FOCUS_SUMMARY_URL = ME_URL + "/focus-summary";
   private static final String TIMER_URL = "/api/v1/timer";
   private static final String TIMER_ACTIONS_URL = TIMER_URL + "/actions";
   private static final String PROFILE_URL = ME_URL + "/profile";
   private static final String TIMER_SETTINGS_URL = ME_URL + "/timer-settings";
   private static final TimerDurations DEFAULT_DURATIONS = new TimerDurations(25, 5, 15);
+  private static final OffsetDateTime FOCUS_SUMMARY_QUERY_TIME =
+      OffsetDateTime.parse("2026-08-03T12:00:00+09:00");
   private static final String COOKIE_NAME = "guestId";
   private static final int THIRTY_DAYS_IN_SECONDS = 30 * 24 * 60 * 60;
 
@@ -80,9 +90,13 @@ class GuestSessionIntegrationTest {
   @MockitoBean
   private Clock timerClock;
 
+  @MockitoSpyBean
+  private DailyFocusRepository dailyFocusRepository;
+
   @BeforeEach
   void clearGuests() {
     when(timerClock.instant()).thenAnswer(invocation -> Instant.now());
+    jdbcTemplate.update("delete from daily_focus");
     jdbcTemplate.update("delete from guest_setting");
     jdbcTemplate.update("delete from guest");
   }
@@ -779,6 +793,100 @@ class GuestSessionIntegrationTest {
   @Test
   void missingCookieReturnsUnauthorized() throws Exception {
     expectUnauthorized(post(ME_URL).secure(true), ErrorCode.UNAUTHORIZED);
+  }
+
+  @Test
+  void focusSummaryRequiresGuestCookie() throws Exception {
+    expectUnauthorized(get(FOCUS_SUMMARY_URL).secure(true), ErrorCode.UNAUTHORIZED);
+  }
+
+  @Test
+  void focusSummaryReturnsTodayAndVisitTotalsForFocusAcrossMidnight() throws Exception {
+    String nickname = "집중누적게스트";
+    Cookie session = signUp(nickname);
+    Long guestId = guestIdOf(nickname);
+
+    // 서울 기준 8월 1일 23:50부터 8월 2일 00:15까지 실행된 집중을 준비한다.
+    Instant startedAt = Instant.parse("2026-08-01T14:50:00Z");
+    long durationMs = 25 * 60_000L;
+    Instant endsAt = startedAt.plusMillis(durationMs);
+    timerStore.update(guestId, current -> new TimerState(UUID.randomUUID(),
+        TimerState.Phase.FOCUS, TimerState.Status.RUNNING, durationMs,
+        startedAt, endsAt, null, DEFAULT_DURATIONS, 0));
+    when(timerClock.instant()).thenReturn(endsAt);
+
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.focusDate").value("2026-08-02"))
+        .andExpect(jsonPath("$.data.todayFocusMs").value(15 * 60_000))
+        .andExpect(jsonPath("$.data.visitFocusMs").value(25 * 60_000));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"SHORT_BREAK, RUNNING", "LONG_BREAK, RUNNING", "FOCUS, PAUSED", "FOCUS, READY"})
+  void focusSummaryReturnsStoredTotalsOutsideRunningFocus(
+      TimerState.Phase phase, TimerState.Status status) throws Exception {
+    String nickname = "집중조회게스트";
+    Cookie session = signUp(nickname);
+    Long guestId = guestIdOf(nickname);
+    Instant now = FOCUS_SUMMARY_QUERY_TIME.toInstant();
+    when(timerClock.instant()).thenReturn(now);
+
+    int storedFocusMs = 12 * 60_000;
+    jdbcTemplate.update("""
+        insert into daily_focus (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
+        values (?, ?, ?, current_timestamp, current_timestamp)
+        """, guestId, FOCUS_SUMMARY_QUERY_TIME.toLocalDate(), storedFocusMs);
+
+    long durationMs = DEFAULT_DURATIONS.durationMs(phase);
+    long elapsedMs = 30_000L;
+    UUID intervalId = status == TimerState.Status.READY ? null : UUID.randomUUID();
+    Instant runningSince = status == TimerState.Status.RUNNING ? now.minusMillis(elapsedMs) : null;
+    Instant endsAt = runningSince == null ? null : runningSince.plusMillis(durationMs);
+    Long pausedRemainingMs = status == TimerState.Status.PAUSED ? durationMs - elapsedMs : null;
+    timerStore.update(guestId, current -> new TimerState(intervalId, phase, status, durationMs,
+        runningSince, endsAt, pausedRemainingMs, DEFAULT_DURATIONS, 0));
+
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todayFocusMs").value(storedFocusMs))
+        .andExpect(jsonPath("$.data.visitFocusMs").value(0));
+  }
+
+  @Test
+  void focusSummaryReturnsZeroWhenDailyFocusRowIsMissing() throws Exception {
+    String nickname = "집중기록없음";
+    Cookie session = signUp(nickname);
+    Long guestId = guestIdOf(nickname);
+    when(timerClock.instant()).thenReturn(FOCUS_SUMMARY_QUERY_TIME.toInstant());
+
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todayFocusMs").value(0))
+        .andExpect(jsonPath("$.data.visitFocusMs").value(0));
+
+    verify(dailyFocusRepository).findById(
+        new DailyFocusId(guestId, FOCUS_SUMMARY_QUERY_TIME.toLocalDate()));
+  }
+
+  @Test
+  void focusSummaryReturnsServerErrorWhenDailyFocusLookupFails() throws Exception {
+    String nickname = "집중조회장애";
+    Cookie session = signUp(nickname);
+    Long guestId = guestIdOf(nickname);
+    when(timerClock.instant()).thenReturn(FOCUS_SUMMARY_QUERY_TIME.toInstant());
+
+    DailyFocusId dailyFocusId = new DailyFocusId(guestId, FOCUS_SUMMARY_QUERY_TIME.toLocalDate());
+    doThrow(new DataAccessResourceFailureException("일별 집중시간 조회 실패"))
+        .when(dailyFocusRepository).findById(dailyFocusId);
+
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.code").value(500))
+        .andExpect(jsonPath("$.message").value(ErrorCode.INTERNAL_SERVER_ERROR.getMessage()))
+        .andExpect(jsonPath("$.data").doesNotExist());
+
+    verify(dailyFocusRepository).findById(dailyFocusId);
   }
 
   @Test

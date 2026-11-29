@@ -12,8 +12,17 @@ public record TimerState(
     Instant endsAt,
     Long pausedRemainingMs,
     TimerDurations appliedDurations, // 집중과 그에 이어지는 휴식에 사용할 길이
-    int completedFocusCount // 현재 주기에서 자연 종료하거나 스킵한 집중 횟수
+    int completedFocusCount, // 현재 주기에서 자연 종료하거나 스킵한 집중 횟수
+    Instant lastSettledAt
 ) {
+
+  public TimerState(UUID intervalId, Phase phase, Status status, long durationMs,
+      Instant runningSince, Instant endsAt, Long pausedRemainingMs, TimerDurations appliedDurations,
+      int completedFocusCount) {
+    // 시작·재개 직후에는 실행을 시작한 시각부터 정산한다.
+    this(intervalId, phase, status, durationMs, runningSince, endsAt, pausedRemainingMs,
+        appliedDurations, completedFocusCount, runningSince);
+  }
 
   public boolean isDue(Instant now) {
     return status == Status.RUNNING && !now.isBefore(endsAt);
