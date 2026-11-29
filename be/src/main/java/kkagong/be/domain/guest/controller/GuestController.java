@@ -9,11 +9,13 @@ import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
+import kkagong.be.domain.guest.dto.response.FocusSummaryResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
 import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
 import kkagong.be.domain.guest.dto.response.TimerSettingsResponse;
 import kkagong.be.domain.guest.enums.SoundCodes;
+import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -39,6 +41,7 @@ public class GuestController {
   private static final String GUEST_TOKEN_COOKIE_NAME = "guestId";
 
   private final GuestService guestService;
+  private final FocusSummaryService focusSummaryService;
 
   @PostMapping("/signup")
   @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -59,6 +62,14 @@ public class GuestController {
     GuestMeResponse guestMeResponse = guestService.getMeAndRenewVisit(guestId);
     addGuestCookie(response, token);
     return ApiResponse.ok(guestMeResponse);
+  }
+
+  @GetMapping("/me/focus-summary")
+  public ApiResponse<FocusSummaryResponse> getFocusSummary(
+      @AuthenticationPrincipal Long guestId) {
+
+    FocusSummaryResponse response = focusSummaryService.getSummary(guestId);
+    return ApiResponse.ok(response);
   }
 
   @PatchMapping("/me/profile")
@@ -101,6 +112,8 @@ public class GuestController {
     TimerSettingsResponse response = guestService.updateTimerSettings(guestId, request);
     return ApiResponse.ok(response);
   }
+
+
 
   private void addGuestCookie(HttpServletResponse response, String token) {
     Cookie cookie = new Cookie(GUEST_TOKEN_COOKIE_NAME, token);
