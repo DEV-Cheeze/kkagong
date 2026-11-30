@@ -3,6 +3,7 @@ package kkagong.be.domain.guest.service;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -28,19 +29,26 @@ public class InMemoryVisitStore {
   }
 
   public Long findDailyFocusByKey(DailyFocusId dailyFocusId) {
-    return getOrLoadDailyFocus(dailyFocusId).totalMs();
+    return dailyFocusMsByKey.compute(dailyFocusId, (id, current) -> {
+      if (current != null && current.persistedMs().isPresent()) {
+        return current;
+      }
+      long dbTotalMs = dailyFocusRepository.findById(id).map(DailyFocus::getTotalFocusMs).orElse(0L);
+      long unpersistedMs = current == null ? 0L : current.unpersistedMs();
+      return new DailyFocusTotal(unpersistedMs, OptionalLong.of(dbTotalMs));
+    }).totalMs();
   }
 
   void addSettledFocus(Long guestId, Map<LocalDate, Long> focusMsByDate) {
     Map<DailyFocusId, DailyFocusTotal> updatedTotals = new HashMap<>();
     long visitTotalMs = findVisitByGuestId(guestId);
 
-    // 자정을 넘겨 여러 날짜를 정산할 때도 기준값을 모두 읽은 뒤 증가분을 반영한다.
+    // 타이머 전환에서는 증가분만 기록한다. DB 기준값은 누적을 조회할 때 합친다.
     for (var entry : focusMsByDate.entrySet()) {
       DailyFocusId id = new DailyFocusId(guestId, entry.getKey());
-      DailyFocusTotal total = getOrLoadDailyFocus(id);
+      DailyFocusTotal total = dailyFocusMsByKey.getOrDefault(id, DailyFocusTotal.EMPTY);
       long addedMs = entry.getValue();
-      updatedTotals.put(id, new DailyFocusTotal(Math.addExact(total.totalMs(), addedMs),
+      updatedTotals.put(id, new DailyFocusTotal(Math.addExact(total.unpersistedMs(), addedMs),
           total.persistedMs()));
       visitTotalMs = Math.addExact(visitTotalMs, addedMs);
     }
@@ -50,13 +58,11 @@ public class InMemoryVisitStore {
     pendingWrites.addAll(updatedTotals.keySet());
   }
 
-  private DailyFocusTotal getOrLoadDailyFocus(DailyFocusId dailyFocusId) {
-    return dailyFocusMsByKey.computeIfAbsent(dailyFocusId, id -> {
-      long dbTotalMs = dailyFocusRepository.findById(id).map(DailyFocus::getTotalFocusMs).orElse(0L);
-      return new DailyFocusTotal(dbTotalMs, dbTotalMs);
-    });
-  }
+  private record DailyFocusTotal(long unpersistedMs, OptionalLong persistedMs) {
+    private static final DailyFocusTotal EMPTY = new DailyFocusTotal(0L, OptionalLong.empty());
 
-  public record DailyFocusTotal(long totalMs, long persistedMs) {
+    long totalMs() {
+      return Math.addExact(persistedMs.orElseThrow(), unpersistedMs);
+    }
   }
 }

@@ -16,11 +16,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
+import kkagong.be.domain.guest.service.FocusSettlementScheduler;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -43,6 +45,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -83,6 +86,12 @@ class GuestSessionIntegrationTest {
 
   @Autowired
   private TaskService taskService;
+
+  @Autowired
+  private FocusSettlementScheduler focusSettlementScheduler;
+
+  @MockitoBean(name = "focusSettlementTaskScheduler")
+  private TaskScheduler focusSettlementTaskScheduler;
 
   @MockitoBean
   private TimerStatePublisher publisher;
@@ -801,6 +810,78 @@ class GuestSessionIntegrationTest {
   }
 
   @Test
+  void pausingTwoFocusRunsSettlesNinetySeconds() throws Exception {
+    String nickname = "일시정지정산";
+    Cookie session = signUp(nickname);
+    Long guestId = guestIdOf(nickname);
+    Instant startedAt = focusStartNextDay();
+    TimerState running = startTimerAt(session, guestId, startedAt);
+
+    when(timerClock.instant()).thenReturn(startedAt.plusSeconds(45));
+    mockMvc.perform(focusActionRequest(TimerAction.PAUSE, running.intervalId()).cookie(session))
+        .andExpect(status().isOk());
+    expectFocusTotals(session, 45_000);
+
+    Instant resumedAt = startedAt.plusSeconds(120);
+    when(timerClock.instant()).thenReturn(resumedAt);
+    mockMvc.perform(focusActionRequest(TimerAction.RESUME, running.intervalId()).cookie(session))
+        .andExpect(status().isOk());
+
+    when(timerClock.instant()).thenReturn(resumedAt.plusSeconds(45));
+    mockMvc.perform(focusActionRequest(TimerAction.PAUSE, running.intervalId()).cookie(session))
+        .andExpect(status().isOk());
+    expectFocusTotals(session, 90_000);
+
+    when(timerClock.instant()).thenReturn(resumedAt.plusSeconds(60));
+    mockMvc.perform(focusActionRequest(TimerAction.PAUSE, running.intervalId()).cookie(session))
+        .andExpect(status().isOk());
+    expectFocusTotals(session, 90_000);
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = TimerAction.class, names = {"STOP", "SKIP"})
+  void endingFocusManuallySettlesOnlyTheRemainingTime(TimerAction action) throws Exception {
+    String nickname = "수동종료정산";
+    Cookie session = signUp(nickname);
+    Long guestId = guestIdOf(nickname);
+    Instant startedAt = focusStartNextDay();
+    TimerState running = startTimerAt(session, guestId, startedAt);
+
+    when(timerClock.instant()).thenReturn(startedAt.plusSeconds(20));
+    focusSettlementScheduler.settleRunningFocus();
+
+    when(timerClock.instant()).thenReturn(startedAt.plusSeconds(45));
+    expectFocusTotals(session, 45_000);
+    mockMvc.perform(focusActionRequest(action, running.intervalId()).cookie(session))
+        .andExpect(status().isOk());
+    expectFocusTotals(session, 45_000);
+
+    when(timerClock.instant()).thenReturn(startedAt.plusSeconds(75));
+    mockMvc.perform(focusActionRequest(action, running.intervalId()).cookie(session))
+        .andExpect(status().isConflict());
+    expectFocusTotals(session, 45_000);
+  }
+
+  @Test
+  void naturalEndSettlesUpToTheScheduledEndOnlyOnce() throws Exception {
+    String nickname = "자연종료정산";
+    Cookie session = signUp(nickname);
+    Long guestId = guestIdOf(nickname);
+    TimerState running = startTimerAt(session, guestId, focusStartNextDay());
+
+    when(timerClock.instant()).thenReturn(running.endsAt().minusSeconds(25));
+    focusSettlementScheduler.settleRunningFocus();
+
+    when(timerClock.instant()).thenReturn(running.endsAt().plusSeconds(10));
+    taskService.finishIfDue(guestId, running.intervalId(), running.endsAt());
+    assertThat(timerStore.find(guestId).orElseThrow().phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
+    expectFocusTotals(session, 25 * 60_000);
+
+    taskService.finishIfDue(guestId, running.intervalId(), running.endsAt());
+    expectFocusTotals(session, 25 * 60_000);
+  }
+
+  @Test
   void focusSummaryReturnsTodayAndVisitTotalsForFocusAcrossMidnight() throws Exception {
     String nickname = "집중누적게스트";
     Cookie session = signUp(nickname);
@@ -979,6 +1060,25 @@ class GuestSessionIntegrationTest {
 
   private MockHttpServletRequestBuilder timerActionRequest(String body) {
     return post(TIMER_ACTIONS_URL).secure(true).contentType(MediaType.APPLICATION_JSON).content(body);
+  }
+
+  private MockHttpServletRequestBuilder focusActionRequest(TimerAction action, UUID intervalId) {
+    return timerActionRequest("""
+        {"action":"%s","intervalId":"%s"}
+        """.formatted(action, intervalId));
+  }
+
+  private static Instant focusStartNextDay() {
+    // 실제 종료 예약은 미래로 두고, 테스트 중에는 주입한 Clock으로 실행 시간을 이동시킨다.
+    var offset = FOCUS_SUMMARY_QUERY_TIME.getOffset();
+    return LocalDate.now(offset).plusDays(1).atTime(12, 0).toInstant(offset);
+  }
+
+  private void expectFocusTotals(Cookie session, int expectedMs) throws Exception {
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todayFocusMs").value(expectedMs))
+        .andExpect(jsonPath("$.data.visitFocusMs").value(expectedMs));
   }
 
   private MockHttpServletRequestBuilder profilePatch(String body) {

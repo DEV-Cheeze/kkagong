@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.timer.dto.request.TimerActionRequest;
 import kkagong.be.domain.timer.dto.response.TimerInfoResponse;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -27,6 +28,7 @@ public class TimerService {
   private final Clock clock;
   private final TaskService taskService;
   private final TimerStatePublisher publisher;
+  private final FocusSettlementService focusSettlementService;
 
   public void action(Long guestId, TimerActionRequest request){
     TimerAction action = request.action();
@@ -111,6 +113,8 @@ public class TimerService {
       if(state.status() == Status.PAUSED) {
         return state;
       }
+
+      focusSettlementService.settle(guestId, now);
 
       // 일시정지 시 잔여시간을 고정하고 적용한 길이와 완료 횟수를 보관한다.
       long remainingMs = Duration.between(now, state.endsAt()).toMillis();
@@ -204,6 +208,8 @@ public class TimerService {
         throw new ErrorException(ErrorCode.INVALID_TIMER_STATE);
       }
 
+      focusSettlementService.settle(guestId, now);
+
       // 중지는 완료 횟수를 유지한 채 같은 구간의 대기로 돌아간다.
       // 다시 시작할 집중은 최신 길이, 휴식은 현재 구간에 적용한 길이를 사용한다.
       TimerState ready = state.phase() == Phase.FOCUS
@@ -266,6 +272,8 @@ public class TimerService {
       if (state.phase() == Phase.FOCUS && state.status() == Status.READY) {
         throw new ErrorException(ErrorCode.INVALID_TIMER_STATE);
       }
+
+      focusSettlementService.settle(guestId, now);
 
       // 새 구간의 종료를 예약하면 같은 게스트의 이전 예약이 교체된다.
       TimerState running = taskService.nextAfterSkip(guestId, state, now);
