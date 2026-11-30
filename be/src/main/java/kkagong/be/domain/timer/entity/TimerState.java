@@ -28,6 +28,11 @@ public record TimerState(
     return status == Status.RUNNING && !now.isBefore(endsAt);
   }
 
+  public TimerState withLastSettledAt(Instant settledAt) {
+    return new TimerState(intervalId, phase, status, durationMs, runningSince, endsAt,
+        pausedRemainingMs, appliedDurations, completedFocusCount, settledAt);
+  }
+
   public TimerState start(UUID newIntervalId, Instant startedAt) {
     long lengthMs = appliedDurations.durationMs(phase);
     // 새 실행 구간을 만들어도 이미 완료한 집중 횟수는 이어간다.
