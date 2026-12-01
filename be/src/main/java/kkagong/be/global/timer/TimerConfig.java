@@ -30,6 +30,14 @@ public class TimerConfig {
   }
 
   @Bean
+  public TaskScheduler focusPersistenceTaskScheduler() {
+    ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+    scheduler.setPoolSize(1);
+    scheduler.setThreadNamePrefix("focus-persistence-");
+    return scheduler;
+  }
+
+  @Bean
   public Clock clock() {
     return Clock.systemUTC();
   }

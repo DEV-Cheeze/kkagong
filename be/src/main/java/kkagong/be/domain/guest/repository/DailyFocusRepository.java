@@ -1,10 +1,30 @@
 package kkagong.be.domain.guest.repository;
 
+import java.time.LocalDate;
+import java.util.List;
+import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
+import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
+import org.springframework.data.repository.query.Param;
 
 public interface DailyFocusRepository extends JpaRepository<DailyFocus, DailyFocusId> {
+
+  @Modifying
+  @Query(value = """
+      INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms)
+      SELECT v."guestId", v."focusDate", v."totalMs"
+      FROM jsonb_to_recordset(CAST(:rowsJson AS jsonb))
+               AS v("guestId" bigint, "focusDate" date, "totalMs" bigint)
+      ON CONFLICT (guest_id, focus_date) DO UPDATE
+          SET total_focus_ms   = EXCLUDED.total_focus_ms,
+              last_modified_at = CURRENT_TIMESTAMP
+      WHERE daily_focus.total_focus_ms < EXCLUDED.total_focus_ms
+    """, nativeQuery = true)
+  int upsertAllDailyFocuses(@Param("rowsJson") String rowsJson);
 
 }

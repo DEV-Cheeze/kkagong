@@ -2,14 +2,19 @@ package kkagong.be.domain.guest.service;
 
 import java.time.LocalDate;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
+import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
+import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -18,7 +23,7 @@ import org.springframework.stereotype.Component;
 public class InMemoryVisitStore {
 
   private final DailyFocusRepository dailyFocusRepository;
-
+  private final InMemoryTimerStore timerStore;
   private final ConcurrentMap<Long, Long> visitsByGuestId = new ConcurrentHashMap<>();
   private final ConcurrentMap<DailyFocusId, DailyFocusTotal> dailyFocusMsByKey =
       new ConcurrentHashMap<>();
@@ -26,6 +31,10 @@ public class InMemoryVisitStore {
 
   public Long findVisitByGuestId(Long guestId) {
     return visitsByGuestId.getOrDefault(guestId, 0L);
+  }
+
+  public Set<DailyFocusId> pendingWritesGuestIds() {
+    return Set.copyOf(pendingWrites);
   }
 
   public Long findDailyFocusByKey(DailyFocusId dailyFocusId) {
@@ -56,6 +65,43 @@ public class InMemoryVisitStore {
     dailyFocusMsByKey.putAll(updatedTotals);
     visitsByGuestId.put(guestId, visitTotalMs);
     pendingWrites.addAll(updatedTotals.keySet());
+  }
+
+  public Optional<DailyFocusSaveSnapshot> selectPersistItems(DailyFocusId dailyFocusId){
+    var dailyFocus = dailyFocusMsByKey.get(dailyFocusId);
+    if(dailyFocus == null || dailyFocus.unpersistedMs == 0){
+      pendingWrites.remove(dailyFocusId);
+      return Optional.empty();
+    }
+
+    long oldUnpersistedMs = dailyFocus.unpersistedMs();
+    long totalMsToSave = findDailyFocusByKey(dailyFocusId);
+
+    FocusQueryJson queryRow = new FocusQueryJson(dailyFocusId.getGuestId(), dailyFocusId.getFocusDate(), totalMsToSave);
+
+    return Optional.of(new DailyFocusSaveSnapshot(dailyFocusId ,queryRow, oldUnpersistedMs));
+  }
+
+  public void applyChangesToMemory(List<DailyFocusSaveSnapshot> dailyFocusSaveSnapshots) {
+    for(var snapshot : dailyFocusSaveSnapshots){
+      var id = snapshot.id();
+      timerStore.readLocked(id.getGuestId(), ignored -> {
+        var latestDailyFocus = dailyFocusMsByKey.get(snapshot.id());
+        if(latestDailyFocus == null){
+          return null;
+        }
+
+        long remainingMs = Math.max(0L, latestDailyFocus.unpersistedMs() - snapshot.oldUnpersistedMs());
+
+        dailyFocusMsByKey.put(snapshot.id(),
+            new DailyFocusTotal(remainingMs, OptionalLong.of(snapshot.queryRow().totalMs())));
+
+        if(remainingMs == 0L) {
+          pendingWrites.remove(snapshot.id());
+        }
+        return null;
+      });
+    }
   }
 
   private record DailyFocusTotal(long unpersistedMs, OptionalLong persistedMs) {
