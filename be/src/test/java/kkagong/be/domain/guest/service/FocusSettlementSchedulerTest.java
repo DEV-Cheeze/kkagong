@@ -1,6 +1,7 @@
 package kkagong.be.domain.guest.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -19,6 +20,10 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
@@ -29,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.dao.QueryTimeoutException;
 
@@ -150,6 +156,70 @@ class FocusSettlementSchedulerTest {
 
     verify(chunkWriter).saveChunk(List.of(snapshot(UNPERSISTED_MS + ADDITIONAL_MS)));
     assertThat(visitStore.pendingWritesGuestIds()).isEmpty();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(ScheduledSave.class)
+  @DisplayName("진행 중인 배치가 메모리 반영까지 마친 뒤 종료 저장을 시작한다")
+  void shutdownWaitsForScheduledSave(ScheduledSave scheduledSave) throws Exception {
+    Runnable batch = scheduler::persistPendingFocus;
+    if (scheduledSave == ScheduledSave.RETRY) {
+      doThrow(statementTimeout()).when(chunkWriter).saveChunk(anyList());
+      scheduler.persistPendingFocus();
+      when(clock.instant()).thenReturn(START_AT.plusSeconds(60));
+      batch = scheduler::retryPendingFocus;
+    }
+
+    CountDownLatch batchReachedDatabase = new CountDownLatch(1);
+    CountDownLatch allowBatchCommit = new CountDownLatch(1);
+    doAnswer(invocation -> Optional.of(invocation.getArgument(0)))
+        .when(chunkWriter).saveChunk(anyList());
+    doAnswer(invocation -> {
+      batchReachedDatabase.countDown();
+      assertThat(allowBatchCommit.await(5, TimeUnit.SECONDS)).isTrue();
+      return Optional.of(invocation.getArgument(0));
+    }).when(chunkWriter).saveChunk(List.of(snapshot(UNPERSISTED_MS)));
+
+    FocusShutdownLifecycle lifecycle = new FocusShutdownLifecycle(scheduler);
+    lifecycle.start();
+    AtomicReference<Thread> shutdownThread = new AtomicReference<>();
+
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      try {
+        var batchResult = executor.submit(batch);
+        assertThat(batchReachedDatabase.await(5, TimeUnit.SECONDS)).isTrue();
+        settleFocus(ADDITIONAL_MS);
+
+        var shutdownResult = executor.submit(() -> {
+          shutdownThread.set(Thread.currentThread());
+          lifecycle.stop();
+        });
+        await().atMost(Duration.ofSeconds(2)).until(() -> {
+          Thread thread = shutdownThread.get();
+          return thread != null && thread.getState() == Thread.State.TIMED_WAITING;
+        });
+        assertThat(shutdownResult.isDone()).isFalse();
+        verify(chunkWriter, times(scheduledSave == ScheduledSave.RETRY ? 2 : 1))
+            .saveChunk(anyList());
+
+        allowBatchCommit.countDown();
+        batchResult.get(5, TimeUnit.SECONDS);
+        shutdownResult.get(5, TimeUnit.SECONDS);
+      } finally {
+        allowBatchCommit.countDown();
+      }
+    }
+
+    // 앞선 커밋을 반영했으므로 마지막 저장의 미저장분은 새로 정산한 10초다.
+    verify(chunkWriter).saveChunk(List.of(new DailyFocusSaveSnapshot(
+        FOCUS_ID, new FocusQueryJson(GUEST_ID, FOCUS_DATE, UNPERSISTED_MS + ADDITIONAL_MS),
+        ADDITIONAL_MS)));
+    assertThat(visitStore.pendingWritesGuestIds()).isEmpty();
+    assertThat(visitStore.findAllRetryIds()).isEmpty();
+  }
+
+  private enum ScheduledSave {
+    REGULAR, RETRY
   }
 
   private Instant failThroughNinthRetry() {
