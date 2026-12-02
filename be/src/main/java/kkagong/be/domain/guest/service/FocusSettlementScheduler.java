@@ -13,6 +13,8 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
@@ -35,6 +37,7 @@ public class FocusSettlementScheduler {
   private static final long RETRY_INTERVAL_MS = 60_000L;
   private static final long PERSIST_INTERVAL_MS = 3_600_000L;
   private static final int PERSIST_CHUNK_SIZE = 100;
+  private static final BooleanSupplier WITHOUT_DEADLINE = () -> true;
   private static final Set<String> RETRYABLE_SQL_STATES = Set.of(
       "08000", "08001", "08003", "08006", "08007",
       "40001", "40003", "40P01", "55P03",
@@ -51,11 +54,14 @@ public class FocusSettlementScheduler {
   @Scheduled(fixedRate = INTERVAL_MS, initialDelay = INTERVAL_MS,
       scheduler = "focusSettlementTaskScheduler")
   public void settleRunningFocus() {
-    settleRunningFocus(clock.instant());
+    settleRunningFocus(clock.instant(), WITHOUT_DEADLINE);
   }
 
-  private void settleRunningFocus(Instant at) {
+  private void settleRunningFocus(Instant at, BooleanSupplier hasTimeLeft) {
     for (Long guestId : timerStore.runningFocusGuestIds()) {
+      if (!hasTimeLeft.getAsBoolean()) {
+        break;
+      }
       try {
         // 스냅샷을 만든 뒤 상태가 바뀌었는지는 settle()이 게스트 락 안에서 다시 확인한다.
         focusSettlementService.settle(guestId, at);
@@ -79,11 +85,10 @@ public class FocusSettlementScheduler {
       List<DailyFocusSaveSnapshot> snapshots = getSnapshots(visitStore.pendingWritesGuestIds()
           .stream()
           .filter(v -> !retryIds.contains(v))
-          .toList()
-      );
+          .toList(), WITHOUT_DEADLINE);
       //락 해제
       //DB 저장 (청크)
-      persistChunks(snapshots);
+      persistChunks(snapshots, WITHOUT_DEADLINE);
     }finally {
       persistenceLock.unlock();
     }
@@ -96,8 +101,9 @@ public class FocusSettlementScheduler {
     }
     try {
       Instant now = clock.instant();
-      List<DailyFocusSaveSnapshot> snapshots = getSnapshots(visitStore.findDueRetryIds(now));
-      persistChunks(snapshots);
+      List<DailyFocusSaveSnapshot> snapshots =
+          getSnapshots(visitStore.findDueRetryIds(now), WITHOUT_DEADLINE);
+      persistChunks(snapshots, WITHOUT_DEADLINE);
     } finally {
       persistenceLock.unlock();
     }
@@ -105,25 +111,49 @@ public class FocusSettlementScheduler {
   }
 
   public void flushOnShutdown() throws InterruptedException {
-    if(!persistenceLock.tryLock(5, TimeUnit.SECONDS)) {
-      log.warn("종료 저장 건너뜀. 진행 중인 배치의 락 대기 시간 초과");
+    flushOnShutdown(System::nanoTime);
+  }
+
+  void flushOnShutdown(LongSupplier nanoTime) throws InterruptedException {
+    long deadline = nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(10);
+    BooleanSupplier hasTimeLeft = () -> deadline - nanoTime.getAsLong() > 0;
+
+    long lockWaitNanos = Math.min(
+        TimeUnit.SECONDS.toNanos(5), deadline - nanoTime.getAsLong());
+
+    if (lockWaitNanos <= 0
+        || !persistenceLock.tryLock(lockWaitNanos, TimeUnit.NANOSECONDS)) {
+      log.warn("종료 저장 건너뜀. 저장 락 대기 시간 초과");
       return;
     }
-    try{
-      settleRunningFocus(clock.instant());
-      List<DailyFocusSaveSnapshot> snapshots = getSnapshots(visitStore.pendingWritesGuestIds());
-      persistChunks(snapshots);
-    }finally {
+
+    try {
+      settleRunningFocus(clock.instant(), hasTimeLeft);
+      var snapshots = getSnapshots(visitStore.pendingWritesGuestIds(), hasTimeLeft);
+      persistChunks(snapshots, hasTimeLeft);
+
+      if (!hasTimeLeft.getAsBoolean()) {
+        log.warn("종료 저장 시간 예산 소진");
+      }
+    } finally {
       persistenceLock.unlock();
     }
   }
 
-  private List<DailyFocusSaveSnapshot> getSnapshots(Collection<DailyFocusId> ids){
+  private List<DailyFocusSaveSnapshot> getSnapshots(
+      Collection<DailyFocusId> ids, BooleanSupplier hasTimeLeft) {
 
     List<DailyFocusSaveSnapshot> snapshots = new ArrayList<>();
     for(DailyFocusId id : ids) {
+      if (!hasTimeLeft.getAsBoolean()) {
+        break;
+      }
       //변경 대상 일괄 검색
       timerStore.readLocked(id.getGuestId(), ignored -> {
+        // 게스트 락을 기다리는 중에 마감이 지났다면 DB 조회를 시작하지 않는다.
+        if (!hasTimeLeft.getAsBoolean()) {
+          return null;
+        }
         try {
           visitStore.selectPersistItems(id).ifPresentOrElse(snapshots::add, () -> visitStore.clearRetryableFailure(id));
         } catch (DataAccessException | TransactionException ex) {
@@ -137,8 +167,12 @@ public class FocusSettlementScheduler {
     return snapshots;
   }
 
-  private void persistChunks(List<DailyFocusSaveSnapshot> snapshots) {
+  private void persistChunks(
+      List<DailyFocusSaveSnapshot> snapshots, BooleanSupplier hasTimeLeft) {
     for(int start = 0; start < snapshots.size(); start += PERSIST_CHUNK_SIZE) {
+      if (!hasTimeLeft.getAsBoolean()) {
+        break;
+      }
       int end = Math.min(start + PERSIST_CHUNK_SIZE, snapshots.size());
       var chunk = snapshots.subList(start, end);
 

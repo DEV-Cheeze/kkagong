@@ -17,12 +17,15 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
@@ -216,6 +219,48 @@ class FocusSettlementSchedulerTest {
         ADDITIONAL_MS)));
     assertThat(visitStore.pendingWritesGuestIds()).isEmpty();
     assertThat(visitStore.findAllRetryIds()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("종료 마감이 지나면 커밋된 청크만 메모리에 반영하고 다음 청크는 저장하지 않는다")
+  void shutdownDeadlineKeepsCommittedChunkAndSkipsNextChunk() throws InterruptedException {
+    // 기존 키 하나에 100개를 추가해 100건과 1건짜리 청크를 만든다.
+    timerStore.readLocked(GUEST_ID, ignored -> {
+      for (int day = 1; day <= 100; day++) {
+        visitStore.addSettledFocus(GUEST_ID, Map.of(FOCUS_DATE.minusDays(day), UNPERSISTED_MS));
+      }
+      return null;
+    });
+    Set<DailyFocusId> originalIds = visitStore.pendingWritesGuestIds();
+    Set<DailyFocusId> committedIds = new HashSet<>();
+    AtomicLong nanoTime = new AtomicLong();
+
+    when(chunkWriter.saveChunk(anyList())).thenAnswer(invocation -> {
+      List<DailyFocusSaveSnapshot> chunk = invocation.getArgument(0);
+      chunk.forEach(snapshot -> committedIds.add(snapshot.id()));
+      nanoTime.set(TimeUnit.SECONDS.toNanos(10));
+      return Optional.of(chunk);
+    });
+
+    scheduler.flushOnShutdown(nanoTime::get);
+
+    verify(chunkWriter).saveChunk(anyList());
+    assertThat(committedIds).hasSize(100);
+    Set<DailyFocusId> skippedIds = new HashSet<>(originalIds);
+    skippedIds.removeAll(committedIds);
+    assertThat(skippedIds).hasSize(1);
+    assertThat(visitStore.pendingWritesGuestIds()).containsExactlyInAnyOrderElementsOf(skippedIds);
+
+    // 이미 커밋된 키를 다시 정산하면 새로 추가된 시간만 미저장분으로 잡힌다.
+    DailyFocusId committedId = committedIds.iterator().next();
+    timerStore.readLocked(GUEST_ID, ignored -> {
+      visitStore.addSettledFocus(GUEST_ID, Map.of(committedId.getFocusDate(), ADDITIONAL_MS));
+      assertThat(visitStore.selectPersistItems(committedId)).hasValueSatisfying(snapshot -> {
+        assertThat(snapshot.oldUnpersistedMs()).isEqualTo(ADDITIONAL_MS);
+        assertThat(snapshot.queryRow().totalMs()).isEqualTo(UNPERSISTED_MS + ADDITIONAL_MS);
+      });
+      return null;
+    });
   }
 
   private enum ScheduledSave {
