@@ -1,5 +1,6 @@
 package kkagong.be.domain.guest.service;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTimeoutException;
@@ -37,6 +38,7 @@ public class FocusSettlementScheduler {
   private static final long RETRY_INTERVAL_MS = 60_000L;
   private static final long PERSIST_INTERVAL_MS = 3_600_000L;
   private static final int PERSIST_CHUNK_SIZE = 100;
+  private static final String BATCH_DURATION_METRIC = "focus.persistence.batch.duration";
   private static final BooleanSupplier WITHOUT_DEADLINE = () -> true;
   private static final Set<String> RETRYABLE_SQL_STATES = Set.of(
       "08000", "08001", "08003", "08006", "08007",
@@ -48,6 +50,7 @@ public class FocusSettlementScheduler {
   private final FocusSettlementService focusSettlementService;
   private final Clock clock;
   private final ChunkWriter chunkWriter;
+  private final MeterRegistry meterRegistry;
 
   private final ReentrantLock persistenceLock = new ReentrantLock(); //재진입 가능 락 걸기
 
@@ -79,17 +82,17 @@ public class FocusSettlementScheduler {
     }
 
     try {
-      //락 걸기
-      //제외할 retryId 선별
-      Set<DailyFocusId> retryIds = visitStore.findAllRetryIds();
-      List<DailyFocusSaveSnapshot> snapshots = getSnapshots(visitStore.pendingWritesGuestIds()
-          .stream()
-          .filter(v -> !retryIds.contains(v))
-          .toList(), WITHOUT_DEADLINE);
-      //락 해제
-      //DB 저장 (청크)
-      persistChunks(snapshots, WITHOUT_DEADLINE);
-    }finally {
+      meterRegistry.timer(BATCH_DURATION_METRIC, "kind", "regular").record(() -> {
+        Set<DailyFocusId> retryIds = visitStore.findAllRetryIds();
+        List<DailyFocusSaveSnapshot> snapshots = getSnapshots(visitStore.pendingWritesGuestIds()
+            .stream()
+            .filter(v -> !retryIds.contains(v))
+            .toList(), WITHOUT_DEADLINE);
+        persistChunks(snapshots, WITHOUT_DEADLINE);
+        // 정기 저장 결과를 반영한 뒤에도 상한을 넘는 미저장분만 정리한다.
+        visitStore.trimPendingWrites();
+      });
+    } finally {
       persistenceLock.unlock();
     }
   }
@@ -100,10 +103,12 @@ public class FocusSettlementScheduler {
       return;
     }
     try {
-      Instant now = clock.instant();
-      List<DailyFocusSaveSnapshot> snapshots =
-          getSnapshots(visitStore.findDueRetryIds(now), WITHOUT_DEADLINE);
-      persistChunks(snapshots, WITHOUT_DEADLINE);
+      meterRegistry.timer(BATCH_DURATION_METRIC, "kind", "retry").record(() -> {
+        Instant now = clock.instant();
+        List<DailyFocusSaveSnapshot> snapshots =
+            getSnapshots(visitStore.findDueRetryIds(now), WITHOUT_DEADLINE);
+        persistChunks(snapshots, WITHOUT_DEADLINE);
+      });
     } finally {
       persistenceLock.unlock();
     }
@@ -243,10 +248,7 @@ public class FocusSettlementScheduler {
         .filter(id -> !saved.contains(id))
         .toList();
 
-    skippedIds.forEach(id -> {
-      visitStore.clearRetryableFailure(id);
-      visitStore.removePendingWritesById(id);
-    });
+    skippedIds.forEach(visitStore::discardFocusForMissingGuest);
   }
 
 }

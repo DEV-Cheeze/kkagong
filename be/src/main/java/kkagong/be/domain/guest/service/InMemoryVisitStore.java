@@ -4,8 +4,10 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -30,21 +32,41 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class InMemoryVisitStore {
 
+  private static final int MAX_PENDING_WRITES = 1_000;
+
   private final DailyFocusRepository dailyFocusRepository;
   private final InMemoryTimerStore timerStore;
   private final ConcurrentMap<Long, Long> visitsByGuestId = new ConcurrentHashMap<>();
   private final ConcurrentMap<DailyFocusId, DailyFocusTotal> dailyFocusMsByKey =
       new ConcurrentHashMap<>();
-  private final Set<DailyFocusId> pendingWrites = ConcurrentHashMap.newKeySet();
+  private final LinkedHashMap<DailyFocusId, Instant> pendingWrites = new LinkedHashMap<>();
   private final ConcurrentHashMap<DailyFocusId, RetryState> retryFocusById = new ConcurrentHashMap<>();
 
+  private final Object pendingWritesLock = new Object();
+
   private final MeterRegistry meterRegistry;
+
+  int pendingWriteCount() {
+    synchronized (pendingWritesLock) {
+      return pendingWrites.size();
+    }
+  }
+
+  Optional<Instant> oldestPendingSince() {
+    synchronized (pendingWritesLock) {
+      var oldest = pendingWrites.firstEntry();
+      return oldest == null ? Optional.empty() : Optional.of(oldest.getValue());
+    }
+  }
+
   public Long findVisitByGuestId(Long guestId) {
     return visitsByGuestId.getOrDefault(guestId, 0L);
   }
 
   public Set<DailyFocusId> pendingWritesGuestIds() {
-    return Set.copyOf(pendingWrites);
+    synchronized (pendingWritesLock) {
+      return Set.copyOf(pendingWrites.keySet());
+    }
   }
 
   public List<DailyFocusId> findDueRetryIds(Instant now){
@@ -60,7 +82,9 @@ public class InMemoryVisitStore {
   }
 
   public void removePendingWritesById(DailyFocusId dailyFocusId) {
-    pendingWrites.remove(dailyFocusId);
+    synchronized (pendingWritesLock) {
+      pendingWrites.remove(dailyFocusId);
+    }
   }
 
   public Long findDailyFocusByKey(DailyFocusId dailyFocusId) {
@@ -90,13 +114,14 @@ public class InMemoryVisitStore {
 
     dailyFocusMsByKey.putAll(updatedTotals);
     visitsByGuestId.put(guestId, visitTotalMs);
-    pendingWrites.addAll(updatedTotals.keySet());
+
+    saveAllPendingWrites(updatedTotals.keySet());
   }
 
   public Optional<DailyFocusSaveSnapshot> selectPersistItems(DailyFocusId dailyFocusId){
     var dailyFocus = dailyFocusMsByKey.get(dailyFocusId);
     if(dailyFocus == null || dailyFocus.unpersistedMs == 0){
-      pendingWrites.remove(dailyFocusId);
+      removePendingWritesById(dailyFocusId);
       return Optional.empty();
     }
 
@@ -123,7 +148,7 @@ public class InMemoryVisitStore {
             new DailyFocusTotal(remainingMs, OptionalLong.of(snapshot.queryRow().totalMs())));
 
         if(remainingMs == 0L) {
-          pendingWrites.remove(snapshot.id());
+          removePendingWritesById(snapshot.id());
         }
         return null;
       });
@@ -155,6 +180,61 @@ public class InMemoryVisitStore {
         dailyFocusId.getGuestId(), dailyFocusId.getFocusDate());
   }
 
+  public void clearRetryableFailure(DailyFocusId dailyFocusId) {
+    retryFocusById.remove(dailyFocusId);
+  }
+
+  void discardFocusForMissingGuest(DailyFocusId dailyFocusId) {
+    timerStore.readLocked(dailyFocusId.getGuestId(), ignored -> {
+      removePendingWritesById(dailyFocusId);
+      clearRetryableFailure(dailyFocusId);
+      dailyFocusMsByKey.remove(dailyFocusId);
+      return null;
+    });
+  }
+
+  private void saveAllPendingWrites(Collection<DailyFocusId> ids) {
+    synchronized (pendingWritesLock) {
+      Instant pendingSince = Instant.ofEpochMilli(meterRegistry.config().clock().wallTime());
+      for (DailyFocusId id : ids) {
+        pendingWrites.putIfAbsent(id, pendingSince);
+      }
+    }
+  }
+
+  void trimPendingWrites() {
+    while (true) {
+      DailyFocusId oldestId;
+      synchronized (pendingWritesLock) {
+        if (pendingWrites.size() <= MAX_PENDING_WRITES) {
+          return;
+        }
+        oldestId = pendingWrites.firstEntry().getKey();
+      }
+
+      // 대기 맵 락을 먼저 풀어 두 락을 항상 게스트 락 → 대기 맵 락 순서로 잡는다.
+      Long discardedMs = timerStore.readLocked(oldestId.getGuestId(), ignored -> {
+        synchronized (pendingWritesLock) {
+          if (pendingWrites.size() <= MAX_PENDING_WRITES
+              || !oldestId.equals(pendingWrites.firstEntry().getKey())) {
+            return null;
+          }
+          pendingWrites.pollFirstEntry();
+        }
+        // 같은 게스트의 다음 정산은 정리가 끝난 뒤 새 대기 항목으로 등록된다.
+        retryFocusById.remove(oldestId);
+        DailyFocusTotal discarded = dailyFocusMsByKey.remove(oldestId);
+        return discarded == null ? 0L : discarded.unpersistedMs();
+      });
+
+      if (discardedMs != null) {
+        meterRegistry.counter("focus.persistence.buffer.evicted").increment();
+        log.warn("집중시간 미저장 버퍼 초과 guestId={} focusDate={} discardedMs={}",
+            oldestId.getGuestId(), oldestId.getFocusDate(), discardedMs);
+      }
+    }
+  }
+
   private void stopPendingFocusSave(DailyFocusId dailyFocusId, OptionalLong attemptedUnpersistedMs) {
     timerStore.readLocked(dailyFocusId.getGuestId(), ignored -> {
       long latestUnpersistedMs =
@@ -162,17 +242,13 @@ public class InMemoryVisitStore {
       // 청크 저장 중 추가로 정산된 시간이 있으면 다음 정기 배치 대상으로 남긴다.
       if (attemptedUnpersistedMs.isEmpty()
           || latestUnpersistedMs <= attemptedUnpersistedMs.getAsLong()) {
-        pendingWrites.remove(dailyFocusId);
+        removePendingWritesById(dailyFocusId);
+        dailyFocusMsByKey.remove(dailyFocusId);
       }
       retryFocusById.remove(dailyFocusId);
       return null;
     });
   }
-
-  public void clearRetryableFailure(DailyFocusId dailyFocusId) {
-    retryFocusById.remove(dailyFocusId);
-  }
-
 
   private record DailyFocusTotal(long unpersistedMs, OptionalLong persistedMs) {
     private static final DailyFocusTotal EMPTY = new DailyFocusTotal(0L, OptionalLong.empty());
