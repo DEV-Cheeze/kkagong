@@ -1,23 +1,28 @@
 package kkagong.be.domain.guest.service;
 
-import jakarta.transaction.Transactional;
+import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTimeoutException;
+import java.sql.SQLTransientException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
-import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
-import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
-import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionException;
-import tools.jackson.databind.ObjectMapper;
 
 @Slf4j
 @Component
@@ -25,8 +30,13 @@ import tools.jackson.databind.ObjectMapper;
 public class FocusSettlementScheduler {
 
   private static final long INTERVAL_MS = 60_000L;
+  private static final long RETRY_INTERVAL_MS = 60_000L;
   private static final long PERSIST_INTERVAL_MS = 3_600_000L;
   private static final int PERSIST_CHUNK_SIZE = 100;
+  private static final Set<String> RETRYABLE_SQL_STATES = Set.of(
+      "08000", "08001", "08003", "08006", "08007",
+      "40001", "40003", "40P01", "55P03",
+      "53300", "57P01", "57P02", "57P03", "57P05");
 
   private final InMemoryTimerStore timerStore;
   private final InMemoryVisitStore visitStore;
@@ -52,19 +62,46 @@ public class FocusSettlementScheduler {
       scheduler = "focusPersistenceTaskScheduler")
   public void persistPendingFocus() {
     //락 걸기
-    List<DailyFocusSaveSnapshot> snapshots = new ArrayList<>();
-    for(DailyFocusId id : visitStore.pendingWritesGuestIds()) {
-      //변경 대상 일괄 검색
-      try {
-        timerStore.readLocked(id.getGuestId(), ignored ->
-          visitStore.selectPersistItems(id)
-        ).ifPresent(snapshots::add);
-      } catch (DataAccessException ex) {
-        log.warn("집중시간 DB 기준값 조회 실패 id={}", id, ex);
-      }
-    }
+    //제외할 retryId 선별
+    Set<DailyFocusId> retryIds = visitStore.findAllRetryIds();
+    List<DailyFocusSaveSnapshot> snapshots = getSnapshots(visitStore.pendingWritesGuestIds()
+        .stream()
+        .filter(v -> !retryIds.contains(v))
+        .toList()
+    );
     //락 해제
     //DB 저장 (청크)
+    persistChunks(snapshots);
+  }
+
+  @Scheduled(fixedDelay = RETRY_INTERVAL_MS, scheduler = "focusPersistenceTaskScheduler")
+  public void retryPendingFocus() {
+    Instant now = clock.instant();
+    List<DailyFocusSaveSnapshot> snapshots = getSnapshots(visitStore.findDueRetryIds(now));
+    persistChunks(snapshots);
+    // dueIds의 최신 누적값으로 스냅샷을 만들고 청크별로 저장
+  }
+
+  private List<DailyFocusSaveSnapshot> getSnapshots(Collection<DailyFocusId> ids){
+
+    List<DailyFocusSaveSnapshot> snapshots = new ArrayList<>();
+    for(DailyFocusId id : ids) {
+      //변경 대상 일괄 검색
+      timerStore.readLocked(id.getGuestId(), ignored -> {
+        try {
+          visitStore.selectPersistItems(id).ifPresentOrElse(snapshots::add, () -> visitStore.clearRetryableFailure(id));
+        } catch (DataAccessException | TransactionException ex) {
+          log.warn("집중시간 DB 기준값 조회 실패 id={}", id, ex);
+          recordPersistenceFailure(id, clock.instant(), OptionalLong.empty(), isRetryable(ex));
+        }
+        return null;
+      });
+    }
+
+    return snapshots;
+  }
+
+  private void persistChunks(List<DailyFocusSaveSnapshot> snapshots) {
     for(int start = 0; start < snapshots.size(); start += PERSIST_CHUNK_SIZE) {
       int end = Math.min(start + PERSIST_CHUNK_SIZE, snapshots.size());
       var chunk = snapshots.subList(start, end);
@@ -73,14 +110,73 @@ public class FocusSettlementScheduler {
       try {
         saved = chunkWriter.saveChunk(chunk).orElseGet(List::of);
       } catch (DataAccessException | TransactionException ex) {
+        Instant now = clock.instant();
         log.warn("집중시간 청크 저장 실패 start={}, end={}", start, end, ex);
+        boolean retryable = isRetryable(ex);
+        chunk.forEach(snapshot -> recordPersistenceFailure(snapshot.id(), now,
+            OptionalLong.of(snapshot.oldUnpersistedMs()), retryable));
         continue;
       }
 
       //변경사항 메모리에 다시 적재 (락 필요)
       visitStore.applyChangesToMemory(saved);
       //락 해제
+      //재시도도 저장되었다면 재시도 목록에서 지우기
+      saved.forEach(v -> visitStore.clearRetryableFailure(v.id()));
+      //적재 이후 chunk에는 있는데 saved에 없는 id들을 pendingWrites에서 없애기
+      Set<DailyFocusId> savedToSetId = saved.stream().map(DailyFocusSaveSnapshot::id).collect(Collectors.toSet());
+      List<DailyFocusId> chunkToSetId = chunk.stream().map(DailyFocusSaveSnapshot::id).toList();
+
+      clearPendingFocusSave(savedToSetId, chunkToSetId);
     }
+  }
+
+  private void recordPersistenceFailure(
+      DailyFocusId id, Instant failedAt, OptionalLong attemptedUnpersistedMs, boolean retryable) {
+    if (retryable) {
+      visitStore.recordRetryableFailure(id, failedAt, attemptedUnpersistedMs);
+    } else {
+      visitStore.recordNonRetryableFailure(id, attemptedUnpersistedMs);
+    }
+  }
+
+  private static boolean isRetryable(Throwable failure) {
+    boolean retryableException = false;
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      // 연결 예외로 감싸진 인증·제약 오류도 DB가 반환한 SQLSTATE를 기준으로 분류한다.
+      if (cause instanceof SQLException sqlException) {
+        String sqlState = sqlException.getSQLState();
+        if ("57014".equals(sqlState)) {
+          // PostgreSQL은 명시적 취소에도 같은 코드를 쓰므로 JDBC 원인에서 타임아웃을 확인한다.
+          String message = sqlException.getMessage();
+          return sqlException instanceof SQLTimeoutException
+              || (message != null && message.lines().findFirst().orElse("")
+                  .endsWith("canceling statement due to statement timeout"));
+        }
+        if (sqlState != null && !sqlState.isBlank()) {
+          return RETRYABLE_SQL_STATES.contains(sqlState);
+        }
+      }
+      if (cause instanceof TransientDataAccessException
+          || cause instanceof RecoverableDataAccessException
+          || cause instanceof SQLTransientException
+          || cause instanceof SQLRecoverableException) {
+        retryableException = true;
+      }
+    }
+    return retryableException;
+  }
+
+  private void clearPendingFocusSave(Set<DailyFocusId> saved, List<DailyFocusId> chunkIds){
+
+    List<DailyFocusId> skippedIds = chunkIds.stream()
+        .filter(id -> !saved.contains(id))
+        .toList();
+
+    skippedIds.forEach(id -> {
+      visitStore.clearRetryableFailure(id);
+      visitStore.removePendingWritesById(id);
+    });
   }
 
 }
