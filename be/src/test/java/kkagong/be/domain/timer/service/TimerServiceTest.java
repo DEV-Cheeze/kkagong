@@ -20,6 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerSettings;
@@ -45,10 +46,12 @@ class TimerServiceTest {
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
   private final GuestSettingRepository guestSettingRepository = mock(GuestSettingRepository.class);
   private final TimerStatePublisher publisher = mock(TimerStatePublisher.class);
+  private final FocusSettlementService focusSettlementService = mock(FocusSettlementService.class);
   private final TaskService taskService =
-      new TaskService(store, clock, publisher, guestSettingRepository, taskManager);
+      new TaskService(store, clock, publisher, guestSettingRepository, taskManager,
+          focusSettlementService);
   private final TimerService service =
-      new TimerService(store, taskManager, clock, taskService, publisher);
+      new TimerService(store, taskManager, clock, taskService, publisher, focusSettlementService);
 
   @BeforeEach
   void useDefaultTimerSettings() {

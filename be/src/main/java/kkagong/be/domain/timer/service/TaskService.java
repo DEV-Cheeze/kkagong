@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.TimerSettingsChanged;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerDurations;
@@ -31,6 +32,7 @@ public class TaskService {
   private final TimerStatePublisher publisher;
   private final GuestSettingRepository guestSettingRepository;
   private final TimerTaskManager taskManager;
+  private final FocusSettlementService focusSettlementService;
 
   public void scheduleEndTask(Long guestId, TimerState running) {
     // 예약 당시의 구간 ID와 종료 시각으로 실행 시점의 상태를 검증한다.
@@ -59,6 +61,8 @@ public class TaskService {
   }
 
   public TimerState nextAfterNaturalEnd(Long guestId, TimerState current) {
+    focusSettlementService.settle(guestId, current.endsAt());
+
     // 자연 종료 시 최신 자동 전환 설정과 다음 집중에 쓸 길이를 읽는다.
     TimerSettings settings = readSettings(guestId);
     TimerState next = nextReadyAfterCompletion(current, settings.durations());
