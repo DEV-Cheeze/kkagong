@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
@@ -83,6 +84,9 @@ class TodoQueryIntegrationTest {
   @Autowired
   private TransactionTemplate transactionTemplate;
 
+  @Autowired
+  private TodoWriteExecutor todoWriteExecutor;
+
   @Test
   void defaultsToTodayInSeoulWhenDateIsOmitted() throws Exception {
     GuestSession session = signUp("서울오늘게스트");
@@ -143,9 +147,7 @@ class TodoQueryIntegrationTest {
         .andExpect(status().isCreated())
         .andReturn();
 
-    Long storedTodoId = jdbcTemplate.queryForObject("""
-        select id from todo where guest_id = ? and create_request_id = ?
-        """, Long.class, session.guestId(), createRequestId);
+    long storedTodoId = findStoredTodoId(session.guestId(), createRequestId);
     jsonPath("$.data.todoId").value(storedTodoId).match(created);
     assertThat(countTodos(session.guestId())).isEqualTo(30L);
 
@@ -190,6 +192,118 @@ class TodoQueryIntegrationTest {
   }
 
   @Test
+  void createsSeparateTodosForDifferentRequestIdsWithSameTitleAndDate() throws Exception {
+    GuestSession session = signUp("중복제목게스트");
+    UUID firstRequestId = UUID.randomUUID();
+    UUID secondRequestId = UUID.randomUUID();
+
+    MvcResult first = mockMvc.perform(createTodoRequest(session, firstRequestId))
+        .andExpect(status().isCreated())
+        .andReturn();
+    MvcResult second = mockMvc.perform(createTodoRequest(session, secondRequestId))
+        .andExpect(status().isCreated())
+        .andReturn();
+
+    long firstTodoId = findStoredTodoId(session.guestId(), firstRequestId);
+    long secondTodoId = findStoredTodoId(session.guestId(), secondRequestId);
+    jsonPath("$.data.todoId").value(firstTodoId).match(first);
+    jsonPath("$.data.todoId").value(secondTodoId).match(second);
+    assertThat(firstTodoId).isNotEqualTo(secondTodoId);
+
+    StoredTodo firstTodo = findStoredTodo(firstTodoId);
+    StoredTodo secondTodo = findStoredTodo(secondTodoId);
+    assertThat(firstTodo.title()).isEqualTo("새 할 일");
+    assertThat(secondTodo.title()).isEqualTo(firstTodo.title());
+    assertThat(firstTodo.plannedDate()).isEqualTo(SEOUL_TODAY);
+    assertThat(secondTodo.plannedDate()).isEqualTo(SEOUL_TODAY);
+    assertThat(countTodos(session.guestId())).isEqualTo(2L);
+  }
+
+  @Test
+  void defaultsCreationDateToTodayInSeoulWhenOmitted() throws Exception {
+    GuestSession session = signUp("기본등록일게스트");
+    UUID createRequestId = UUID.randomUUID();
+
+    MvcResult created = mockMvc.perform(createTodoRequest(session, """
+            {"createRequestId": "%s", "title": "기본 날짜 등록"}
+            """.formatted(createRequestId)))
+        .andExpect(status().isCreated())
+        .andReturn();
+
+    long todoId = findStoredTodoId(session.guestId(), createRequestId);
+    jsonPath("$.data.todoId").value(todoId).match(created);
+    assertThat(findStoredTodo(todoId).plannedDate()).isEqualTo(SEOUL_TODAY);
+  }
+
+  @Test
+  void appliesCreationTitleLengthLimitAfterStrippingWhitespace() throws Exception {
+    GuestSession session = signUp("제목길이게스트");
+    UUID acceptedRequestId = UUID.randomUUID();
+    String maxLengthTitle = "가".repeat(60);
+
+    mockMvc.perform(createTodoRequest(session, """
+            {"createRequestId": "%s", "title": "  %s  "}
+            """.formatted(acceptedRequestId, maxLengthTitle)))
+        .andExpect(status().isCreated());
+    long todoId = findStoredTodoId(session.guestId(), acceptedRequestId);
+    assertThat(findStoredTodo(todoId).title()).isEqualTo(maxLengthTitle);
+
+    mockMvc.perform(createTodoRequest(session, """
+            {"createRequestId": "%s", "title": "  %s  "}
+            """.formatted(UUID.randomUUID(), "가".repeat(61))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("할 일 제목은 60자 이하여야 합니다."));
+
+    assertThat(countTodos(session.guestId())).isEqualTo(1L);
+  }
+
+  @Test
+  void storesReferenceStartTimeWithoutAnEndTime() throws Exception {
+    GuestSession session = signUp("시작시각게스트");
+    UUID createRequestId = UUID.randomUUID();
+    LocalDate plannedDate = SEOUL_TODAY.plusDays(1);
+
+    mockMvc.perform(createTodoRequest(session, """
+            {"createRequestId": "%s", "title": "시작 시각만 등록",
+             "plannedDate": "%s", "referenceStartTime": "09:30:00"}
+            """.formatted(createRequestId, plannedDate)))
+        .andExpect(status().isCreated());
+
+    StoredTodo saved = findStoredTodo(findStoredTodoId(session.guestId(), createRequestId));
+    assertThat(saved.plannedDate()).isEqualTo(plannedDate);
+    assertThat(saved.referenceStartTime()).isEqualTo(LocalTime.of(9, 30));
+    assertThat(saved.referenceEndTime()).isNull();
+  }
+
+  @Test
+  void storesOvernightReferenceTimesAsOneTodoOnThePlannedDate() throws Exception {
+    GuestSession session = signUp("익일시각게스트");
+    UUID createRequestId = UUID.randomUUID();
+
+    mockMvc.perform(createTodoRequest(session, """
+            {"createRequestId": "%s", "title": "자정을 넘기는 계획", "plannedDate": "%s",
+             "referenceStartTime": "23:00:00", "referenceEndTime": "01:00:00"}
+            """.formatted(createRequestId, SEOUL_TODAY)))
+        .andExpect(status().isCreated());
+
+    long todoId = findStoredTodoId(session.guestId(), createRequestId);
+    StoredTodo saved = findStoredTodo(todoId);
+    assertThat(saved.plannedDate()).isEqualTo(SEOUL_TODAY);
+    assertThat(saved.referenceStartTime()).isEqualTo(REFERENCE_START_TIME);
+    assertThat(saved.referenceEndTime()).isEqualTo(REFERENCE_END_TIME);
+    assertThat(countTodos(session.guestId())).isEqualTo(1L);
+
+    mockMvc.perform(get(TODOS_URL).secure(true).cookie(session.cookie())
+            .param("date", SEOUL_TODAY.toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todos[0].todoId").value(todoId));
+    mockMvc.perform(get(TODOS_URL).secure(true).cookie(session.cookie())
+            .param("date", SEOUL_TODAY.plusDays(1).toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todos").isEmpty());
+  }
+
+  @Test
   void preservesReferenceTimesWhenOnlyTitleIsPatched() throws Exception {
     GuestSession session = signUp("제목수정게스트");
     long todoId = insertTodoWithReferenceTimes(session.guestId());
@@ -207,6 +321,27 @@ class TodoQueryIntegrationTest {
     assertThat(saved.title()).isEqualTo("바뀐 제목");
     assertThat(saved.referenceStartTime()).isEqualTo(REFERENCE_START_TIME);
     assertThat(saved.referenceEndTime()).isEqualTo(REFERENCE_END_TIME);
+  }
+
+  @Test
+  void preservesCompletionTimeWhenCompletedTodoTitleIsPatched() throws Exception {
+    GuestSession session = signUp("완료제목수정게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+    Instant completedAt = NOW.minusSeconds(60);
+    jdbcTemplate.update("update todo set completed_at = ? where id = ?",
+        completedAt.atOffset(ZoneOffset.UTC), todoId);
+
+    mockMvc.perform(todoPatch(todoId, """
+            {"title": "완료 후 제목 수정"}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.title").value("완료 후 제목 수정"))
+        .andExpect(jsonPath("$.data.completedAt").value(completedAt.toString()));
+
+    OffsetDateTime storedCompletedAt = jdbcTemplate.queryForObject(
+        "select completed_at from todo where id = ?", OffsetDateTime.class, todoId);
+    assertThat(storedCompletedAt.toInstant()).isEqualTo(completedAt);
+    assertThat(findStoredTodo(todoId).title()).isEqualTo("완료 후 제목 수정");
   }
 
   @Test
@@ -445,6 +580,35 @@ class TodoQueryIntegrationTest {
     assertThat(countTodos(session.guestId())).isEqualTo(30L);
   }
 
+  @Test
+  void rejectsCreationIfGuestLockWaitTimesOutWithoutSaving() throws Exception {
+    GuestSession session = signUp("락대기초과게스트");
+    UUID createRequestId = UUID.randomUUID();
+
+    try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+      Future<MvcResult> timedOutRequest = todoWriteExecutor.execute(session.guestId(), () -> {
+        long lockedAt = System.nanoTime();
+        Future<MvcResult> request = executor.submit(
+            () -> mockMvc.perform(createTodoRequest(session, createRequestId)).andReturn());
+
+        // 후속 요청의 응답이 돌아올 때까지 락을 풀지 않는다.
+        await("게스트 락 대기 시간 초과 응답").pollInSameThread().atMost(5, SECONDS)
+            .until(request::isDone);
+        assertThat(Duration.ofNanos(System.nanoTime() - lockedAt))
+            .isGreaterThanOrEqualTo(Duration.ofSeconds(1));
+        return request;
+      });
+
+      MvcResult conflict = timedOutRequest.get(5, SECONDS);
+      status().isConflict().match(conflict);
+      jsonPath("$.code").value(409).match(conflict);
+      jsonPath("$.message").value(ErrorCode.TODO_LOCK_TIMEOUT.getMessage()).match(conflict);
+    }
+
+    // 락이 해제된 뒤에도 시간 초과된 등록은 반영되지 않는다.
+    assertThat(countTodos(session.guestId())).isZero();
+  }
+
   private int lockTodoRow(long todoId) {
     jdbcTemplate.queryForObject("select id from todo where id = ? for update", Long.class, todoId);
     return jdbcTemplate.queryForObject("select session_id()", Integer.class);
@@ -472,11 +636,15 @@ class TodoQueryIntegrationTest {
   }
 
   private MockHttpServletRequestBuilder createTodoRequest(GuestSession session, UUID createRequestId) {
+    return createTodoRequest(session, """
+        {"createRequestId": "%s", "title": "새 할 일", "plannedDate": "%s"}
+        """.formatted(createRequestId, SEOUL_TODAY));
+  }
+
+  private MockHttpServletRequestBuilder createTodoRequest(GuestSession session, String body) {
     return post(TODOS_URL).secure(true).cookie(session.cookie())
         .contentType(MediaType.APPLICATION_JSON)
-        .content("""
-            {"createRequestId": "%s", "title": "새 할 일", "plannedDate": "%s"}
-            """.formatted(createRequestId, SEOUL_TODAY));
+        .content(body);
   }
 
   private void insertIncompleteTodos(long guestId, LocalDate date, int count) {
@@ -543,6 +711,10 @@ class TodoQueryIntegrationTest {
         values (?, ?, ?, ?, 1, ?, ?)
         """, guestId, createRequestId, ORIGINAL_TITLE, date,
         REFERENCE_START_TIME, REFERENCE_END_TIME);
+    return findStoredTodoId(guestId, createRequestId);
+  }
+
+  private long findStoredTodoId(long guestId, UUID createRequestId) {
     return jdbcTemplate.queryForObject("select id from todo where guest_id = ? and create_request_id = ?",
         Long.class, guestId, createRequestId);
   }
