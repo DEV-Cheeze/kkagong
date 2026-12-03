@@ -2,6 +2,7 @@ package kkagong.be.domain.todo.service;
 
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
+import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
@@ -41,5 +42,13 @@ public class TodoCommandService {
       // 상세 수정과 날짜 이동이 같은 항목에서 겹치면 409로 응답한다.
       throw new ErrorException(ErrorCode.TODO_MOVE_CONFLICT, e);
     }
+  }
+
+  public void moveTodoOrder(Long guestId, TodoOrderRequest request) {
+    // 등록·날짜 이동과 같은 게스트 락을 정렬 트랜잭션이 끝날 때까지 유지한다.
+    todoWriteExecutor.execute(guestId, () -> {
+      todoWriter.moveTodoOrder(guestId, request);
+      return null;
+    });
   }
 }

@@ -8,6 +8,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -30,7 +31,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import kkagong.be.domain.todo.service.TodoWriteExecutor;
 import kkagong.be.global.exception.ErrorCode;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,6 +47,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -609,6 +613,78 @@ class TodoQueryIntegrationTest {
     assertThat(countTodos(session.guestId())).isZero();
   }
 
+  @Test
+  void rejectsOrderPatchWithoutGuestCookie() throws Exception {
+    mockMvc.perform(orderTodoRequest("""
+            {"plannedDate": "%s", "todoIds": []}
+            """.formatted(SEOUL_TODAY)))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.message").value(ErrorCode.UNAUTHORIZED.getMessage()));
+  }
+
+  @Test
+  void rejectsOrderPatchWithoutPlannedDate() throws Exception {
+    GuestSession session = signUp("날짜없는정렬");
+
+    mockMvc.perform(orderTodoRequest("""
+            {"todoIds": []}
+            """).cookie(session.cookie()))
+        .andExpect(status().isBadRequest());
+  }
+
+  // 일괄 순서 갱신은 jsonb_to_recordset을 실행할 수 있는 테스트용 PostgreSQL에서 검증한다.
+  @Nested
+  @EnabledIfEnvironmentVariable(named = "TODO_ORDER_POSTGRES_URL", matches = "jdbc:postgresql:.+")
+  @TestPropertySource(properties = {
+      "spring.datasource.url=${TODO_ORDER_POSTGRES_URL}",
+      "spring.datasource.driver-class-name=org.postgresql.Driver",
+      "spring.datasource.username=${TODO_ORDER_POSTGRES_USER:postgres}",
+      "spring.datasource.password=${TODO_ORDER_POSTGRES_PASSWORD:}"
+  })
+  class PostgresOrder {
+
+    @Autowired
+    private MockMvc postgresMvc;
+
+    @Autowired
+    private JdbcTemplate postgresJdbc;
+
+    @Test
+    void reordersGeneralTodosAndKeepsSelectedTodoInItsSlot() throws Exception {
+      String nickname = "정렬" + UUID.randomUUID().toString().substring(0, 8);
+      GuestSession session = signUp(postgresMvc, postgresJdbc, nickname);
+      try {
+        insertTodo(postgresJdbc, session.guestId(), SEOUL_TODAY, 1, "첫 할 일");
+        insertTodo(postgresJdbc, session.guestId(), SEOUL_TODAY, 2, "현재 할 일");
+        insertTodo(postgresJdbc, session.guestId(), SEOUL_TODAY, 3, "마지막 할 일");
+
+        List<Long> todoIds = findOrderedTodoIds(session.guestId());
+        long selectedId = todoIds.get(1);
+        postgresJdbc.update("update guest set current_todo_id = ? where guest_id = ?",
+            selectedId, session.guestId());
+
+        postgresMvc.perform(orderTodoRequest("""
+                {"plannedDate": "%s", "todoIds": [%d, %d]}
+                """.formatted(SEOUL_TODAY, todoIds.get(2), todoIds.get(0))).cookie(session.cookie()))
+            .andExpect(status().isNoContent())
+            .andExpect(content().string(""));
+
+        assertThat(findOrderedTodoIds(session.guestId()))
+            .containsExactly(todoIds.get(2), selectedId, todoIds.get(0));
+        assertThat(postgresJdbc.queryForObject("select sort_order from todo where id = ?",
+            Integer.class, selectedId)).isEqualTo(2);
+      } finally {
+        postgresJdbc.update("delete from guest where guest_id = ?", session.guestId());
+      }
+    }
+
+    private List<Long> findOrderedTodoIds(long guestId) {
+      return postgresJdbc.queryForList("""
+          select id from todo where guest_id = ? and planned_date = ? order by sort_order, id
+          """, Long.class, guestId, SEOUL_TODAY);
+    }
+  }
+
   private int lockTodoRow(long todoId) {
     jdbcTemplate.queryForObject("select id from todo where id = ? for update", Long.class, todoId);
     return jdbcTemplate.queryForObject("select session_id()", Integer.class);
@@ -665,6 +741,11 @@ class TodoQueryIntegrationTest {
   }
 
   private GuestSession signUp(String nickname) throws Exception {
+    return signUp(mockMvc, jdbcTemplate, nickname);
+  }
+
+  private static GuestSession signUp(MockMvc mockMvc, JdbcTemplate jdbcTemplate, String nickname)
+      throws Exception {
     Cookie sessionCookie = mockMvc.perform(post("/api/v1/guests/signup").secure(true)
             .contentType(MediaType.APPLICATION_JSON)
             .content("""
@@ -679,6 +760,11 @@ class TodoQueryIntegrationTest {
   }
 
   private void insertTodo(long guestId, LocalDate date, int sortOrder, String title) {
+    insertTodo(jdbcTemplate, guestId, date, sortOrder, title);
+  }
+
+  private static void insertTodo(JdbcTemplate jdbcTemplate, long guestId, LocalDate date,
+      int sortOrder, String title) {
     jdbcTemplate.update("""
         insert into todo (guest_id, create_request_id, title, planned_date, sort_order)
         values (?, ?, ?, ?, ?)
@@ -697,6 +783,12 @@ class TodoQueryIntegrationTest {
         .content("""
             {"plannedDate": "%s"}
             """.formatted(plannedDate));
+  }
+
+  private MockHttpServletRequestBuilder orderTodoRequest(String body) {
+    return patch(TODOS_URL + "/order").secure(true)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body);
   }
 
   private long insertTodoWithReferenceTimes(long guestId) {

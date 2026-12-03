@@ -5,9 +5,19 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.todo.dto.TodoOrderSnapshot;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
+import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
+import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
@@ -18,6 +28,7 @@ import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
 
 @Component
 @RequiredArgsConstructor
@@ -29,6 +40,7 @@ public class TodoWriter {
   private final TodoRepository todoRepository;
   private final GuestRepository guestRepository;
   private final Clock clock;
+  private final ObjectMapper objectMapper;
 
   @Transactional
   public TodoCreateResponse createTodo(Long guestId, TodoCreateRequest request) {
@@ -108,6 +120,49 @@ public class TodoWriter {
     return new TodoMoveResponse(todo.getTodoId(), todo.getPlannedDate());
   }
 
+  @Transactional
+  public void moveTodoOrder(Long guestId, TodoOrderRequest request) {
+    List<Long> requestedTodoIds = request.todoIds();
+    Set<Long> requestedIds = new HashSet<>(requestedTodoIds);
+    if (requestedIds.size() != requestedTodoIds.size()) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    // 조회 결과의 Long 타입 ID로 요청이 전체 정렬 대상과 일치하는지 검증한다.
+    LocalDate plannedDate = request.plannedDate();
+    Map<Long, TodoOrderSnapshot> todosById = todoRepository.findReorderableTodos(guestId, plannedDate)
+        .stream()
+        .collect(Collectors.toMap(TodoOrderSnapshot::todoId, Function.identity()));
+    if (!requestedIds.equals(todosById.keySet())) {
+      throw new ErrorException(ErrorCode.TODO_ORDER_LIST_MISMATCH);
+    }
+
+    // 일반 목록의 기존 순번만 재사용해 현재 선택된 항목의 자리를 보존한다.
+    List<Integer> availableSortOrders = todosById.values().stream()
+        .map(TodoOrderSnapshot::sortOrder)
+        .sorted()
+        .toList();
+
+    List<TodoOrderUpdate> updates = new ArrayList<>();
+    for (int index = 0; index < requestedTodoIds.size(); index++) {
+      TodoOrderSnapshot todo = todosById.get(requestedTodoIds.get(index));
+      int sortOrder = availableSortOrders.get(index);
+      if (todo.sortOrder() != sortOrder) {
+        updates.add(new TodoOrderUpdate(todo.todoId(), sortOrder, todo.version()));
+      }
+    }
+    if (updates.isEmpty()) {
+      return;
+    }
+
+    // 버전이 바뀐 행이 있으면 이번 순서 변경 전체를 롤백한다.
+    int updatedCount = todoRepository.updateTodoSortOrders(
+        guestId, plannedDate, objectMapper.writeValueAsString(updates));
+    if (updatedCount != updates.size()) {
+      throw new ErrorException(ErrorCode.TODO_ORDER_CONFLICT);
+    }
+  }
+
   private Todo findOwnedTodo(Long guestId, Long todoId) {
     // 본인 목록에서 찾을 수 없는 항목은 404로 처리한다.
     return todoRepository.findByTodoIdAndGuest_GuestId(todoId, guestId)
@@ -127,4 +182,6 @@ public class TodoWriter {
     return referenceStartTime == null && referenceEndTime != null;
   }
 
+  private record TodoOrderUpdate(Long todoId, int sortOrder, Integer expectedVersion) {
+  }
 }

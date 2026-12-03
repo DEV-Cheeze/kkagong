@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
+import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
@@ -76,5 +77,15 @@ public class TodoController {
     // 인증된 게스트의 할 일을 이동하고 저장된 계획 날짜를 반환한다.
     TodoMoveResponse response = todoCommandService.movePlannedDate(guestId, todoId, request);
     return ApiResponse.ok(response);
+  }
+
+  @PatchMapping("/order")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void moveTodoOrder(
+      @AuthenticationPrincipal Long guestId,
+      @RequestBody @Valid TodoOrderRequest request) {
+
+    // 인증된 게스트의 일반 목록을 요청 배열의 순서대로 저장한다.
+    todoCommandService.moveTodoOrder(guestId, request);
   }
 }

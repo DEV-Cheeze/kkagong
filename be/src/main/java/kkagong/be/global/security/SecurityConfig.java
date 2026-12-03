@@ -60,6 +60,7 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.GET, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.POST, "/api/v1/todos").authenticated()
+            .requestMatchers(HttpMethod.PATCH, "/api/v1/todos/order").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/todos/{todoId}").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/todos/{todoId}/planned-date").authenticated()
             .requestMatchers(HttpMethod.GET, "/ws-stomp").authenticated()

@@ -29,7 +29,9 @@ public enum ErrorCode {
   TODO_DETAILS_CONFLICT(HttpStatus.CONFLICT, "다른 탭에서 할 일을 먼저 수정했습니다. 최신 내용을 확인한 뒤 다시 저장해 주세요."),
   TODO_MOVE_CONFLICT(HttpStatus.CONFLICT, "다른 탭에서 할 일을 먼저 변경했습니다. 최신 내용을 확인한 뒤 다시 이동해 주세요."),
   TODO_COMPLETED_MOVE_NOT_ALLOWED(HttpStatus.CONFLICT, "완료한 할 일의 계획 날짜는 변경할 수 없습니다."),
-  TODO_NOT_FOUND(HttpStatus.NOT_FOUND, "할 일을 찾을 수 없습니다.")
+  TODO_NOT_FOUND(HttpStatus.NOT_FOUND, "할 일을 찾을 수 없습니다."),
+  TODO_ORDER_LIST_MISMATCH(HttpStatus.CONFLICT, "정렬할 할 일 목록이 현재 목록과 일치하지 않습니다. 최신 목록을 확인한 뒤 다시 시도해 주세요."),
+  TODO_ORDER_CONFLICT(HttpStatus.CONFLICT, "다른 요청에서 할 일을 먼저 변경했습니다. 최신 목록을 확인한 뒤 순서를 다시 변경해 주세요.")
   ;
   private final HttpStatus httpStatus;
   private final String message;
