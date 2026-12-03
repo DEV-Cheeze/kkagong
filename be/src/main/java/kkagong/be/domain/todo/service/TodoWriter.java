@@ -13,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.todo.dto.TodoOrderSnapshot;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
@@ -161,6 +162,24 @@ public class TodoWriter {
     if (updatedCount != updates.size()) {
       throw new ErrorException(ErrorCode.TODO_ORDER_CONFLICT);
     }
+  }
+
+  @Transactional
+  public void selectCurrentTodo(Long guestId, Long todoId) {
+    // 소유권과 미완료 상태를 확인한 뒤 현재 슬롯의 ID를 저장한다.
+    Todo todo = findOwnedTodo(guestId, todoId);
+    if (todo.getCompletedAt() != null) {
+      throw new ErrorException(ErrorCode.TODO_COMPLETED_SELECT_NOT_ALLOWED);
+    }
+
+    todo.getGuest().selectCurrentTodo(todo.getTodoId());
+  }
+
+  @Transactional
+  public void clearCurrentTodo(Long guestId) {
+    Guest guest = guestRepository.findById(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+    guest.clearCurrentTodo();
   }
 
   private Todo findOwnedTodo(Long guestId, Long todoId) {

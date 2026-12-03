@@ -1,0 +1,2 @@
+ALTER TABLE guest
+    ALTER COLUMN current_todo_id SET DATA TYPE BIGINT;

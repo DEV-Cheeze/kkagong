@@ -51,4 +51,20 @@ public class TodoCommandService {
       return null;
     });
   }
+
+  public void selectCurrentTodo(Long guestId, Long todoId) {
+    // 소유권 검증부터 슬롯 변경 커밋까지 같은 게스트 락 안에서 처리한다.
+    todoWriteExecutor.execute(guestId, () -> {
+      todoWriter.selectCurrentTodo(guestId, todoId);
+      return null;
+    });
+  }
+
+  public void clearCurrentTodo(Long guestId) {
+    // 선택과 해제가 같은 게스트 슬롯을 순차적으로 변경하도록 한다.
+    todoWriteExecutor.execute(guestId, () -> {
+      todoWriter.clearCurrentTodo(guestId);
+      return null;
+    });
+  }
 }

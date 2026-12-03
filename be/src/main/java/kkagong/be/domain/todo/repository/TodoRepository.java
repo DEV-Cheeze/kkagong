@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import kkagong.be.domain.todo.dto.TodoListEntry;
 import kkagong.be.domain.todo.dto.TodoOrderSnapshot;
 import kkagong.be.domain.todo.entity.Todo;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -16,13 +17,18 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
   // 인증된 게스트가 소유한 항목을 할 일 ID로 조회한다.
   Optional<Todo> findByTodoIdAndGuest_GuestId(Long todoId, Long guestId);
 
-  // 본인의 계획 날짜로 조회하고, 같은 순번에서는 할 일 ID로 순서를 고정한다.
+  // 요청 날짜의 목록과 현재 할 일을 같은 조회에서 가져온다.
   @Query("""
-      SELECT t FROM Todo t
-      WHERE t.guest.guestId = :guestId AND t.plannedDate = :plannedDate
+      SELECT new kkagong.be.domain.todo.dto.TodoListEntry(t,
+          CASE WHEN t.todoId = g.currentTodoId AND t.completedAt IS NULL THEN true ELSE false END)
+      FROM Todo t
+      JOIN t.guest g
+      WHERE g.guestId = :guestId
+        AND (t.plannedDate = :plannedDate
+          OR (t.todoId = g.currentTodoId AND t.completedAt IS NULL))
       ORDER BY t.sortOrder ASC, t.todoId ASC
       """)
-  List<Todo> findAllByGuestIdAndPlannedDate(@Param("guestId") Long guestId,
+  List<TodoListEntry> findTodoListEntries(@Param("guestId") Long guestId,
       @Param("plannedDate") LocalDate plannedDate);
 
   // 게스트와 생성 요청 키가 모두 같은 기존 행의 ID를 찾는다.
@@ -56,7 +62,7 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
       WHERE g.guestId = :guestId
         AND t.plannedDate = :plannedDate
         AND t.completedAt IS NULL
-        AND (g.currentTodoId IS NULL OR t.todoId <> CAST(g.currentTodoId AS Long))
+        AND (g.currentTodoId IS NULL OR t.todoId <> g.currentTodoId)
       """)
   List<TodoOrderSnapshot> findReorderableTodos(@Param("guestId") Long guestId,
       @Param("plannedDate") LocalDate plannedDate);
