@@ -25,7 +25,9 @@ public enum ErrorCode {
   TIMER_INTERVAL_MISMATCH(HttpStatus.CONFLICT, "현재 타이머 구간과 일치하지 않습니다."),
   INVALID_TIMER_STATE(HttpStatus.CONFLICT, "현재 타이머 상태에서 실행할 수 없는 조작입니다."),
   TODO_LOCK_TIMEOUT(HttpStatus.CONFLICT, "다른 할 일 변경을 처리 중입니다. 잠시 후 다시 시도해 주세요."),
-  TODO_DAILY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "하루에 미완료 할 일을 최대 30개까지 등록할 수 있습니다.")
+  TODO_DAILY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "하루에 미완료 할 일을 최대 30개까지 등록할 수 있습니다."),
+  TODO_DETAILS_CONFLICT(HttpStatus.CONFLICT, "다른 탭에서 할 일을 먼저 수정했습니다. 최신 내용을 확인한 뒤 다시 저장해 주세요."),
+  TODO_NOT_FOUND(HttpStatus.NOT_FOUND, "할 일을 찾을 수 없습니다.")
   ;
   private final HttpStatus httpStatus;
   private final String message;

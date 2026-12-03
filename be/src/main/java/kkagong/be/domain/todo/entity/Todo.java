@@ -16,6 +16,8 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.UUID;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.enums.CharacterType;
+import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.global.entity.BaseEntity;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -72,5 +74,11 @@ public class Todo extends BaseEntity {
     this.sortOrder = sortOrder;
     this.referenceStartTime = referenceStartTime;
     this.referenceEndTime = referenceEndTime;
+  }
+
+  public void updateTodo(String title, LocalTime referenceStartTime, LocalTime referenceEndTime){
+    this.title = title != null ? title : this.title;
+    this.referenceStartTime = referenceStartTime;
+    this.referenceEndTime = referenceStartTime == null ? null : referenceEndTime;
   }
 }

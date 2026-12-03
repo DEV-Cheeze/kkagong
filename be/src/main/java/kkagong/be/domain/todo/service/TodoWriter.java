@@ -3,11 +3,14 @@ package kkagong.be.domain.todo.service;
 import jakarta.transaction.Transactional;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Optional;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
+import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
+import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.entity.Todo;
 import kkagong.be.domain.todo.repository.TodoRepository;
 import kkagong.be.global.exception.ErrorCode;
@@ -64,4 +67,31 @@ public class TodoWriter {
 
     return new TodoCreateResponse(todoRepository.save(todo).getTodoId());
   }
+
+  @Transactional
+  public TodoItemResponse updateDetails(Long guestId, Long todoId, TodoUpdateRequest request) {
+    // 본인의 할 일 목록에서 항목을 찾고, 결과가 없으면 404로 처리한다.
+    Todo todo = todoRepository.findByTodoIdAndGuest_GuestId(todoId, guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.TODO_NOT_FOUND));
+
+    // 생략한 참고 시간은 기존 값을 사용하고, 전달된 값은 null까지 반영한다.
+    LocalTime referenceStartTime = request.isReferenceStartTimePresent()
+        ? request.getReferenceStartTime() : todo.getReferenceStartTime();
+    LocalTime referenceEndTime = request.isReferenceEndTimePresent()
+        ? request.getReferenceEndTime() : todo.getReferenceEndTime();
+
+    // 수정 후의 참고 시간 조합을 검증한다.
+    if (isInvalidReferenceTime(referenceStartTime, referenceEndTime)) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    todo.updateTodo(request.getTitle(), referenceStartTime, referenceEndTime);
+
+    return TodoItemResponse.from(todo);
+  }
+
+  private boolean isInvalidReferenceTime(LocalTime referenceStartTime, LocalTime referenceEndTime) {
+    return referenceStartTime == null && referenceEndTime != null;
+  }
+
 }

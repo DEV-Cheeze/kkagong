@@ -11,6 +11,9 @@ import org.springframework.data.repository.query.Param;
 
 public interface TodoRepository extends JpaRepository<Todo, Long> {
 
+  // 인증된 게스트가 소유한 항목을 할 일 ID로 조회한다.
+  Optional<Todo> findByTodoIdAndGuest_GuestId(Long todoId, Long guestId);
+
   // 본인의 계획 날짜로 조회하고, 같은 순번에서는 할 일 ID로 순서를 고정한다.
   @Query("""
       SELECT t FROM Todo t
