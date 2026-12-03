@@ -3,7 +3,9 @@ package kkagong.be.domain.todo.controller;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
+import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
+import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.dto.response.TodoListResponse;
 import kkagong.be.domain.todo.service.TodoCommandService;
 import kkagong.be.domain.todo.service.TodoQueryService;
@@ -13,6 +15,8 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -48,5 +52,16 @@ public class TodoController {
     // 인증된 게스트의 등록 요청을 처리하고 저장된 할 일의 ID를 반환한다.
     TodoCreateResponse response = todoCommandService.createTodo(guestId, request);
     return ApiResponse.create(response);
+  }
+
+  @PatchMapping("/{todoId}")
+  public ApiResponse<TodoItemResponse> updateTodo(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId,
+      @RequestBody @Valid TodoUpdateRequest request) {
+
+    // 인증된 게스트의 할 일을 수정하고 저장된 상태를 반환한다.
+    TodoItemResponse response = todoCommandService.updateTodo(guestId, todoId, request);
+    return ApiResponse.ok(response);
   }
 }

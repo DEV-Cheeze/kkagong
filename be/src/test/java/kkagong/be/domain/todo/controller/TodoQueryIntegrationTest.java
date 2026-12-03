@@ -2,8 +2,11 @@ package kkagong.be.domain.todo.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -11,9 +14,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -35,9 +41,10 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties = {
-    "spring.datasource.url=jdbc:h2:mem:todo-query;MODE=PostgreSQL;"
+    "spring.datasource.url=jdbc:h2:mem:todo-query;MODE=PostgreSQL;LOCK_TIMEOUT=10000;"
         + "INIT=CREATE DOMAIN IF NOT EXISTS TIMESTAMPTZ AS TIMESTAMP WITH TIME ZONE",
     "spring.datasource.driver-class-name=org.h2.Driver",
     "spring.datasource.username=sa",
@@ -58,12 +65,18 @@ class TodoQueryIntegrationTest {
   private static final Instant NOW = Instant.parse("2026-12-02T15:01:00Z");
   private static final LocalDate SEOUL_TODAY = LocalDate.of(2026, 12, 3);
   private static final LocalDate PAST_DATE = LocalDate.of(2026, 12, 2);
+  private static final String ORIGINAL_TITLE = "기존 제목";
+  private static final LocalTime REFERENCE_START_TIME = LocalTime.of(23, 0);
+  private static final LocalTime REFERENCE_END_TIME = LocalTime.of(1, 0);
 
   @Autowired
   private MockMvc mockMvc;
 
   @Autowired
   private JdbcTemplate jdbcTemplate;
+
+  @Autowired
+  private TransactionTemplate transactionTemplate;
 
   @Test
   void defaultsToTodayInSeoulWhenDateIsOmitted() throws Exception {
@@ -171,6 +184,136 @@ class TodoQueryIntegrationTest {
     assertThat(newRows).isEqualTo(1L);
   }
 
+  @Test
+  void preservesReferenceTimesWhenOnlyTitleIsPatched() throws Exception {
+    GuestSession session = signUp("제목수정게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+
+    mockMvc.perform(todoPatch(todoId, """
+            {"title": "바뀐 제목"}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todoId").value(todoId))
+        .andExpect(jsonPath("$.data.title").value("바뀐 제목"))
+        .andExpect(jsonPath("$.data.referenceStartTime").value("23:00:00"))
+        .andExpect(jsonPath("$.data.referenceEndTime").value("01:00:00"));
+
+    StoredTodo saved = findStoredTodo(todoId);
+    assertThat(saved.title()).isEqualTo("바뀐 제목");
+    assertThat(saved.referenceStartTime()).isEqualTo(REFERENCE_START_TIME);
+    assertThat(saved.referenceEndTime()).isEqualTo(REFERENCE_END_TIME);
+  }
+
+  @Test
+  void clearsReferenceTimesWhenPatchedWithExplicitNulls() throws Exception {
+    GuestSession session = signUp("시간삭제게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+
+    mockMvc.perform(todoPatch(todoId, """
+            {"referenceStartTime": null, "referenceEndTime": null}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.title").value(ORIGINAL_TITLE))
+        .andExpect(jsonPath("$.data.referenceStartTime").value(nullValue()))
+        .andExpect(jsonPath("$.data.referenceEndTime").value(nullValue()));
+
+    StoredTodo saved = findStoredTodo(todoId);
+    assertThat(saved.referenceStartTime()).isNull();
+    assertThat(saved.referenceEndTime()).isNull();
+  }
+
+  @Test
+  void rejectsBlankTitleInPatch() throws Exception {
+    GuestSession session = signUp("공백수정게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+
+    mockMvc.perform(todoPatch(todoId, """
+            {"title": "   "}
+            """).cookie(session.cookie()))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("할 일 제목은 1자 이상 60자 이하여야 합니다."));
+
+    assertThat(findStoredTodo(todoId).title()).isEqualTo(ORIGINAL_TITLE);
+  }
+
+  @Test
+  void rejectsPatchWithoutGuestCookie() throws Exception {
+    mockMvc.perform(todoPatch(1L, """
+            {"title": "바뀐 제목"}
+            """))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value(401))
+        .andExpect(jsonPath("$.message").value(ErrorCode.UNAUTHORIZED.getMessage()));
+  }
+
+  @Test
+  void returnsNotFoundWhenTodoIsMissingFromGuestsList() throws Exception {
+    GuestSession session = signUp("수정요청게스트");
+    GuestSession owner = signUp("다른소유게스트");
+    long todoId = insertTodoWithReferenceTimes(owner.guestId());
+    String body = """
+        {"title": "바뀐 제목"}
+        """;
+
+    mockMvc.perform(todoPatch(todoId, body).cookie(session.cookie()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_NOT_FOUND.getMessage()));
+    mockMvc.perform(todoPatch(Long.MAX_VALUE, body).cookie(session.cookie()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_NOT_FOUND.getMessage()));
+
+    assertThat(findStoredTodo(todoId).title()).isEqualTo(ORIGINAL_TITLE);
+  }
+
+  @Test
+  void savesOnlyOnePatchWhenConcurrentRequestsReadTheSameVersion() throws Exception {
+    GuestSession session = signUp("동시수정게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+    String firstTitle = "첫 번째 수정";
+    String secondTitle = "두 번째 수정";
+    int originalVersion = findStoredTodo(todoId).version();
+
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      List<Future<MvcResult>> requests = transactionTemplate.execute(transaction -> {
+        // 잠금을 유지해 두 요청이 같은 버전을 읽고 각각 UPDATE를 대기하도록 한다.
+        jdbcTemplate.queryForObject("select id from todo where id = ? for update", Long.class, todoId);
+        Integer lockOwner = jdbcTemplate.queryForObject("select session_id()", Integer.class);
+        Future<MvcResult> first = executor.submit(() -> mockMvc.perform(todoPatch(todoId, """
+            {"title": "%s"}
+            """.formatted(firstTitle)).cookie(session.cookie())).andReturn());
+        Future<MvcResult> second = executor.submit(() -> mockMvc.perform(todoPatch(todoId, """
+            {"title": "%s"}
+            """.formatted(secondTitle)).cookie(session.cookie())).andReturn());
+
+        await("두 PATCH 요청의 UPDATE 대기").pollInSameThread()
+            .pollInterval(Duration.ofMillis(20)).atMost(5, SECONDS)
+            .until(() -> jdbcTemplate.queryForObject("""
+                select count(*) from information_schema.sessions
+                where blocker_id = ? and session_state = 'BLOCKED'
+                and lower(executing_statement) like '%update todo %'
+                """, Long.class, lockOwner) == 2L);
+        return List.of(first, second);
+      });
+
+      MvcResult firstResponse = requests.get(0).get(5, SECONDS);
+      MvcResult secondResponse = requests.get(1).get(5, SECONDS);
+      int firstStatus = firstResponse.getResponse().getStatus();
+      int secondStatus = secondResponse.getResponse().getStatus();
+      assertThat(new int[]{firstStatus, secondStatus}).containsExactlyInAnyOrder(200, 409);
+
+      boolean firstSaved = firstStatus == HttpStatus.OK.value();
+      MvcResult success = firstSaved ? firstResponse : secondResponse;
+      MvcResult conflict = firstSaved ? secondResponse : firstResponse;
+      String savedTitle = firstSaved ? firstTitle : secondTitle;
+      jsonPath("$.data.title").value(savedTitle).match(success);
+      jsonPath("$.message").value(ErrorCode.TODO_DETAILS_CONFLICT.getMessage()).match(conflict);
+
+      StoredTodo saved = findStoredTodo(todoId);
+      assertThat(saved.title()).isEqualTo(savedTitle);
+      assertThat(saved.version()).isEqualTo(originalVersion + 1);
+    }
+  }
+
   private MvcResult createAfterBarrier(GuestSession session, UUID createRequestId, CyclicBarrier start)
       throws Exception {
     start.await(5, SECONDS);
@@ -217,7 +360,37 @@ class TodoQueryIntegrationTest {
         """, guestId, UUID.randomUUID(), title, date, sortOrder);
   }
 
+  private MockHttpServletRequestBuilder todoPatch(long todoId, String body) {
+    return patch(TODOS_URL + "/{todoId}", todoId).secure(true)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body);
+  }
+
+  private long insertTodoWithReferenceTimes(long guestId) {
+    UUID createRequestId = UUID.randomUUID();
+    jdbcTemplate.update("""
+        insert into todo (guest_id, create_request_id, title, planned_date, sort_order,
+                          reference_start_time, reference_end_time)
+        values (?, ?, ?, ?, 1, ?, ?)
+        """, guestId, createRequestId, ORIGINAL_TITLE, SEOUL_TODAY,
+        REFERENCE_START_TIME, REFERENCE_END_TIME);
+    return jdbcTemplate.queryForObject("select id from todo where guest_id = ? and create_request_id = ?",
+        Long.class, guestId, createRequestId);
+  }
+
+  private StoredTodo findStoredTodo(long todoId) {
+    return jdbcTemplate.queryForObject("""
+        select title, reference_start_time, reference_end_time, version from todo where id = ?
+        """, (row, index) -> new StoredTodo(row.getString("title"),
+        row.getObject("reference_start_time", LocalTime.class),
+        row.getObject("reference_end_time", LocalTime.class), row.getInt("version")), todoId);
+  }
+
   private record GuestSession(long guestId, Cookie cookie) {
+  }
+
+  private record StoredTodo(String title, LocalTime referenceStartTime, LocalTime referenceEndTime,
+                            int version) {
   }
 
   @TestConfiguration(proxyBeanMethods = false)
