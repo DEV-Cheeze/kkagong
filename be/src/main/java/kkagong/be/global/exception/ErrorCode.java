@@ -23,7 +23,9 @@ public enum ErrorCode {
   SOUND_VOLUME_OUT_OF_RANGE(HttpStatus.BAD_REQUEST, "음량은 0부터 100까지 입력할 수 있습니다."),
   INVALID_TIMER_SETTINGS(HttpStatus.BAD_REQUEST, "타이머 시간은 1 ≤ 일반 휴식 ≤ 긴 휴식 ≤ 집중 ≤ 180분이어야 합니다."),
   TIMER_INTERVAL_MISMATCH(HttpStatus.CONFLICT, "현재 타이머 구간과 일치하지 않습니다."),
-  INVALID_TIMER_STATE(HttpStatus.CONFLICT, "현재 타이머 상태에서 실행할 수 없는 조작입니다.")
+  INVALID_TIMER_STATE(HttpStatus.CONFLICT, "현재 타이머 상태에서 실행할 수 없는 조작입니다."),
+  TODO_LOCK_TIMEOUT(HttpStatus.CONFLICT, "다른 할 일 변경을 처리 중입니다. 잠시 후 다시 시도해 주세요."),
+  TODO_DAILY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "하루에 미완료 할 일을 최대 30개까지 등록할 수 있습니다.")
   ;
   private final HttpStatus httpStatus;
   private final String message;

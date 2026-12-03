@@ -56,6 +56,10 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/timer-settings").authenticated()
             .requestMatchers(HttpMethod.POST, "/api/v1/timer/actions").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/timer").authenticated()
+            // 할 일 조회와 등록은 쿠키로 인증된 게스트에게 허용한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/todos").authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/todos").authenticated()
+            .requestMatchers(HttpMethod.POST, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.GET, "/ws-stomp").authenticated()
             .anyRequest().permitAll()
         )
