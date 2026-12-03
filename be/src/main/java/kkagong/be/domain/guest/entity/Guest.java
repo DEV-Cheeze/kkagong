@@ -24,9 +24,11 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
 @Entity
 @Table(name = "guest")
+@DynamicUpdate // 프로필 수정과 현재 할 일 변경이 겹쳐도 각각 바뀐 컬럼만 갱신한다.
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Guest extends BaseEntity {
@@ -59,7 +61,7 @@ public class Guest extends BaseEntity {
   private DrinkType drinkType;
 
   @Column(name = "current_todo_id")
-  private Integer currentTodoId;
+  private Long currentTodoId;
 
   @Column(name = "last_seen_at")
   private LocalDateTime lastSeenAt = LocalDateTime.now();
@@ -104,6 +106,14 @@ public class Guest extends BaseEntity {
     this.characterType = characterType != null ? characterType : this.characterType;
     this.nickname = (nickname == null || nickname.isBlank()) ? this.nickname : validateNickname(nickname);
     this.drinkType = drinkType != null ? drinkType : this.drinkType;
+  }
+
+  public void selectCurrentTodo(Long todoId) {
+    this.currentTodoId = todoId;
+  }
+
+  public void clearCurrentTodo() {
+    this.currentTodoId = null;
   }
 
   

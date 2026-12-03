@@ -5,9 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -28,10 +31,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
+import kkagong.be.domain.timer.entity.TimerDurations;
+import kkagong.be.domain.timer.entity.TimerState;
+import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import kkagong.be.domain.todo.service.TodoWriteExecutor;
 import kkagong.be.global.exception.ErrorCode;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -44,6 +53,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -66,6 +76,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class TodoQueryIntegrationTest {
 
   private static final String TODOS_URL = "/api/v1/todos";
+  private static final String CURRENT_TODO_URL = TODOS_URL + "/current";
+  private static final String TIMER_URL = "/api/v1/timer";
   private static final String COOKIE_NAME = "guestId";
   // UTC는 12월 2일이고 서울은 12월 3일인 시각에서 기본 조회일을 검증한다.
   private static final Instant NOW = Instant.parse("2026-12-02T15:01:00Z");
@@ -86,6 +98,9 @@ class TodoQueryIntegrationTest {
 
   @Autowired
   private TodoWriteExecutor todoWriteExecutor;
+
+  @Autowired
+  private InMemoryTimerStore timerStore;
 
   @Test
   void defaultsToTodayInSeoulWhenDateIsOmitted() throws Exception {
@@ -609,6 +624,215 @@ class TodoQueryIntegrationTest {
     assertThat(countTodos(session.guestId())).isZero();
   }
 
+  @Test
+  void rejectsOrderPatchWithoutGuestCookie() throws Exception {
+    mockMvc.perform(orderTodoRequest("""
+            {"plannedDate": "%s", "todoIds": []}
+            """.formatted(SEOUL_TODAY)))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.message").value(ErrorCode.UNAUTHORIZED.getMessage()));
+  }
+
+  @Test
+  void rejectsOrderPatchWithoutPlannedDate() throws Exception {
+    GuestSession session = signUp("날짜없는정렬");
+
+    mockMvc.perform(orderTodoRequest("""
+            {"todoIds": []}
+            """).cookie(session.cookie()))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void showsCurrentTodoAcrossDatesAndRestoresPreviousTodosToTheirOriginalSlots() throws Exception {
+    GuestSession session = signUp("현재할일변경");
+    insertTodo(session.guestId(), PAST_DATE, 1, "과거 첫 할 일");
+    long pastTodo = insertTodoAndGetId(session.guestId(), PAST_DATE, 2, "과거 선택 항목");
+    insertTodo(session.guestId(), PAST_DATE, 3, "과거 마지막 할 일");
+    insertTodo(session.guestId(), SEOUL_TODAY, 1, "오늘 첫 할 일");
+    long todayTodo = insertTodoAndGetId(session.guestId(), SEOUL_TODAY, 4, "오늘 선택 항목");
+    insertTodo(session.guestId(), SEOUL_TODAY, 5, "오늘 마지막 할 일");
+    StoredTodo originalPastTodo = findStoredTodo(pastTodo);
+    StoredTodo originalTodayTodo = findStoredTodo(todayTodo);
+
+    mockMvc.perform(selectCurrentTodoRequest(pastTodo).cookie(session.cookie()))
+        .andExpect(status().isNoContent())
+        .andExpect(content().string(""));
+
+    mockMvc.perform(todosForDate(session, SEOUL_TODAY))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentTodo.todoId").value(pastTodo))
+        .andExpect(jsonPath("$.data.todos[*].title")
+            .value(contains("오늘 첫 할 일", "오늘 선택 항목", "오늘 마지막 할 일")));
+    mockMvc.perform(todosForDate(session, PAST_DATE))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentTodo.todoId").value(pastTodo))
+        .andExpect(jsonPath("$.data.todos[*].title").value(contains("과거 첫 할 일", "과거 마지막 할 일")));
+
+    mockMvc.perform(selectCurrentTodoRequest(todayTodo).cookie(session.cookie()))
+        .andExpect(status().isNoContent());
+
+    mockMvc.perform(todosForDate(session, PAST_DATE))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentTodo.todoId").value(todayTodo))
+        .andExpect(jsonPath("$.data.todos[*].title")
+            .value(contains("과거 첫 할 일", "과거 선택 항목", "과거 마지막 할 일")))
+        .andExpect(jsonPath("$.data.todos[1].sortOrder").value(2));
+    mockMvc.perform(todosForDate(session, SEOUL_TODAY))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentTodo.todoId").value(todayTodo))
+        .andExpect(jsonPath("$.data.todos[*].title").value(contains("오늘 첫 할 일", "오늘 마지막 할 일")));
+
+    mockMvc.perform(delete(CURRENT_TODO_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isNoContent())
+        .andExpect(content().string(""));
+
+    mockMvc.perform(todosForDate(session, SEOUL_TODAY))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentTodo").hasJsonPath())
+        .andExpect(jsonPath("$.data.currentTodo").value(nullValue()))
+        .andExpect(jsonPath("$.data.todos[*].title")
+            .value(contains("오늘 첫 할 일", "오늘 선택 항목", "오늘 마지막 할 일")))
+        .andExpect(jsonPath("$.data.todos[1].sortOrder").value(4));
+    assertThat(findStoredTodo(pastTodo)).isEqualTo(originalPastTodo);
+    assertThat(findStoredTodo(todayTodo)).isEqualTo(originalTodayTodo);
+  }
+
+  @Test
+  void rejectsOtherGuestsAndCompletedTodosWithoutReplacingCurrentSelection() throws Exception {
+    GuestSession session = signUp("현재할일소유자");
+    GuestSession other = signUp("현재할일타인");
+    long currentTodo = insertTodoAndGetId(session.guestId(), SEOUL_TODAY, 1, "선택 가능한 할 일");
+    long completedTodo = insertTodoAndGetId(session.guestId(), SEOUL_TODAY, 2, "완료한 할 일");
+    long otherTodo = insertTodoAndGetId(other.guestId(), SEOUL_TODAY, 1, "다른 게스트의 할 일");
+    jdbcTemplate.update("update todo set completed_at = current_timestamp where id = ?", completedTodo);
+
+    mockMvc.perform(selectCurrentTodoRequest(currentTodo).cookie(session.cookie()))
+        .andExpect(status().isNoContent());
+
+    mockMvc.perform(selectCurrentTodoRequest(otherTodo).cookie(session.cookie()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_NOT_FOUND.getMessage()));
+    mockMvc.perform(todosForDate(session, SEOUL_TODAY))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentTodo.todoId").value(currentTodo));
+
+    mockMvc.perform(selectCurrentTodoRequest(completedTodo).cookie(session.cookie()))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_COMPLETED_SELECT_NOT_ALLOWED.getMessage()));
+    mockMvc.perform(todosForDate(session, SEOUL_TODAY))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.currentTodo.todoId").value(currentTodo));
+  }
+
+  @Test
+  void requiresGuestCookieToSelectOrClearCurrentTodo() throws Exception {
+    mockMvc.perform(selectCurrentTodoRequest(1L))
+        .andExpect(status().isUnauthorized());
+    mockMvc.perform(delete(CURRENT_TODO_URL).secure(true))
+        .andExpect(status().isUnauthorized());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = TimerState.Status.class, names = {"RUNNING", "PAUSED"})
+  void currentTodoChangesPreserveTimerStateAndRemainingTime(TimerState.Status timerStatus)
+      throws Exception {
+    GuestSession session = signUp("슬롯타이머" + timerStatus.name());
+    long firstTodo = insertTodoWithReferenceTimes(session.guestId(), PAST_DATE);
+    long secondTodo = insertTodoWithReferenceTimes(session.guestId());
+    long durationMs = 25 * 60_000L;
+    long remainingMs = 17 * 60_000L + 24_000L;
+    boolean running = timerStatus == TimerState.Status.RUNNING;
+    Instant endsAt = running ? NOW.plusMillis(remainingMs) : null;
+    // 실행 중인 구간은 고정 시각까지 정산된 상태로 시작한다.
+    TimerState timer = new TimerState(UUID.randomUUID(), TimerState.Phase.FOCUS, timerStatus,
+        durationMs, running ? endsAt.minusMillis(durationMs) : null, endsAt,
+        running ? null : remainingMs, new TimerDurations(25, 5, 15), 0, running ? NOW : null);
+    timerStore.update(session.guestId(), current -> timer);
+
+    MvcResult before = mockMvc.perform(get(TIMER_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value(timerStatus.name()))
+        .andExpect(jsonPath("$.data.intervalId").value(timer.intervalId().toString()))
+        .andReturn();
+    if (running) {
+      jsonPath("$.data.endsAt").value(endsAt.toString()).match(before);
+      jsonPath("$.data.serverNow").value(NOW.toString()).match(before);
+    } else {
+      jsonPath("$.data.remainingMs").value(remainingMs).match(before);
+    }
+    String originalResponse = before.getResponse().getContentAsString();
+
+    mockMvc.perform(selectCurrentTodoRequest(firstTodo).cookie(session.cookie()))
+        .andExpect(status().isNoContent());
+    assertTimerUnchanged(session, timer, originalResponse);
+
+    mockMvc.perform(selectCurrentTodoRequest(secondTodo).cookie(session.cookie()))
+        .andExpect(status().isNoContent());
+    assertTimerUnchanged(session, timer, originalResponse);
+
+    mockMvc.perform(delete(CURRENT_TODO_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isNoContent());
+    assertTimerUnchanged(session, timer, originalResponse);
+  }
+
+  // 일괄 순서 갱신은 jsonb_to_recordset을 실행할 수 있는 테스트용 PostgreSQL에서 검증한다.
+  @Nested
+  @EnabledIfEnvironmentVariable(named = "TODO_ORDER_POSTGRES_URL", matches = "jdbc:postgresql:.+")
+  @TestPropertySource(properties = {
+      "spring.datasource.url=${TODO_ORDER_POSTGRES_URL}",
+      "spring.datasource.driver-class-name=org.postgresql.Driver",
+      "spring.datasource.username=${TODO_ORDER_POSTGRES_USER:postgres}",
+      "spring.datasource.password=${TODO_ORDER_POSTGRES_PASSWORD:}"
+  })
+  class PostgresOrder {
+
+    @Autowired
+    private MockMvc postgresMvc;
+
+    @Autowired
+    private JdbcTemplate postgresJdbc;
+
+    @Test
+    void reordersGeneralTodosAndKeepsSelectedTodoInItsSlot() throws Exception {
+      String nickname = "정렬" + UUID.randomUUID().toString().substring(0, 8);
+      GuestSession session = signUp(postgresMvc, postgresJdbc, nickname);
+      try {
+        insertTodo(postgresJdbc, session.guestId(), SEOUL_TODAY, 1, "첫 할 일");
+        insertTodo(postgresJdbc, session.guestId(), SEOUL_TODAY, 2, "현재 할 일");
+        insertTodo(postgresJdbc, session.guestId(), SEOUL_TODAY, 3, "마지막 할 일");
+
+        List<Long> todoIds = findOrderedTodoIds(session.guestId());
+        long selectedId = todoIds.get(1);
+        postgresMvc.perform(selectCurrentTodoRequest(selectedId).cookie(session.cookie()))
+            .andExpect(status().isNoContent());
+
+        postgresMvc.perform(orderTodoRequest("""
+                {"plannedDate": "%s", "todoIds": [%d, %d]}
+                """.formatted(SEOUL_TODAY, todoIds.get(2), todoIds.get(0))).cookie(session.cookie()))
+            .andExpect(status().isNoContent())
+            .andExpect(content().string(""));
+
+        assertThat(findOrderedTodoIds(session.guestId()))
+            .containsExactly(todoIds.get(2), selectedId, todoIds.get(0));
+        assertThat(postgresJdbc.queryForObject("select sort_order from todo where id = ?",
+            Integer.class, selectedId)).isEqualTo(2);
+        postgresMvc.perform(todosForDate(session, SEOUL_TODAY))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.currentTodo.todoId").value(selectedId))
+            .andExpect(jsonPath("$.data.todos[*].title").value(contains("마지막 할 일", "첫 할 일")));
+      } finally {
+        postgresJdbc.update("delete from guest where guest_id = ?", session.guestId());
+      }
+    }
+
+    private List<Long> findOrderedTodoIds(long guestId) {
+      return postgresJdbc.queryForList("""
+          select id from todo where guest_id = ? and planned_date = ? order by sort_order, id
+          """, Long.class, guestId, SEOUL_TODAY);
+    }
+  }
+
   private int lockTodoRow(long todoId) {
     jdbcTemplate.queryForObject("select id from todo where id = ? for update", Long.class, todoId);
     return jdbcTemplate.queryForObject("select session_id()", Integer.class);
@@ -665,6 +889,11 @@ class TodoQueryIntegrationTest {
   }
 
   private GuestSession signUp(String nickname) throws Exception {
+    return signUp(mockMvc, jdbcTemplate, nickname);
+  }
+
+  private static GuestSession signUp(MockMvc mockMvc, JdbcTemplate jdbcTemplate, String nickname)
+      throws Exception {
     Cookie sessionCookie = mockMvc.perform(post("/api/v1/guests/signup").secure(true)
             .contentType(MediaType.APPLICATION_JSON)
             .content("""
@@ -679,10 +908,22 @@ class TodoQueryIntegrationTest {
   }
 
   private void insertTodo(long guestId, LocalDate date, int sortOrder, String title) {
+    insertTodo(jdbcTemplate, guestId, date, sortOrder, title);
+  }
+
+  private long insertTodoAndGetId(long guestId, LocalDate date, int sortOrder, String title) {
+    UUID createRequestId = insertTodo(jdbcTemplate, guestId, date, sortOrder, title);
+    return findStoredTodoId(guestId, createRequestId);
+  }
+
+  private static UUID insertTodo(JdbcTemplate jdbcTemplate, long guestId, LocalDate date,
+      int sortOrder, String title) {
+    UUID createRequestId = UUID.randomUUID();
     jdbcTemplate.update("""
         insert into todo (guest_id, create_request_id, title, planned_date, sort_order)
         values (?, ?, ?, ?, ?)
-        """, guestId, UUID.randomUUID(), title, date, sortOrder);
+        """, guestId, createRequestId, title, date, sortOrder);
+    return createRequestId;
   }
 
   private MockHttpServletRequestBuilder todoPatch(long todoId, String body) {
@@ -697,6 +938,32 @@ class TodoQueryIntegrationTest {
         .content("""
             {"plannedDate": "%s"}
             """.formatted(plannedDate));
+  }
+
+  private MockHttpServletRequestBuilder orderTodoRequest(String body) {
+    return patch(TODOS_URL + "/order").secure(true)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body);
+  }
+
+  private MockHttpServletRequestBuilder selectCurrentTodoRequest(long todoId) {
+    return put(CURRENT_TODO_URL).secure(true)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("""
+            {"todoId": %d}
+            """.formatted(todoId));
+  }
+
+  private MockHttpServletRequestBuilder todosForDate(GuestSession session, LocalDate date) {
+    return get(TODOS_URL).secure(true).cookie(session.cookie()).param("date", date.toString());
+  }
+
+  private void assertTimerUnchanged(GuestSession session, TimerState timer, String originalResponse)
+      throws Exception {
+    mockMvc.perform(get(TIMER_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(content().json(originalResponse));
+    assertThat(timerStore.find(session.guestId())).contains(timer);
   }
 
   private long insertTodoWithReferenceTimes(long guestId) {

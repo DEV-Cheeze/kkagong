@@ -4,6 +4,8 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
+import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
+import kkagong.be.domain.todo.dto.request.TodoSelectRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
@@ -16,10 +18,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -76,5 +80,29 @@ public class TodoController {
     // 인증된 게스트의 할 일을 이동하고 저장된 계획 날짜를 반환한다.
     TodoMoveResponse response = todoCommandService.movePlannedDate(guestId, todoId, request);
     return ApiResponse.ok(response);
+  }
+
+  @PatchMapping("/order")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void moveTodoOrder(
+      @AuthenticationPrincipal Long guestId,
+      @RequestBody @Valid TodoOrderRequest request) {
+
+    // 인증된 게스트의 일반 목록을 요청 배열의 순서대로 저장한다.
+    todoCommandService.moveTodoOrder(guestId, request);
+  }
+
+  @PutMapping("/current")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void selectCurrentTodo(
+      @AuthenticationPrincipal Long guestId,
+      @RequestBody @Valid TodoSelectRequest request) {
+    todoCommandService.selectCurrentTodo(guestId, request.todoId());
+  }
+
+  @DeleteMapping("/current")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void clearCurrentTodo(@AuthenticationPrincipal Long guestId) {
+    todoCommandService.clearCurrentTodo(guestId);
   }
 }
