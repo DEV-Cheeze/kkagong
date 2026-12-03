@@ -81,4 +81,10 @@ public class Todo extends BaseEntity {
     this.referenceStartTime = referenceStartTime;
     this.referenceEndTime = referenceStartTime == null ? null : referenceEndTime;
   }
+
+  // 기존 항목을 대상 날짜의 순번으로 옮긴다.
+  public void movePlannedDate(LocalDate plannedDate, int sortOrder) {
+    this.plannedDate = plannedDate;
+    this.sortOrder = sortOrder;
+  }
 }

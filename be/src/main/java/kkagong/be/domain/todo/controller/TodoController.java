@@ -3,10 +3,12 @@ package kkagong.be.domain.todo.controller;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
+import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.dto.response.TodoListResponse;
+import kkagong.be.domain.todo.dto.response.TodoMoveResponse;
 import kkagong.be.domain.todo.service.TodoCommandService;
 import kkagong.be.domain.todo.service.TodoQueryService;
 import kkagong.be.global.response.ApiResponse;
@@ -62,6 +64,17 @@ public class TodoController {
 
     // 인증된 게스트의 할 일을 수정하고 저장된 상태를 반환한다.
     TodoItemResponse response = todoCommandService.updateTodo(guestId, todoId, request);
+    return ApiResponse.ok(response);
+  }
+
+  @PatchMapping("/{todoId}/planned-date")
+  public ApiResponse<TodoMoveResponse> movePlannedDate(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId,
+      @RequestBody @Valid TodoMoveRequest request) {
+
+    // 인증된 게스트의 할 일을 이동하고 저장된 계획 날짜를 반환한다.
+    TodoMoveResponse response = todoCommandService.movePlannedDate(guestId, todoId, request);
     return ApiResponse.ok(response);
   }
 }

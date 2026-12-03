@@ -11,6 +11,7 @@ import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
+import kkagong.be.domain.todo.dto.response.TodoMoveResponse;
 import kkagong.be.domain.todo.entity.Todo;
 import kkagong.be.domain.todo.repository.TodoRepository;
 import kkagong.be.global.exception.ErrorCode;
@@ -46,12 +47,7 @@ public class TodoWriter {
       throw new ErrorException(ErrorCode.INVALID_REQUEST);
     }
 
-    // 현재 선택 여부와 관계없이 해당 날짜의 미완료 항목 전체를 한도에 포함한다.
-    long incompleteCount =
-        todoRepository.countIncompleteByGuestIdAndPlannedDate(guestId, plannedDate);
-    if (incompleteCount >= MAX_INCOMPLETE_TODOS_PER_DAY) {
-      throw new ErrorException(ErrorCode.TODO_DAILY_LIMIT_EXCEEDED);
-    }
+    validateDailyLimit(guestId, plannedDate);
 
     // 목록 끝에 추가한다. 자정을 넘는 참고 시간도 계획 날짜에 한 번 저장한다.
     int sortOrder = Math.incrementExact(todoRepository.findMaxSortOrder(guestId, plannedDate));
@@ -70,9 +66,7 @@ public class TodoWriter {
 
   @Transactional
   public TodoItemResponse updateDetails(Long guestId, Long todoId, TodoUpdateRequest request) {
-    // 본인의 할 일 목록에서 항목을 찾고, 결과가 없으면 404로 처리한다.
-    Todo todo = todoRepository.findByTodoIdAndGuest_GuestId(todoId, guestId)
-        .orElseThrow(() -> new ErrorException(ErrorCode.TODO_NOT_FOUND));
+    Todo todo = findOwnedTodo(guestId, todoId);
 
     // 생략한 참고 시간은 기존 값을 사용하고, 전달된 값은 null까지 반영한다.
     LocalTime referenceStartTime = request.isReferenceStartTimePresent()
@@ -88,6 +82,45 @@ public class TodoWriter {
     todo.updateTodo(request.getTitle(), referenceStartTime, referenceEndTime);
 
     return TodoItemResponse.from(todo);
+  }
+
+  @Transactional
+  public TodoMoveResponse movePlannedDate(Long guestId, Long todoId, LocalDate plannedDate) {
+    // 본인이 소유한 미완료 항목만 이동할 수 있다.
+    Todo todo = findOwnedTodo(guestId, todoId);
+    if (todo.getCompletedAt() != null) {
+      throw new ErrorException(ErrorCode.TODO_COMPLETED_MOVE_NOT_ALLOWED);
+    }
+
+    // 요청한 날짜를 서울 기준 오늘과 비교한다.
+    LocalDate today = LocalDate.ofInstant(clock.instant(), SEOUL_ZONE);
+    if (plannedDate == null || plannedDate.isBefore(today)) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    // 날짜가 바뀔 때 대상 목록의 한도를 검증하고 마지막 순번 다음에 배치한다.
+    if (!plannedDate.equals(todo.getPlannedDate())) {
+      validateDailyLimit(guestId, plannedDate);
+      int sortOrder = Math.incrementExact(todoRepository.findMaxSortOrder(guestId, plannedDate));
+      todo.movePlannedDate(plannedDate, sortOrder);
+    }
+
+    return new TodoMoveResponse(todo.getTodoId(), todo.getPlannedDate());
+  }
+
+  private Todo findOwnedTodo(Long guestId, Long todoId) {
+    // 본인 목록에서 찾을 수 없는 항목은 404로 처리한다.
+    return todoRepository.findByTodoIdAndGuest_GuestId(todoId, guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.TODO_NOT_FOUND));
+  }
+
+  private void validateDailyLimit(Long guestId, LocalDate plannedDate) {
+    // 현재 선택 여부와 관계없이 해당 날짜의 미완료 항목 전체를 한도에 포함한다.
+    long incompleteCount =
+        todoRepository.countIncompleteByGuestIdAndPlannedDate(guestId, plannedDate);
+    if (incompleteCount >= MAX_INCOMPLETE_TODOS_PER_DAY) {
+      throw new ErrorException(ErrorCode.TODO_DAILY_LIMIT_EXCEEDED);
+    }
   }
 
   private boolean isInvalidReferenceTime(LocalTime referenceStartTime, LocalTime referenceEndTime) {

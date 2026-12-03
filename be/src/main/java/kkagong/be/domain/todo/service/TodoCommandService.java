@@ -1,9 +1,11 @@
 package kkagong.be.domain.todo.service;
 
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
+import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
+import kkagong.be.domain.todo.dto.response.TodoMoveResponse;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
@@ -30,4 +32,14 @@ public class TodoCommandService {
     }
   }
 
+  public TodoMoveResponse movePlannedDate(Long guestId, Long todoId, TodoMoveRequest request) {
+    try {
+      // 등록과 같은 게스트 락을 잡고 별도 트랜잭션의 커밋·롤백까지 기다린다.
+      return todoWriteExecutor.execute(guestId,
+          () -> todoWriter.movePlannedDate(guestId, todoId, request.plannedDate()));
+    } catch (OptimisticLockingFailureException e) {
+      // 상세 수정과 날짜 이동이 같은 항목에서 겹치면 409로 응답한다.
+      throw new ErrorException(ErrorCode.TODO_MOVE_CONFLICT, e);
+    }
+  }
 }

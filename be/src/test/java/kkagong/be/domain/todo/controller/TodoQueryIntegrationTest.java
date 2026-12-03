@@ -19,14 +19,19 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
+import kkagong.be.domain.todo.service.TodoWriteExecutor;
 import kkagong.be.global.exception.ErrorCode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -131,7 +136,7 @@ class TodoQueryIntegrationTest {
   @Test
   void replaysThirtiethCreationWithoutAddingAnotherRow() throws Exception {
     GuestSession session = signUp("재요청게스트");
-    insertTwentyNineIncompleteTodos(session.guestId());
+    insertIncompleteTodos(session.guestId(), SEOUL_TODAY, 29);
     UUID createRequestId = UUID.randomUUID();
 
     MvcResult created = mockMvc.perform(createTodoRequest(session, createRequestId))
@@ -154,7 +159,7 @@ class TodoQueryIntegrationTest {
   @Test
   void allowsOnlyOneConcurrentCreationWhenOneSlotRemains() throws Exception {
     GuestSession session = signUp("동시등록게스트");
-    insertTwentyNineIncompleteTodos(session.guestId());
+    insertIncompleteTodos(session.guestId(), SEOUL_TODAY, 29);
     UUID firstRequestId = UUID.randomUUID();
     UUID secondRequestId = UUID.randomUUID();
     CyclicBarrier startTogether = new CyclicBarrier(2);
@@ -276,8 +281,7 @@ class TodoQueryIntegrationTest {
     try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
       List<Future<MvcResult>> requests = transactionTemplate.execute(transaction -> {
         // 잠금을 유지해 두 요청이 같은 버전을 읽고 각각 UPDATE를 대기하도록 한다.
-        jdbcTemplate.queryForObject("select id from todo where id = ? for update", Long.class, todoId);
-        Integer lockOwner = jdbcTemplate.queryForObject("select session_id()", Integer.class);
+        int lockOwner = lockTodoRow(todoId);
         Future<MvcResult> first = executor.submit(() -> mockMvc.perform(todoPatch(todoId, """
             {"title": "%s"}
             """.formatted(firstTitle)).cookie(session.cookie())).andReturn());
@@ -287,11 +291,7 @@ class TodoQueryIntegrationTest {
 
         await("두 PATCH 요청의 UPDATE 대기").pollInSameThread()
             .pollInterval(Duration.ofMillis(20)).atMost(5, SECONDS)
-            .until(() -> jdbcTemplate.queryForObject("""
-                select count(*) from information_schema.sessions
-                where blocker_id = ? and session_state = 'BLOCKED'
-                and lower(executing_statement) like '%update todo %'
-                """, Long.class, lockOwner) == 2L);
+            .until(() -> countBlockedTodoUpdates(lockOwner) == 2L);
         return List.of(first, second);
       });
 
@@ -314,6 +314,157 @@ class TodoQueryIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1})
+  void movesIncompleteTodoToTodayOrFuture(int daysFromToday) throws Exception {
+    GuestSession session = signUp("계획이동" + daysFromToday);
+    LocalDate targetDate = SEOUL_TODAY.plusDays(daysFromToday);
+    long todoId = insertTodoWithReferenceTimes(session.guestId(), PAST_DATE);
+    insertIncompleteTodos(session.guestId(), targetDate, 29);
+    long completedTodo = insertTodoWithReferenceTimes(session.guestId(), targetDate);
+    jdbcTemplate.update("update todo set completed_at = current_timestamp, sort_order = 30 where id = ?",
+        completedTodo);
+
+    mockMvc.perform(moveTodoRequest(todoId, targetDate).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todoId").value(todoId))
+        .andExpect(jsonPath("$.data.plannedDate").value(targetDate.toString()));
+
+    StoredTodo moved = findStoredTodo(todoId);
+    assertThat(moved.plannedDate()).isEqualTo(targetDate);
+    assertThat(moved.sortOrder()).isEqualTo(31);
+    assertThat(moved.title()).isEqualTo(ORIGINAL_TITLE);
+    assertThat(moved.referenceStartTime()).isEqualTo(REFERENCE_START_TIME);
+    assertThat(moved.referenceEndTime()).isEqualTo(REFERENCE_END_TIME);
+    assertThat(countIncompleteTodos(session.guestId(), targetDate)).isEqualTo(30L);
+    assertThat(countTodos(session.guestId())).isEqualTo(31L);
+  }
+
+  @Test
+  void rejectsMoveToPastDateInSeoul() throws Exception {
+    GuestSession session = signUp("과거이동게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+
+    mockMvc.perform(moveTodoRequest(todoId, PAST_DATE).cookie(session.cookie()))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INVALID_REQUEST.getMessage()));
+
+    assertThat(findStoredTodo(todoId).plannedDate()).isEqualTo(SEOUL_TODAY);
+  }
+
+  @Test
+  void rejectsMoveOfCompletedTodo() throws Exception {
+    GuestSession session = signUp("완료이동게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+    jdbcTemplate.update("update todo set completed_at = current_timestamp where id = ?", todoId);
+
+    mockMvc.perform(moveTodoRequest(todoId, SEOUL_TODAY.plusDays(1)).cookie(session.cookie()))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_COMPLETED_MOVE_NOT_ALLOWED.getMessage()));
+
+    assertThat(findStoredTodo(todoId).plannedDate()).isEqualTo(SEOUL_TODAY);
+  }
+
+  @Test
+  void rejectsMoveWhenTargetDateAlreadyHasThirtyIncompleteTodos() throws Exception {
+    GuestSession session = signUp("한도이동게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId(), PAST_DATE);
+    insertIncompleteTodos(session.guestId(), SEOUL_TODAY, 30);
+
+    mockMvc.perform(moveTodoRequest(todoId, SEOUL_TODAY).cookie(session.cookie()))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_DAILY_LIMIT_EXCEEDED.getMessage()));
+
+    assertThat(findStoredTodo(todoId).plannedDate()).isEqualTo(PAST_DATE);
+    assertThat(countIncompleteTodos(session.guestId(), SEOUL_TODAY)).isEqualTo(30L);
+  }
+
+  @Test
+  void returnsCurrentDateForRepeatedMoveToSameFullDate() throws Exception {
+    GuestSession session = signUp("같은날이동게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+    insertIncompleteTodos(session.guestId(), SEOUL_TODAY, 29);
+    StoredTodo before = findStoredTodo(todoId);
+
+    mockMvc.perform(moveTodoRequest(todoId, SEOUL_TODAY).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.plannedDate").value(SEOUL_TODAY.toString()));
+
+    assertThat(findStoredTodo(todoId)).isEqualTo(before);
+  }
+
+  @Test
+  void requiresAuthenticationAndOwnershipForMove() throws Exception {
+    GuestSession owner = signUp("이동항목소유자");
+    GuestSession other = signUp("이동요청게스트");
+    long todoId = insertTodoWithReferenceTimes(owner.guestId(), PAST_DATE);
+
+    mockMvc.perform(moveTodoRequest(todoId, SEOUL_TODAY))
+        .andExpect(status().isUnauthorized());
+    mockMvc.perform(moveTodoRequest(todoId, SEOUL_TODAY).cookie(other.cookie()))
+        .andExpect(status().isNotFound());
+
+    assertThat(findStoredTodo(todoId).plannedDate()).isEqualTo(PAST_DATE);
+  }
+
+  @Test
+  void allowsOnlyOneMoveOrCreationWhenOneSlotRemains() throws Exception {
+    GuestSession session = signUp("등록이동경합");
+    long todoId = insertTodoWithReferenceTimes(session.guestId(), PAST_DATE);
+    insertIncompleteTodos(session.guestId(), SEOUL_TODAY, 29);
+    UUID createRequestId = UUID.randomUUID();
+    AtomicReference<Thread> registrationThread = new AtomicReference<>();
+
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      List<Future<MvcResult>> requests = transactionTemplate.execute(transaction -> {
+        int lockOwner = lockTodoRow(todoId);
+        Future<MvcResult> move = executor.submit(() -> mockMvc.perform(
+            moveTodoRequest(todoId, SEOUL_TODAY).cookie(session.cookie())).andReturn());
+        await("날짜 이동 요청의 UPDATE 대기").pollInSameThread().atMost(5, SECONDS)
+            .until(() -> countBlockedTodoUpdates(lockOwner) == 1L);
+
+        Future<MvcResult> create = executor.submit(() -> {
+          registrationThread.set(Thread.currentThread());
+          return mockMvc.perform(createTodoRequest(session, createRequestId)).andReturn();
+        });
+        // 등록이 게스트 락을 기다리는 동안 이동 요청은 아직 커밋을 기다린다.
+        await("등록 요청의 게스트 락 대기").pollInSameThread()
+            .pollInterval(Duration.ofMillis(10)).atMost(5, SECONDS)
+            .until(() -> isWaitingForGuestLock(registrationThread.get()));
+        return List.of(move, create);
+      });
+
+      status().isOk().match(requests.get(0).get(5, SECONDS));
+      MvcResult conflict = requests.get(1).get(5, SECONDS);
+      status().isConflict().match(conflict);
+      jsonPath("$.message").value(ErrorCode.TODO_DAILY_LIMIT_EXCEEDED.getMessage()).match(conflict);
+    }
+
+    assertThat(findStoredTodo(todoId).plannedDate()).isEqualTo(SEOUL_TODAY);
+    assertThat(countIncompleteTodos(session.guestId(), SEOUL_TODAY)).isEqualTo(30L);
+    assertThat(countTodos(session.guestId())).isEqualTo(30L);
+  }
+
+  private int lockTodoRow(long todoId) {
+    jdbcTemplate.queryForObject("select id from todo where id = ? for update", Long.class, todoId);
+    return jdbcTemplate.queryForObject("select session_id()", Integer.class);
+  }
+
+  private long countBlockedTodoUpdates(int lockOwner) {
+    return jdbcTemplate.queryForObject("""
+        select count(*) from information_schema.sessions
+        where blocker_id = ? and session_state = 'BLOCKED'
+        and lower(executing_statement) like '%update todo %'
+        """, Long.class, lockOwner);
+  }
+
+  private boolean isWaitingForGuestLock(Thread thread) {
+    return thread != null && thread.getState() == Thread.State.TIMED_WAITING
+        && Arrays.stream(thread.getStackTrace())
+        .anyMatch(frame -> TodoWriteExecutor.class.getName().equals(frame.getClassName())
+            && "execute".equals(frame.getMethodName()));
+  }
+
   private MvcResult createAfterBarrier(GuestSession session, UUID createRequestId, CyclicBarrier start)
       throws Exception {
     start.await(5, SECONDS);
@@ -328,15 +479,21 @@ class TodoQueryIntegrationTest {
             """.formatted(createRequestId, SEOUL_TODAY));
   }
 
-  private void insertTwentyNineIncompleteTodos(long guestId) {
-    for (int sortOrder = 1; sortOrder <= 29; sortOrder++) {
-      insertTodo(guestId, SEOUL_TODAY, sortOrder, "기존 할 일 " + sortOrder);
+  private void insertIncompleteTodos(long guestId, LocalDate date, int count) {
+    for (int sortOrder = 1; sortOrder <= count; sortOrder++) {
+      insertTodo(guestId, date, sortOrder, "기존 할 일 " + sortOrder);
     }
   }
 
   private Long countTodos(long guestId) {
     return jdbcTemplate.queryForObject("select count(*) from todo where guest_id = ?",
         Long.class, guestId);
+  }
+
+  private long countIncompleteTodos(long guestId, LocalDate date) {
+    return jdbcTemplate.queryForObject("""
+        select count(*) from todo where guest_id = ? and planned_date = ? and completed_at is null
+        """, Long.class, guestId, date);
   }
 
   private GuestSession signUp(String nickname) throws Exception {
@@ -366,13 +523,25 @@ class TodoQueryIntegrationTest {
         .content(body);
   }
 
+  private MockHttpServletRequestBuilder moveTodoRequest(long todoId, LocalDate plannedDate) {
+    return patch(TODOS_URL + "/{todoId}/planned-date", todoId).secure(true)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("""
+            {"plannedDate": "%s"}
+            """.formatted(plannedDate));
+  }
+
   private long insertTodoWithReferenceTimes(long guestId) {
+    return insertTodoWithReferenceTimes(guestId, SEOUL_TODAY);
+  }
+
+  private long insertTodoWithReferenceTimes(long guestId, LocalDate date) {
     UUID createRequestId = UUID.randomUUID();
     jdbcTemplate.update("""
         insert into todo (guest_id, create_request_id, title, planned_date, sort_order,
                           reference_start_time, reference_end_time)
         values (?, ?, ?, ?, 1, ?, ?)
-        """, guestId, createRequestId, ORIGINAL_TITLE, SEOUL_TODAY,
+        """, guestId, createRequestId, ORIGINAL_TITLE, date,
         REFERENCE_START_TIME, REFERENCE_END_TIME);
     return jdbcTemplate.queryForObject("select id from todo where guest_id = ? and create_request_id = ?",
         Long.class, guestId, createRequestId);
@@ -380,8 +549,10 @@ class TodoQueryIntegrationTest {
 
   private StoredTodo findStoredTodo(long todoId) {
     return jdbcTemplate.queryForObject("""
-        select title, reference_start_time, reference_end_time, version from todo where id = ?
+        select title, planned_date, sort_order, reference_start_time, reference_end_time, version
+        from todo where id = ?
         """, (row, index) -> new StoredTodo(row.getString("title"),
+        row.getObject("planned_date", LocalDate.class), row.getInt("sort_order"),
         row.getObject("reference_start_time", LocalTime.class),
         row.getObject("reference_end_time", LocalTime.class), row.getInt("version")), todoId);
   }
@@ -389,8 +560,8 @@ class TodoQueryIntegrationTest {
   private record GuestSession(long guestId, Cookie cookie) {
   }
 
-  private record StoredTodo(String title, LocalTime referenceStartTime, LocalTime referenceEndTime,
-                            int version) {
+  private record StoredTodo(String title, LocalDate plannedDate, int sortOrder,
+                            LocalTime referenceStartTime, LocalTime referenceEndTime, int version) {
   }
 
   @TestConfiguration(proxyBeanMethods = false)
