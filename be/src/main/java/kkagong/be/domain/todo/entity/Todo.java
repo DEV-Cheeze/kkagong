@@ -93,4 +93,8 @@ public class Todo extends BaseEntity {
       this.completedAt = completedAt;
     }
   }
+
+  public void cancelCompletion() {
+    this.completedAt = null;
+  }
 }

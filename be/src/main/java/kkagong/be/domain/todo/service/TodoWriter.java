@@ -199,6 +199,15 @@ public class TodoWriter {
     return TodoItemResponse.from(todo);
   }
 
+  @Transactional
+  public TodoItemResponse cancelTodoCompletion(Long guestId, Long todoId) {
+    Todo todo = findOwnedTodo(guestId, todoId);
+
+    // 완료 취소로 날짜별 미완료 한도를 넘더라도 기존 항목은 미완료로 복구한다.
+    todo.cancelCompletion();
+    return TodoItemResponse.from(todo);
+  }
+
   private Todo findOwnedTodo(Long guestId, Long todoId) {
     // 본인 목록에서 찾을 수 없는 항목은 404로 처리한다.
     return todoRepository.findByTodoIdAndGuest_GuestId(todoId, guestId)

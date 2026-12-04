@@ -113,4 +113,12 @@ public class TodoController {
     TodoItemResponse response = todoCommandService.completeTodo(guestId, todoId);
     return ApiResponse.ok(response);
   }
+
+  @DeleteMapping("/{todoId}/completion")
+  public ApiResponse<TodoItemResponse> cancelTodoCompletion(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId) {
+    TodoItemResponse response = todoCommandService.cancelTodoCompletion(guestId, todoId);
+    return ApiResponse.ok(response);
+  }
 }

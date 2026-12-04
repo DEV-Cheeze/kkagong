@@ -76,4 +76,13 @@ public class TodoCommandService {
       throw new ErrorException(ErrorCode.TODO_COMPLETION_CONFLICT, e);
     }
   }
+
+  public TodoItemResponse cancelTodoCompletion(Long guestId, Long todoId) {
+    try {
+      return todoWriteExecutor.execute(guestId,
+          () -> todoWriter.cancelTodoCompletion(guestId, todoId));
+    } catch (OptimisticLockingFailureException e) {
+      throw new ErrorException(ErrorCode.TODO_COMPLETION_CONFLICT, e);
+    }
+  }
 }

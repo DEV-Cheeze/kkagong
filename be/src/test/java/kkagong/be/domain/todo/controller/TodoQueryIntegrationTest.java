@@ -852,6 +852,70 @@ class TodoQueryIntegrationTest {
     assertThat(findCurrentTodoId(session.guestId())).isNull();
   }
 
+  @Test
+  void clearsCompletedAtAndUsesNewTimestampOnRecompletion() throws Exception {
+    GuestSession session = signUp("완료취소게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId(), PAST_DATE);
+
+    mockMvc.perform(completeTodoRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.completedAt").value(NOW.toString()));
+
+    mockMvc.perform(cancelCompletionRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todoId").value(todoId))
+        .andExpect(jsonPath("$.data.completedAt").hasJsonPath())
+        .andExpect(jsonPath("$.data.completedAt").value(nullValue()));
+    assertThat(findCompletedAt(todoId)).isNull();
+
+    Instant recompletedAt = NOW.plusSeconds(60);
+    doReturn(recompletedAt).when(todoQueryClock).instant();
+
+    mockMvc.perform(completeTodoRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.completedAt").value(recompletedAt.toString()));
+    assertThat(findCompletedAt(todoId)).isEqualTo(recompletedAt);
+  }
+
+  @Test
+  void permitsCancellationAboveDailyLimitAndStillRejectsNewTodo() throws Exception {
+    GuestSession session = signUp("한도초과취소");
+    insertIncompleteTodos(session.guestId(), SEOUL_TODAY, 30);
+    long todoId = insertTodoAndGetId(session.guestId(), SEOUL_TODAY, 31, "완료 취소할 일");
+
+    mockMvc.perform(completeTodoRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isOk());
+    assertThat(countIncompleteTodos(session.guestId(), SEOUL_TODAY)).isEqualTo(30L);
+
+    mockMvc.perform(cancelCompletionRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.completedAt").value(nullValue()));
+    assertThat(findCompletedAt(todoId)).isNull();
+    assertThat(countIncompleteTodos(session.guestId(), SEOUL_TODAY)).isEqualTo(31L);
+
+    mockMvc.perform(createTodoRequest(session, UUID.randomUUID()))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_DAILY_LIMIT_EXCEEDED.getMessage()));
+    assertThat(countTodos(session.guestId())).isEqualTo(31L);
+    assertThat(countIncompleteTodos(session.guestId(), SEOUL_TODAY)).isEqualTo(31L);
+  }
+
+  @Test
+  void requiresAuthenticationAndOwnershipToCancelCompletion() throws Exception {
+    GuestSession owner = signUp("취소항목소유자");
+    GuestSession other = signUp("취소요청게스트");
+    long todoId = insertTodoWithReferenceTimes(owner.guestId());
+    mockMvc.perform(completeTodoRequest(todoId).cookie(owner.cookie()))
+        .andExpect(status().isOk());
+
+    mockMvc.perform(cancelCompletionRequest(todoId))
+        .andExpect(status().isUnauthorized());
+    mockMvc.perform(cancelCompletionRequest(todoId).cookie(other.cookie()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_NOT_FOUND.getMessage()));
+    assertThat(findCompletedAt(todoId)).isEqualTo(NOW);
+  }
+
   // 일괄 순서 갱신은 jsonb_to_recordset을 실행할 수 있는 테스트용 PostgreSQL에서 검증한다.
   @Nested
   @EnabledIfEnvironmentVariable(named = "TODO_ORDER_POSTGRES_URL", matches = "jdbc:postgresql:.+")
@@ -1067,6 +1131,10 @@ class TodoQueryIntegrationTest {
 
   private MockHttpServletRequestBuilder completeTodoRequest(long todoId) {
     return put(TODOS_URL + "/{todoId}/completion", todoId).secure(true);
+  }
+
+  private MockHttpServletRequestBuilder cancelCompletionRequest(long todoId) {
+    return delete(TODOS_URL + "/{todoId}/completion", todoId).secure(true);
   }
 
   private MockHttpServletRequestBuilder todosForDate(GuestSession session, LocalDate date) {
