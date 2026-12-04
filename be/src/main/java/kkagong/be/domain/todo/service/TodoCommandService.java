@@ -85,4 +85,16 @@ public class TodoCommandService {
       throw new ErrorException(ErrorCode.TODO_COMPLETION_CONFLICT, e);
     }
   }
+
+  public void deleteTodo(Long guestId, Long todoId) {
+    try {
+      // 현재 할 일 선택과 같은 게스트 락을 트랜잭션이 끝날 때까지 유지한다.
+      todoWriteExecutor.execute(guestId, () -> {
+        todoWriter.deleteTodo(guestId, todoId);
+        return null;
+      });
+    } catch (OptimisticLockingFailureException e) {
+      throw new ErrorException(ErrorCode.TODO_DELETE_CONFLICT, e);
+    }
+  }
 }

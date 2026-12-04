@@ -121,4 +121,12 @@ public class TodoController {
     TodoItemResponse response = todoCommandService.cancelTodoCompletion(guestId, todoId);
     return ApiResponse.ok(response);
   }
+
+  @DeleteMapping("/{todoId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void deleteTodo(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId) {
+    todoCommandService.deleteTodo(guestId, todoId);
+  }
 }

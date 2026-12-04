@@ -191,10 +191,7 @@ public class TodoWriter {
     todo.complete(clock.instant().truncatedTo(ChronoUnit.MICROS));
 
     // 현재 선택된 항목의 완료와 슬롯 해제를 같은 트랜잭션에서 저장한다.
-    Guest guest = todo.getGuest();
-    if (todo.getTodoId().equals(guest.getCurrentTodoId())) {
-      guest.clearCurrentTodo();
-    }
+    clearCurrentTodoIfSelected(todo);
 
     return TodoItemResponse.from(todo);
   }
@@ -206,6 +203,22 @@ public class TodoWriter {
     // 완료 취소로 날짜별 미완료 한도를 넘더라도 기존 항목은 미완료로 복구한다.
     todo.cancelCompletion();
     return TodoItemResponse.from(todo);
+  }
+
+  @Transactional
+  public void deleteTodo(Long guestId, Long todoId) {
+    Todo todo = findOwnedTodo(guestId, todoId);
+
+    // 선택된 항목의 슬롯 해제와 삭제를 같은 트랜잭션에서 반영한다.
+    clearCurrentTodoIfSelected(todo);
+    todoRepository.delete(todo);
+  }
+
+  private void clearCurrentTodoIfSelected(Todo todo) {
+    Guest guest = todo.getGuest();
+    if (todo.getTodoId().equals(guest.getCurrentTodoId())) {
+      guest.clearCurrentTodo();
+    }
   }
 
   private Todo findOwnedTodo(Long guestId, Long todoId) {

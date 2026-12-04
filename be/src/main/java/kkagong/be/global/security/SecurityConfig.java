@@ -67,6 +67,7 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.PUT, "/api/v1/todos/{todoId}/completion").authenticated()
             .requestMatchers(HttpMethod.DELETE, "/api/v1/todos/{todoId}/completion").authenticated()
             .requestMatchers(HttpMethod.DELETE, "/api/v1/todos/current").authenticated()
+            .requestMatchers(HttpMethod.DELETE, "/api/v1/todos/{todoId}").authenticated()
             .requestMatchers(HttpMethod.GET, "/ws-stomp").authenticated()
             .anyRequest().permitAll()
         )

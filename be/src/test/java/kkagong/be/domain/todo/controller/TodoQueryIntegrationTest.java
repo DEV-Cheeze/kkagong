@@ -33,6 +33,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
+import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.service.FocusSettlementService;
+import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
@@ -81,6 +84,7 @@ class TodoQueryIntegrationTest {
   private static final String TODOS_URL = "/api/v1/todos";
   private static final String CURRENT_TODO_URL = TODOS_URL + "/current";
   private static final String TIMER_URL = "/api/v1/timer";
+  private static final String FOCUS_SUMMARY_URL = "/api/v1/guests/me/focus-summary";
   private static final String COOKIE_NAME = "guestId";
   // UTC는 12월 2일이고 서울은 12월 3일인 시각에서 기본 조회일을 검증한다.
   private static final Instant NOW = Instant.parse("2026-12-02T15:01:00Z");
@@ -104,6 +108,12 @@ class TodoQueryIntegrationTest {
 
   @Autowired
   private InMemoryTimerStore timerStore;
+
+  @Autowired
+  private FocusSettlementService focusSettlementService;
+
+  @Autowired
+  private InMemoryVisitStore visitStore;
 
   @MockitoSpyBean(name = "todoQueryClock")
   private Clock todoQueryClock;
@@ -916,6 +926,81 @@ class TodoQueryIntegrationTest {
     assertThat(findCompletedAt(todoId)).isEqualTo(NOW);
   }
 
+  @Test
+  void deletesCurrentTodoAndPreservesRunningTimerAndFocusTotals() throws Exception {
+    GuestSession session = signUp("현재할일삭제");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+    mockMvc.perform(selectCurrentTodoRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isNoContent());
+    assertThat(findCurrentTodoId(session.guestId())).isEqualTo(todoId);
+
+    long persistedFocusMs = 120_000L;
+    long visitFocusMs = 45_000L;
+    long todayFocusMs = persistedFocusMs + visitFocusMs;
+    jdbcTemplate.update("""
+        insert into daily_focus (guest_id, focus_date, total_focus_ms) values (?, ?, ?)
+        """, session.guestId(), SEOUL_TODAY, persistedFocusMs);
+
+    TimerDurations durations = new TimerDurations(25, 5, 15);
+    long durationMs = durations.durationMs(TimerState.Phase.FOCUS);
+    Instant startedAt = NOW.minusMillis(visitFocusMs);
+    TimerState running = new TimerState(UUID.randomUUID(), TimerState.Phase.FOCUS,
+        TimerState.Status.RUNNING, durationMs, startedAt, startedAt.plusMillis(durationMs),
+        null, durations, 0);
+    timerStore.update(session.guestId(), current -> running);
+    DailyFocusId dailyFocusId = new DailyFocusId(session.guestId(), SEOUL_TODAY);
+
+    try {
+      // DB에 저장된 누적값과 별도로 실행 중 집중시간을 방문 누적에 반영한다.
+      TimerState settledTimer = focusSettlementService.settle(session.guestId(), NOW).orElseThrow();
+      String timerBefore = mockMvc.perform(get(TIMER_URL).secure(true).cookie(session.cookie()))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.status").value("RUNNING"))
+          .andExpect(jsonPath("$.data.endsAt").value(running.endsAt().toString()))
+          .andExpect(jsonPath("$.data.serverNow").value(NOW.toString()))
+          .andReturn().getResponse().getContentAsString();
+      assertFocusTotals(session, todayFocusMs, visitFocusMs);
+
+      mockMvc.perform(deleteTodoRequest(todoId).cookie(session.cookie()))
+          .andExpect(status().isNoContent())
+          .andExpect(content().string(""));
+
+      assertThat(countTodos(session.guestId())).isZero();
+      assertThat(findCurrentTodoId(session.guestId())).isNull();
+      mockMvc.perform(todosForDate(session, SEOUL_TODAY))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.currentTodo").hasJsonPath())
+          .andExpect(jsonPath("$.data.currentTodo").value(nullValue()))
+          .andExpect(jsonPath("$.data.todos").isEmpty());
+      assertTimerUnchanged(session, settledTimer, timerBefore);
+      assertFocusTotals(session, todayFocusMs, visitFocusMs);
+      assertThat(jdbcTemplate.queryForObject("""
+          select total_focus_ms from daily_focus where guest_id = ? and focus_date = ?
+          """, Long.class, session.guestId(), SEOUL_TODAY)).isEqualTo(persistedFocusMs);
+    } finally {
+      // 테스트 정산분은 H2 종료 시 PostgreSQL 저장 배치의 대상에서 정리한다.
+      visitStore.removePendingWritesById(dailyFocusId);
+    }
+  }
+
+  @Test
+  void requiresAuthenticationAndOwnershipToDeleteTodo() throws Exception {
+    GuestSession owner = signUp("삭제항목소유자");
+    GuestSession other = signUp("삭제요청게스트");
+    long todoId = insertTodoWithReferenceTimes(owner.guestId());
+    mockMvc.perform(selectCurrentTodoRequest(todoId).cookie(owner.cookie()))
+        .andExpect(status().isNoContent());
+
+    mockMvc.perform(deleteTodoRequest(todoId))
+        .andExpect(status().isUnauthorized());
+    mockMvc.perform(deleteTodoRequest(todoId).cookie(other.cookie()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_NOT_FOUND.getMessage()));
+
+    assertThat(countTodos(owner.guestId())).isEqualTo(1L);
+    assertThat(findCurrentTodoId(owner.guestId())).isEqualTo(todoId);
+  }
+
   // 일괄 순서 갱신은 jsonb_to_recordset을 실행할 수 있는 테스트용 PostgreSQL에서 검증한다.
   @Nested
   @EnabledIfEnvironmentVariable(named = "TODO_ORDER_POSTGRES_URL", matches = "jdbc:postgresql:.+")
@@ -1137,6 +1222,10 @@ class TodoQueryIntegrationTest {
     return delete(TODOS_URL + "/{todoId}/completion", todoId).secure(true);
   }
 
+  private MockHttpServletRequestBuilder deleteTodoRequest(long todoId) {
+    return delete(TODOS_URL + "/{todoId}", todoId).secure(true);
+  }
+
   private MockHttpServletRequestBuilder todosForDate(GuestSession session, LocalDate date) {
     return get(TODOS_URL).secure(true).cookie(session.cookie()).param("date", date.toString());
   }
@@ -1147,6 +1236,15 @@ class TodoQueryIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(content().json(originalResponse));
     assertThat(timerStore.find(session.guestId())).contains(timer);
+  }
+
+  private void assertFocusTotals(GuestSession session, long todayFocusMs, long visitFocusMs)
+      throws Exception {
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.focusDate").value(SEOUL_TODAY.toString()))
+        .andExpect(jsonPath("$.data.todayFocusMs").value(todayFocusMs))
+        .andExpect(jsonPath("$.data.visitFocusMs").value(visitFocusMs));
   }
 
   private long insertTodoWithReferenceTimes(long guestId) {
