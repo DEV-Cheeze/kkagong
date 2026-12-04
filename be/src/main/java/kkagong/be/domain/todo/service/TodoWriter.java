@@ -2,9 +2,11 @@ package kkagong.be.domain.todo.service;
 
 import jakarta.transaction.Transactional;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -15,11 +17,13 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.todo.dto.SpecificDateCompletions;
 import kkagong.be.domain.todo.dto.TodoOrderSnapshot;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
 import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
+import kkagong.be.domain.todo.dto.response.TodoCompletionListResponse;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.dto.response.TodoMoveResponse;
@@ -180,6 +184,44 @@ public class TodoWriter {
     Guest guest = guestRepository.findById(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
     guest.clearCurrentTodo();
+  }
+
+  @Transactional
+  public TodoItemResponse completeTodo(Long guestId, Long todoId) {
+    Todo todo = findOwnedTodo(guestId, todoId);
+
+    // 최초 완료 시각을 DB 저장 정밀도에 맞춰 응답과 재조회에서 같은 값으로 사용한다.
+    todo.complete(clock.instant().truncatedTo(ChronoUnit.MICROS));
+
+    // 현재 선택된 항목의 완료와 슬롯 해제를 같은 트랜잭션에서 저장한다.
+    clearCurrentTodoIfSelected(todo);
+
+    return TodoItemResponse.from(todo);
+  }
+
+  @Transactional
+  public TodoItemResponse cancelTodoCompletion(Long guestId, Long todoId) {
+    Todo todo = findOwnedTodo(guestId, todoId);
+
+    // 완료 취소로 날짜별 미완료 한도를 넘더라도 기존 항목은 미완료로 복구한다.
+    todo.cancelCompletion();
+    return TodoItemResponse.from(todo);
+  }
+
+  @Transactional
+  public void deleteTodo(Long guestId, Long todoId) {
+    Todo todo = findOwnedTodo(guestId, todoId);
+
+    // 선택된 항목의 슬롯 해제와 삭제를 같은 트랜잭션에서 반영한다.
+    clearCurrentTodoIfSelected(todo);
+    todoRepository.delete(todo);
+  }
+
+  private void clearCurrentTodoIfSelected(Todo todo) {
+    Guest guest = todo.getGuest();
+    if (todo.getTodoId().equals(guest.getCurrentTodoId())) {
+      guest.clearCurrentTodo();
+    }
   }
 
   private Todo findOwnedTodo(Long guestId, Long todoId) {

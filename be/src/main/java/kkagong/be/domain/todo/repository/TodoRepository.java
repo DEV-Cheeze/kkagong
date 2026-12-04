@@ -1,9 +1,11 @@
 package kkagong.be.domain.todo.repository;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import kkagong.be.domain.todo.dto.SpecificDateCompletions;
 import kkagong.be.domain.todo.dto.TodoListEntry;
 import kkagong.be.domain.todo.dto.TodoOrderSnapshot;
 import kkagong.be.domain.todo.entity.Todo;
@@ -84,4 +86,16 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
       """, nativeQuery = true)
   int updateTodoSortOrders(@Param("guestId") Long guestId,
       @Param("plannedDate") LocalDate plannedDate, @Param("rowsJson") String rowsJson);
+
+  @Query("""
+  SELECT t.todoId, t.title, t.completedAt
+  FROM Todo t
+  WHERE t.guest.guestId = :guestId
+  AND t.completedAt >= :dayStart
+  AND t.completedAt < :nextDayStart
+  ORDER BY t.completedAt DESC, t.todoId DESC
+  """)
+  List<SpecificDateCompletions> getSpecificDateCompletions(@Param("guestId") Long guestId,
+      @Param("dayStart") Instant dayStart,
+      @Param("nextDayStart") Instant nextDayStart);
 }

@@ -7,6 +7,7 @@ import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
 import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
 import kkagong.be.domain.todo.dto.request.TodoSelectRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
+import kkagong.be.domain.todo.dto.response.TodoCompletionListResponse;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.dto.response.TodoListResponse;
@@ -104,5 +105,41 @@ public class TodoController {
   @ResponseStatus(HttpStatus.NO_CONTENT)
   public void clearCurrentTodo(@AuthenticationPrincipal Long guestId) {
     todoCommandService.clearCurrentTodo(guestId);
+  }
+
+  @PutMapping("/{todoId}/completion")
+  public ApiResponse<TodoItemResponse> completeTodo(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId) {
+    TodoItemResponse response = todoCommandService.completeTodo(guestId, todoId);
+    return ApiResponse.ok(response);
+  }
+
+  @DeleteMapping("/{todoId}/completion")
+  public ApiResponse<TodoItemResponse> cancelTodoCompletion(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId) {
+    TodoItemResponse response = todoCommandService.cancelTodoCompletion(guestId, todoId);
+    return ApiResponse.ok(response);
+  }
+
+  @DeleteMapping("/{todoId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void deleteTodo(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId) {
+    todoCommandService.deleteTodo(guestId, todoId);
+  }
+
+  @GetMapping("/completion-records")
+  public ApiResponse<TodoCompletionListResponse> getCompletionRecords(
+      @RequestParam(name = "date") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+      LocalDate date,
+      @AuthenticationPrincipal Long guestId
+  ){
+
+    TodoCompletionListResponse response = todoQueryService.getCompletionRecords(guestId, date);
+
+    return ApiResponse.ok(response);
   }
 }

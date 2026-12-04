@@ -67,4 +67,34 @@ public class TodoCommandService {
       return null;
     });
   }
+
+  public TodoItemResponse completeTodo(Long guestId, Long todoId) {
+    try {
+      // 선택과 같은 게스트 락을 잡고 완료 트랜잭션의 커밋·롤백까지 기다린다.
+      return todoWriteExecutor.execute(guestId, () -> todoWriter.completeTodo(guestId, todoId));
+    } catch (OptimisticLockingFailureException e) {
+      throw new ErrorException(ErrorCode.TODO_COMPLETION_CONFLICT, e);
+    }
+  }
+
+  public TodoItemResponse cancelTodoCompletion(Long guestId, Long todoId) {
+    try {
+      return todoWriteExecutor.execute(guestId,
+          () -> todoWriter.cancelTodoCompletion(guestId, todoId));
+    } catch (OptimisticLockingFailureException e) {
+      throw new ErrorException(ErrorCode.TODO_COMPLETION_CONFLICT, e);
+    }
+  }
+
+  public void deleteTodo(Long guestId, Long todoId) {
+    try {
+      // 현재 할 일 선택과 같은 게스트 락을 트랜잭션이 끝날 때까지 유지한다.
+      todoWriteExecutor.execute(guestId, () -> {
+        todoWriter.deleteTodo(guestId, todoId);
+        return null;
+      });
+    } catch (OptimisticLockingFailureException e) {
+      throw new ErrorException(ErrorCode.TODO_DELETE_CONFLICT, e);
+    }
+  }
 }

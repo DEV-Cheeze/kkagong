@@ -87,4 +87,14 @@ public class Todo extends BaseEntity {
     this.plannedDate = plannedDate;
     this.sortOrder = sortOrder;
   }
+
+  public void complete(Instant completedAt) {
+    if (this.completedAt == null) {
+      this.completedAt = completedAt;
+    }
+  }
+
+  public void cancelCompletion() {
+    this.completedAt = null;
+  }
 }
