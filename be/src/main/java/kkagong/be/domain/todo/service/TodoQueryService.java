@@ -1,11 +1,14 @@
 package kkagong.be.domain.todo.service;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import kkagong.be.domain.todo.dto.SpecificDateCompletions;
 import kkagong.be.domain.todo.dto.TodoListEntry;
+import kkagong.be.domain.todo.dto.response.TodoCompletionListResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.dto.response.TodoListResponse;
 import kkagong.be.domain.todo.repository.TodoRepository;
@@ -38,5 +41,15 @@ public class TodoQueryService {
     }
 
     return new TodoListResponse(plannedDate, currentTodo, todos);
+  }
+
+  public TodoCompletionListResponse getCompletionRecords(Long guestId, LocalDate date) {
+    // 서울 기준 조회일 자정 이상, 다음 날 자정 미만을 조회한다.
+    Instant dayStart = date.atStartOfDay(SEOUL_ZONE).toInstant();
+    Instant nextDayStart = date.plusDays(1).atStartOfDay(SEOUL_ZONE).toInstant();
+
+    List<SpecificDateCompletions> records =
+        todoRepository.getSpecificDateCompletions(guestId, dayStart, nextDayStart);
+    return new TodoCompletionListResponse(date, records);
   }
 }

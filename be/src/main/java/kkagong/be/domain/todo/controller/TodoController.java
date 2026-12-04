@@ -7,6 +7,7 @@ import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
 import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
 import kkagong.be.domain.todo.dto.request.TodoSelectRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
+import kkagong.be.domain.todo.dto.response.TodoCompletionListResponse;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.dto.response.TodoListResponse;
@@ -128,5 +129,17 @@ public class TodoController {
       @AuthenticationPrincipal Long guestId,
       @PathVariable("todoId") Long todoId) {
     todoCommandService.deleteTodo(guestId, todoId);
+  }
+
+  @GetMapping("/completion-records")
+  public ApiResponse<TodoCompletionListResponse> getCompletionRecords(
+      @RequestParam(name = "date") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+      LocalDate date,
+      @AuthenticationPrincipal Long guestId
+  ){
+
+    TodoCompletionListResponse response = todoQueryService.getCompletionRecords(guestId, date);
+
+    return ApiResponse.ok(response);
   }
 }

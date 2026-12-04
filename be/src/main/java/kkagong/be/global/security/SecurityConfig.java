@@ -59,6 +59,8 @@ public class SecurityConfig {
             // 할 일 조회·등록·수정은 쿠키로 인증된 게스트에게 허용한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/todos").authenticated()
+            .requestMatchers(HttpMethod.GET, "/api/v1/todos/completion-records").authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/todos/completion-records").authenticated()
             .requestMatchers(HttpMethod.POST, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/todos/order").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/todos/{todoId}").authenticated()
