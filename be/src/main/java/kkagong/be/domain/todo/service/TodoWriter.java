@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -180,6 +181,22 @@ public class TodoWriter {
     Guest guest = guestRepository.findById(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
     guest.clearCurrentTodo();
+  }
+
+  @Transactional
+  public TodoItemResponse completeTodo(Long guestId, Long todoId) {
+    Todo todo = findOwnedTodo(guestId, todoId);
+
+    // 최초 완료 시각을 DB 저장 정밀도에 맞춰 응답과 재조회에서 같은 값으로 사용한다.
+    todo.complete(clock.instant().truncatedTo(ChronoUnit.MICROS));
+
+    // 현재 선택된 항목의 완료와 슬롯 해제를 같은 트랜잭션에서 저장한다.
+    Guest guest = todo.getGuest();
+    if (todo.getTodoId().equals(guest.getCurrentTodoId())) {
+      guest.clearCurrentTodo();
+    }
+
+    return TodoItemResponse.from(todo);
   }
 
   private Todo findOwnedTodo(Long guestId, Long todoId) {

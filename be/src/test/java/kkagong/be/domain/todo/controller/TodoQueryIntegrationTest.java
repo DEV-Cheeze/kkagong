@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -31,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntSupplier;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
@@ -54,6 +56,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -101,6 +104,9 @@ class TodoQueryIntegrationTest {
 
   @Autowired
   private InMemoryTimerStore timerStore;
+
+  @MockitoSpyBean(name = "todoQueryClock")
+  private Clock todoQueryClock;
 
   @Test
   void defaultsToTodayInSeoulWhenDateIsOmitted() throws Exception {
@@ -353,9 +359,7 @@ class TodoQueryIntegrationTest {
         .andExpect(jsonPath("$.data.title").value("완료 후 제목 수정"))
         .andExpect(jsonPath("$.data.completedAt").value(completedAt.toString()));
 
-    OffsetDateTime storedCompletedAt = jdbcTemplate.queryForObject(
-        "select completed_at from todo where id = ?", OffsetDateTime.class, todoId);
-    assertThat(storedCompletedAt.toInstant()).isEqualTo(completedAt);
+    assertThat(findCompletedAt(todoId)).isEqualTo(completedAt);
     assertThat(findStoredTodo(todoId).title()).isEqualTo("완료 후 제목 수정");
   }
 
@@ -776,6 +780,78 @@ class TodoQueryIntegrationTest {
     assertTimerUnchanged(session, timer, originalResponse);
   }
 
+  @Test
+  void repeatedCompletionKeepsFirstStoredTimestamp() throws Exception {
+    GuestSession session = signUp("완료재요청게스트");
+    long todoId = insertTodoWithReferenceTimes(session.guestId(), PAST_DATE);
+    Instant completedAt = NOW.plusNanos(123_456_000L);
+    doReturn(completedAt.plusNanos(789L)).when(todoQueryClock).instant();
+
+    mockMvc.perform(completeTodoRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todoId").value(todoId))
+        .andExpect(jsonPath("$.data.title").value(ORIGINAL_TITLE))
+        .andExpect(jsonPath("$.data.completedAt").value(completedAt.toString()));
+    assertThat(findCompletedAt(todoId)).isEqualTo(completedAt);
+
+    // 서버 시각이 지난 뒤 재요청해도 첫 응답과 저장된 완료 시각이 유지된다.
+    doReturn(completedAt.plusSeconds(60)).when(todoQueryClock).instant();
+
+    mockMvc.perform(completeTodoRequest(todoId).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.completedAt").value(completedAt.toString()));
+    assertThat(findCompletedAt(todoId)).isEqualTo(completedAt);
+  }
+
+  @Test
+  void requiresAuthenticationAndOwnershipForCompletion() throws Exception {
+    GuestSession owner = signUp("완료항목소유자");
+    GuestSession other = signUp("완료요청게스트");
+    long todoId = insertTodoWithReferenceTimes(owner.guestId());
+
+    mockMvc.perform(completeTodoRequest(todoId))
+        .andExpect(status().isUnauthorized());
+    mockMvc.perform(completeTodoRequest(todoId).cookie(other.cookie()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.TODO_NOT_FOUND.getMessage()));
+    assertThat(findCompletedAt(todoId)).isNull();
+  }
+
+  @Test
+  void clearsCurrentSlotWhenSelectionCommitsBeforeCompletion() throws Exception {
+    GuestSession session = signUp("선택먼저완료");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+
+    List<MvcResult> responses = performOverlappingChanges(
+        () -> lockGuestRow(session.guestId()), "guest",
+        selectCurrentTodoRequest(todoId).cookie(session.cookie()),
+        completeTodoRequest(todoId).cookie(session.cookie()));
+
+    status().isNoContent().match(responses.getFirst());
+    status().isOk().match(responses.getLast());
+    assertThat(findCompletedAt(todoId)).isEqualTo(NOW);
+    assertThat(findCurrentTodoId(session.guestId())).isNull();
+  }
+
+  @Test
+  void rejectsSelectionWhenCompletionCommitsFirst() throws Exception {
+    GuestSession session = signUp("완료먼저선택");
+    long todoId = insertTodoWithReferenceTimes(session.guestId());
+
+    List<MvcResult> responses = performOverlappingChanges(
+        () -> lockTodoRow(todoId), "todo",
+        completeTodoRequest(todoId).cookie(session.cookie()),
+        selectCurrentTodoRequest(todoId).cookie(session.cookie()));
+
+    status().isOk().match(responses.getFirst());
+    MvcResult rejectedSelection = responses.getLast();
+    status().isConflict().match(rejectedSelection);
+    jsonPath("$.message").value(ErrorCode.TODO_COMPLETED_SELECT_NOT_ALLOWED.getMessage())
+        .match(rejectedSelection);
+    assertThat(findCompletedAt(todoId)).isEqualTo(NOW);
+    assertThat(findCurrentTodoId(session.guestId())).isNull();
+  }
+
   // 일괄 순서 갱신은 jsonb_to_recordset을 실행할 수 있는 테스트용 PostgreSQL에서 검증한다.
   @Nested
   @EnabledIfEnvironmentVariable(named = "TODO_ORDER_POSTGRES_URL", matches = "jdbc:postgresql:.+")
@@ -833,24 +909,59 @@ class TodoQueryIntegrationTest {
     }
   }
 
+  private List<MvcResult> performOverlappingChanges(IntSupplier lockFirstRow, String table,
+      MockHttpServletRequestBuilder firstRequest, MockHttpServletRequestBuilder secondRequest)
+      throws Exception {
+    AtomicReference<Thread> secondThread = new AtomicReference<>();
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      List<Future<MvcResult>> requests = transactionTemplate.execute(transaction -> {
+        int lockOwner = lockFirstRow.getAsInt();
+        Future<MvcResult> first = executor.submit(() -> mockMvc.perform(firstRequest).andReturn());
+        await("첫 요청의 DB 행 갱신 대기").pollInSameThread().atMost(5, SECONDS)
+            .until(() -> countBlockedUpdates(lockOwner, table) == 1L);
+
+        Future<MvcResult> second = executor.submit(() -> {
+          secondThread.set(Thread.currentThread());
+          return mockMvc.perform(secondRequest).andReturn();
+        });
+        // 두 번째 요청이 게스트 락에서 대기하면 DB 행 락을 풀어 첫 요청부터 커밋시킨다.
+        await("두 번째 요청의 게스트 락 대기").pollInSameThread()
+            .pollInterval(Duration.ofMillis(10)).atMost(5, SECONDS)
+            .until(() -> isWaitingForGuestLock(secondThread.get()));
+        return List.of(first, second);
+      });
+      return List.of(requests.getFirst().get(5, SECONDS), requests.getLast().get(5, SECONDS));
+    }
+  }
+
   private int lockTodoRow(long todoId) {
     jdbcTemplate.queryForObject("select id from todo where id = ? for update", Long.class, todoId);
     return jdbcTemplate.queryForObject("select session_id()", Integer.class);
   }
 
+  private int lockGuestRow(long guestId) {
+    jdbcTemplate.queryForObject("select guest_id from guest where guest_id = ? for update",
+        Long.class, guestId);
+    return jdbcTemplate.queryForObject("select session_id()", Integer.class);
+  }
+
   private long countBlockedTodoUpdates(int lockOwner) {
+    return countBlockedUpdates(lockOwner, "todo");
+  }
+
+  private long countBlockedUpdates(int lockOwner, String table) {
     return jdbcTemplate.queryForObject("""
         select count(*) from information_schema.sessions
         where blocker_id = ? and session_state = 'BLOCKED'
-        and lower(executing_statement) like '%update todo %'
-        """, Long.class, lockOwner);
+        and lower(executing_statement) like ?
+        """, Long.class, lockOwner, "%update " + table + " %");
   }
 
   private boolean isWaitingForGuestLock(Thread thread) {
     return thread != null && thread.getState() == Thread.State.TIMED_WAITING
         && Arrays.stream(thread.getStackTrace())
         .anyMatch(frame -> TodoWriteExecutor.class.getName().equals(frame.getClassName())
-            && "execute".equals(frame.getMethodName()));
+            && "acquireLock".equals(frame.getMethodName()));
   }
 
   private MvcResult createAfterBarrier(GuestSession session, UUID createRequestId, CyclicBarrier start)
@@ -954,6 +1065,10 @@ class TodoQueryIntegrationTest {
             """.formatted(todoId));
   }
 
+  private MockHttpServletRequestBuilder completeTodoRequest(long todoId) {
+    return put(TODOS_URL + "/{todoId}/completion", todoId).secure(true);
+  }
+
   private MockHttpServletRequestBuilder todosForDate(GuestSession session, LocalDate date) {
     return get(TODOS_URL).secure(true).cookie(session.cookie()).param("date", date.toString());
   }
@@ -984,6 +1099,17 @@ class TodoQueryIntegrationTest {
   private long findStoredTodoId(long guestId, UUID createRequestId) {
     return jdbcTemplate.queryForObject("select id from todo where guest_id = ? and create_request_id = ?",
         Long.class, guestId, createRequestId);
+  }
+
+  private Instant findCompletedAt(long todoId) {
+    OffsetDateTime completedAt = jdbcTemplate.queryForObject(
+        "select completed_at from todo where id = ?", OffsetDateTime.class, todoId);
+    return completedAt == null ? null : completedAt.toInstant();
+  }
+
+  private Long findCurrentTodoId(long guestId) {
+    return jdbcTemplate.queryForObject("select current_todo_id from guest where guest_id = ?",
+        Long.class, guestId);
   }
 
   private StoredTodo findStoredTodo(long todoId) {

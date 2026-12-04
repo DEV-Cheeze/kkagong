@@ -105,4 +105,12 @@ public class TodoController {
   public void clearCurrentTodo(@AuthenticationPrincipal Long guestId) {
     todoCommandService.clearCurrentTodo(guestId);
   }
+
+  @PutMapping("/{todoId}/completion")
+  public ApiResponse<TodoItemResponse> completeTodo(
+      @AuthenticationPrincipal Long guestId,
+      @PathVariable("todoId") Long todoId) {
+    TodoItemResponse response = todoCommandService.completeTodo(guestId, todoId);
+    return ApiResponse.ok(response);
+  }
 }
