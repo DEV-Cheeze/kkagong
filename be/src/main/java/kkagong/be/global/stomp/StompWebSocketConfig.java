@@ -37,6 +37,7 @@ public class StompWebSocketConfig
         .nullDestMatcher().authenticated()
         .simpSubscribeDestMatchers(
             "/user/queue/timer", "/user/queue/room-assigned",
+            "/user/queue/room-membership",
             "/topic/rooms/*", "/topic/rooms/*/tasks").authenticated()
         .simpMessageDestMatchers(
             "/app/timer/test", "/app/rooms/join", "/app/rooms/leave",

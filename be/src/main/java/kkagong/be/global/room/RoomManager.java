@@ -1,0 +1,116 @@
+package kkagong.be.global.room;
+
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.LongPredicate;
+import java.util.stream.Collectors;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+@Component
+@RequiredArgsConstructor
+public class RoomManager {
+
+  private static final int MAX_OCCUPIED_SEATS = 1_000;
+  private static final int MAX_ROOMS = 50;
+
+  private final RoomFactory roomFactory;
+  private final Map<Long, Room> roomsById = new HashMap<>();
+  // 게스트 ID로 참여 정보와 배정된 방을 찾는다.
+  private final Map<Long, RoomParticipant> participantsByGuestId = new HashMap<>();
+
+  public synchronized Optional<RoomParticipant> findParticipation(long guestId) {
+    return Optional.ofNullable(participantsByGuestId.get(guestId));
+  }
+
+  public synchronized Optional<Room> findRoomByGuestId(long guestId) {
+    return findParticipation(guestId).map(participant -> roomsById.get(participant.roomId()));
+  }
+
+  public synchronized Room generateRoom() {
+    if (roomsById.size() >= MAX_ROOMS) {
+      throw new ErrorException(ErrorCode.ROOM_CAPACITY_REACHED);
+    }
+    checkOccupancyLimit();
+    Room room = roomFactory.createRoom();
+    roomsById.put(room.getRoomId(), room);
+    return room;
+  }
+
+  public synchronized void addParticipation(RoomParticipant participant) {
+    Room room = roomsById.get(participant.roomId());
+    if (room == null || participant.seatIndex() < 0
+        || participant.seatIndex() >= room.getSettings().maxParticipants()) {
+      throw new IllegalArgumentException("존재하는 방의 좌석을 지정해야 합니다.");
+    }
+    if (participantsByGuestId.containsKey(participant.guestId())) {
+      throw new IllegalStateException("이미 좌석을 배정받은 게스트입니다.");
+    }
+    boolean occupied = participantsByGuestId.values().stream()
+        .anyMatch(current -> current.roomId() == participant.roomId()
+            && current.seatIndex() == participant.seatIndex());
+    if (occupied) {
+      throw new IllegalStateException("이미 배정된 좌석입니다.");
+    }
+
+    checkOccupancyLimit();
+    participantsByGuestId.put(participant.guestId(), participant);
+  }
+
+  public synchronized boolean removeParticipation(long guestId) {
+    RoomParticipant participant = participantsByGuestId.remove(guestId);
+    if (participant == null) {
+      return false;
+    }
+
+    // 좌석을 반납한 뒤 마지막 점유가 사라진 방을 같은 락에서 정리한다.
+    long roomId = participant.roomId();
+    boolean roomOccupied = participantsByGuestId.values().stream()
+        .anyMatch(remaining -> remaining.roomId() == roomId);
+    if (!roomOccupied) {
+      roomsById.remove(roomId);
+    }
+    return true;
+  }
+
+  public synchronized Optional<Room> findAvailableRoom(LongPredicate isConnected) {
+    Map<Long, Integer> occupiedByRoom = new HashMap<>();
+    Map<Long, Integer> connectedByRoom = new HashMap<>();
+
+    // 좌석 점유는 빈자리 판정에, 연결된 게스트 수는 방 우선순위에 쓴다.
+    for (RoomParticipant participant : participantsByGuestId.values()) {
+      long roomId = participant.roomId();
+      occupiedByRoom.merge(roomId, 1, Integer::sum);
+      if (isConnected.test(participant.guestId())) {
+        connectedByRoom.merge(roomId, 1, Integer::sum);
+      }
+    }
+
+    Comparator<Room> priority = Comparator
+        .comparingInt((Room room) -> connectedByRoom.getOrDefault(room.getRoomId(), 0))
+        .reversed()
+        .thenComparingLong(Room::getRoomId);
+
+    return roomsById.values().stream()
+        .filter(room -> occupiedByRoom.getOrDefault(room.getRoomId(), 0)
+            < room.getSettings().maxParticipants())
+        .min(priority);
+  }
+
+  public synchronized Map<Long, RoomParticipant> findParticipantsByRoomId(long roomId) {
+    return participantsByGuestId.values().stream()
+        .filter(participant -> participant.roomId() == roomId)
+        .collect(Collectors.toUnmodifiableMap(RoomParticipant::guestId, Function.identity()));
+  }
+
+  private void checkOccupancyLimit() {
+    if (participantsByGuestId.size() >= MAX_OCCUPIED_SEATS) {
+      throw new ErrorException(ErrorCode.ROOM_CAPACITY_REACHED);
+    }
+  }
+}
