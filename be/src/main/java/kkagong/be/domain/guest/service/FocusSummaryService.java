@@ -28,30 +28,59 @@ public class FocusSummaryService {
   public FocusSummaryResponse getSummary(Long guestId) {
     return timerStore.readLocked(guestId, current -> {
       Instant now = clock.instant();
-      TimerState runningFocus = current
-          .filter(state -> state.phase() == Phase.FOCUS && state.status() == Status.RUNNING)
-          .orElse(null);
+      TimerState runningFocus = current.filter(FocusSummaryService::isRunningFocus).orElse(null);
 
       LocalDate focusDate = LocalDate.ofInstant(now, FOCUS_ZONE);
       long todayFocusMs = visitStore.findDailyFocusByKey(new DailyFocusId(guestId, focusDate));
-      long visitFocusMs = visitStore.findVisitByGuestId(guestId);
+      long visitFocusMs = calculateVisitFocusMs(guestId, runningFocus, now);
 
-      if (runningFocus != null) { //집중중이면서 실행중일 경우, 아직 집계되지 않은 진행중인 시간까지 추가 집계
-        Instant unsettledFrom = Objects.requireNonNullElse(runningFocus.lastSettledAt(),
-            runningFocus.runningSince()); //마지막으로 집계된 시간 - 혹시 모르니 lastSettledAt이 null이라면 runningSince()로 대체
-        Instant countedUntil = now.isBefore(runningFocus.endsAt()) ? now : runningFocus.endsAt(); //집계 이후 흐른 시간
+      if (runningFocus != null) {
+        Instant unsettledFrom = unsettledFrom(runningFocus);
         Instant todayStart = focusDate.atStartOfDay(FOCUS_ZONE).toInstant();
-        Instant todayFrom = unsettledFrom.isBefore(todayStart) ? todayStart : unsettledFrom; //미저장분이 어제부터였다면, 오늘 기준으로 다시 집계
+        Instant todayFrom = unsettledFrom.isBefore(todayStart) ? todayStart : unsettledFrom;
 
-        // 오늘 누적에는 서울 자정 이후분만, 방문 누적에는 실행 중인 미정산분 전체를 더한다.
-        todayFocusMs += elapsedMs(todayFrom, countedUntil); //오늘 집계 : DB에 저장했던 수치 + 위 차이를 더함
-        visitFocusMs += elapsedMs(unsettledFrom, countedUntil); //이번 방문 집계 : 순수 Ms로 더하기
+        // 오늘 누적에는 서울 자정 이후의 미정산분을 더한다.
+        todayFocusMs += elapsedMs(todayFrom, countedUntil(runningFocus, now));
       }
       return new FocusSummaryResponse(focusDate, todayFocusMs, visitFocusMs);
     });
   }
 
+  public VisitFocusSnapshot getVisitFocusSnapshot(Long guestId) {
+    // 방 화면에서 쓸 타이머 상태와 방문 누적을 같은 락에서 읽어 정산 시점이 어긋나지 않게 한다.
+    return timerStore.readLocked(guestId, current -> {
+      Instant now = clock.instant();
+      TimerState runningFocus = current.filter(FocusSummaryService::isRunningFocus).orElse(null);
+      long visitFocusMs = calculateVisitFocusMs(guestId, runningFocus, now);
+      return new VisitFocusSnapshot(current.orElse(null), visitFocusMs, now);
+    });
+  }
+
+  private long calculateVisitFocusMs(Long guestId, TimerState runningFocus, Instant now) {
+    long settledMs = visitStore.findVisitByGuestId(guestId);
+    if (runningFocus == null) {
+      return settledMs;
+    }
+    // 실행 중인 집중의 미정산분을 예정 종료 시각까지만 계산해 방문 누적에 더한다.
+    return settledMs + elapsedMs(unsettledFrom(runningFocus), countedUntil(runningFocus, now));
+  }
+
+  private static boolean isRunningFocus(TimerState state) {
+    return state.phase() == Phase.FOCUS && state.status() == Status.RUNNING;
+  }
+
+  private static Instant unsettledFrom(TimerState state) {
+    return Objects.requireNonNullElse(state.lastSettledAt(), state.runningSince());
+  }
+
+  private static Instant countedUntil(TimerState state, Instant now) {
+    return now.isBefore(state.endsAt()) ? now : state.endsAt();
+  }
+
   private static long elapsedMs(Instant from, Instant until) {
     return Math.max(0L, Duration.between(from, until).toMillis());
+  }
+
+  public record VisitFocusSnapshot(TimerState timerState, long visitFocusMs, Instant serverNow) {
   }
 }
