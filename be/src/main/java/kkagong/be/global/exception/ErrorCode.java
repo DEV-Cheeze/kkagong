@@ -24,6 +24,7 @@ public enum ErrorCode {
   INVALID_TIMER_SETTINGS(HttpStatus.BAD_REQUEST, "타이머 시간은 1 ≤ 일반 휴식 ≤ 긴 휴식 ≤ 집중 ≤ 180분이어야 합니다."),
   TIMER_INTERVAL_MISMATCH(HttpStatus.CONFLICT, "현재 타이머 구간과 일치하지 않습니다."),
   INVALID_TIMER_STATE(HttpStatus.CONFLICT, "현재 타이머 상태에서 실행할 수 없는 조작입니다."),
+  ROOM_CAPACITY_REACHED(HttpStatus.CONFLICT, "공동 좌석이 가득 찼습니다. 개인 모드로 계속하거나 잠시 후 다시 시도해 주세요."),
   TODO_LOCK_TIMEOUT(HttpStatus.CONFLICT, "다른 할 일 변경을 처리 중입니다. 잠시 후 다시 시도해 주세요."),
   TODO_DAILY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "하루에 미완료 할 일을 최대 30개까지 등록할 수 있습니다."),
   TODO_DETAILS_CONFLICT(HttpStatus.CONFLICT, "다른 탭에서 할 일을 먼저 수정했습니다. 최신 내용을 확인한 뒤 다시 저장해 주세요."),
