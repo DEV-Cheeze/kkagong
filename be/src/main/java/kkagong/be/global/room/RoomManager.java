@@ -62,15 +62,16 @@ public class RoomManager {
     participantsByGuestId.put(participant.guestId(), participant);
   }
 
-  public synchronized boolean removeParticipation(long guestId) {
+  public synchronized Optional<RoomParticipant> removeParticipation(long guestId) {
     RoomParticipant participant = participantsByGuestId.remove(guestId);
     if (participant == null) {
-      return false;
+      return Optional.empty();
     }
 
     // 좌석을 반납한 뒤 마지막 점유가 사라진 방을 같은 락에서 정리한다.
     removeRoomIfEmpty(participant.roomId());
-    return true;
+    // 반납된 참여를 반환해 퇴장 통지에서 방과 참여 ID를 사용할 수 있게 한다.
+    return Optional.of(participant);
   }
 
   public synchronized void rollbackAssignment(long roomId, RoomParticipant participant,

@@ -5,10 +5,12 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import kkagong.be.domain.guest.dto.GuestProfile;
+import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
+import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
 import kkagong.be.domain.guest.dto.response.FocusSummaryResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
@@ -111,6 +113,15 @@ public class GuestController {
     // 쿠키로 인증된 게스트의 타이머 설정을 변경한다.
     TimerSettingsResponse response = guestService.updateTimerSettings(guestId, request);
     return ApiResponse.ok(response);
+  }
+
+  @PatchMapping("/me/display-settings")
+  public ApiResponse<DisplaySettingsResponse> updateDisplaySettings(
+      @AuthenticationPrincipal Long guestId,
+      @RequestBody @Valid DisplaySettingsRequest request) {
+
+    // 쿠키로 인증된 게스트의 공개 여부를 변경하고 저장된 설정값을 반환한다.
+    return ApiResponse.ok(guestService.updateDisplaySettings(guestId, request));
   }
 
 

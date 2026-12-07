@@ -63,6 +63,10 @@ public class GuestSetting extends BaseEntity {
     this.guest = guest;
   }
 
+  public void changeTaskSharing(boolean shareCurrentTask) {
+    this.shareCurrentTask = shareCurrentTask;
+  }
+
   public void changeTimerSettings(Integer focusMinutes, Integer shortBreakMinutes,
       Integer longBreakMinutes, Boolean autoTransition) {
     // 요청에 포함된 값과 기존 값을 합쳐 실제로 저장될 세 길이를 계산한다.

@@ -8,10 +8,12 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.GuestSettings;
+import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
+import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
 import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
@@ -128,6 +130,11 @@ public class GuestService {
     GuestSetting setting = guestSettingService.updateTimerSettings(guestId, request.focusMinutes(),
         request.shortBreakMinutes(), request.longBreakMinutes(), request.autoTransition());
     return TimerSettingsResponse.from(setting);
+  }
+
+  public DisplaySettingsResponse updateDisplaySettings(Long guestId, DisplaySettingsRequest request) {
+    GuestSetting setting = guestSettingService.updateTaskSharing(guestId, request.shareCurrentTask());
+    return new DisplaySettingsResponse(setting.isShareCurrentTask());
   }
 
   @Transactional

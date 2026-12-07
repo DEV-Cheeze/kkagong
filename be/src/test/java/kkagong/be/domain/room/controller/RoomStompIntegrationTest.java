@@ -82,6 +82,9 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.messaging.WebSocketStompClient;
@@ -102,6 +105,7 @@ class RoomStompIntegrationTest {
   private static final String ASSIGNMENT_SUBSCRIPTION = "/user/queue/room-assigned";
   private static final String MEMBERSHIP_SUBSCRIPTION = "/user/queue/room-membership";
   private static final String ROOM_MEMBERSHIP_URL = "/api/v1/rooms/me";
+  private static final String DISPLAY_SETTINGS_URL = "/api/v1/guests/me/display-settings";
   private static final String TIMER_URL = "/api/v1/timer";
   private static final String TODOS_URL = "/api/v1/todos";
   private static final String FOCUS_SUMMARY_URL = "/api/v1/guests/me/focus-summary";
@@ -132,6 +136,13 @@ class RoomStompIntegrationTest {
 
   @Autowired
   private SimpMessagingTemplate messagingTemplate;
+
+  @Autowired
+  @Qualifier("brokerChannel")
+  private AbstractMessageChannel brokerChannel;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
 
   @Autowired
   @Qualifier("clientInboundChannel")
@@ -561,11 +572,9 @@ class RoomStompIntegrationTest {
     long todoId = createAndSelectTodo(owner);
     assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
 
-    assertThat(jdbcTemplate.update("UPDATE guest_setting SET share_current_task = ? WHERE guest_id = ?",
-        false, owner.guestId())).isEqualTo(1);
+    setTaskSharing(owner, false);
     assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("공개 OFF").isTrue();
-    assertThat(jdbcTemplate.update("UPDATE guest_setting SET share_current_task = ? WHERE guest_id = ?",
-        true, owner.guestId())).isEqualTo(1);
+    setTaskSharing(owner, true);
     assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
 
     assertNoContent(send("DELETE", TODOS_URL + "/current", null, owner));
@@ -581,6 +590,61 @@ class RoomStompIntegrationTest {
     assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
     assertNoContent(send("DELETE", TODOS_URL + "/" + toDelete, null, owner));
     assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("삭제").isTrue();
+  }
+
+  @Test
+  void publishesTitleRemovalAfterCommitAndSkipsRepeatedRequests() throws Exception {
+    GuestSession viewer = signUp("제목통지조회자");
+    GuestSession owner = signUp("제목통지소유자");
+    GuestSession outsider = signUp("제목통지다른방");
+    joinRoom(viewer);
+    joinRoom(owner);
+    RoomParticipant participant = roomManager.findParticipation(owner.guestId()).orElseThrow();
+    long roomId = participant.roomId();
+    long todoId = createAndSelectTodo(owner);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+
+    StompSession viewerTab = openSession(viewer);
+    JsonFrames viewerEvents = subscribeToRoom(viewerTab, roomId);
+    Room otherRoom = roomManager.generateRoom();
+    roomManager.addParticipation(new RoomParticipant(
+        UUID.randomUUID(), outsider.guestId(), otherRoom.getRoomId(), 0, NOW));
+    StompSession outsideTab = openSession(outsider);
+    JsonFrames outsideEvents = subscribeToRoom(outsideTab, otherRoom.getRoomId());
+
+    BlockingQueue<CommittedTaskState> statesAtPublication = new LinkedBlockingQueue<>();
+    ChannelInterceptor commitProbe = observeCommittedTaskState(roomId, owner.guestId(),
+        statesAtPublication);
+    brokerChannel.addInterceptor(commitProbe);
+    try {
+      setTaskSharing(owner, false);
+      assertTitleRemoval(viewerEvents.next("공개 설정 OFF 통지"), participant);
+      assertThat(statesAtPublication.poll()).isEqualTo(new CommittedTaskState(false, todoId));
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).isTrue();
+
+      setTaskSharing(owner, false);
+      awaitSubscriptionProbe(viewerTab);
+      assertThat(viewerEvents.messages).as("공개 설정 OFF 재요청 통지").isEmpty();
+      assertThat(statesAtPublication).isEmpty();
+
+      // 같은 할 일이 여전히 선택되어 있고, 다시 공개하면 제목을 조회할 수 있다.
+      setTaskSharing(owner, true);
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+
+      assertNoContent(send("DELETE", TODOS_URL + "/current", null, owner));
+      assertTitleRemoval(viewerEvents.next("현재 할 일 선택 해제 통지"), participant);
+      assertThat(statesAtPublication.poll()).isEqualTo(new CommittedTaskState(true, null));
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).isTrue();
+
+      assertNoContent(send("DELETE", TODOS_URL + "/current", null, owner));
+      awaitSubscriptionProbe(viewerTab);
+      awaitSubscriptionProbe(outsideTab);
+      assertThat(viewerEvents.messages).as("빈 슬롯 해제 재요청 통지").isEmpty();
+      assertThat(statesAtPublication).isEmpty();
+      assertThat(outsideEvents.messages).as("다른 방 제목 제거 통지").isEmpty();
+    } finally {
+      brokerChannel.removeInterceptor(commitProbe);
+    }
   }
 
   @Test
@@ -704,7 +768,8 @@ class RoomStompIntegrationTest {
     GuestSession remaining = signUp("기존구독유지");
     joinRoom(leaving);
     joinRoom(remaining);
-    long roomId = roomManager.findParticipation(leaving.guestId()).orElseThrow().roomId();
+    RoomParticipant leavingSeat = roomManager.findParticipation(leaving.guestId()).orElseThrow();
+    long roomId = leavingSeat.roomId();
     assertThat(roomManager.findParticipantsByRoomId(roomId))
         .containsOnlyKeys(leaving.guestId(), remaining.guestId());
     StompSession leavingTab = openSession(leaving);
@@ -717,6 +782,11 @@ class RoomStompIntegrationTest {
 
     assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, leaving));
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, leaving));
+    // 남은 게스트에게 전달된 퇴장 통지를 확인한 뒤, 이어지는 방 메시지도 검증한다.
+    JsonNode left = remainingMessages.next("퇴장 통지");
+    assertThat(left.path("type").asString()).isEqualTo("ROOM_MEMBER_LEFT");
+    assertThat(left.path("data").path("participationId").asString())
+        .isEqualTo(leavingSeat.participationId().toString());
     publishRoomProbe(roomId, 2);
 
     assertThat(remainingMessages.next("퇴장 후 남은 참여자의 방 통지").path("sequence").asInt())
@@ -724,6 +794,72 @@ class RoomStompIntegrationTest {
     awaitSubscriptionProbe(leavingTab);
     assertThat(leavingTab.isConnected()).isTrue();
     assertThat(leavingMessages.messages.poll(300, MILLISECONDS)).as("퇴장 후 기존 방 구독").isNull();
+  }
+
+  @Test
+  void publishesRoomJoinAndLeaveOncePerSubscribedTab() throws Exception {
+    GuestSession observer = signUp("입퇴장관찰자");
+    GuestSession visitor = signUp("입퇴장참여자");
+    GuestSession outsider = signUp("입퇴장다른방");
+    RoomConnection firstTab = connect(observer);
+    firstTab.requestJoin();
+    assertThat(firstTab.nextResult().path("code").asInt()).isEqualTo(200);
+    long roomId = roomManager.findParticipation(observer.guestId()).orElseThrow().roomId();
+    JsonFrames firstEvents = subscribeToRoom(firstTab.session, roomId);
+    StompSession secondTab = openSession(observer);
+    JsonFrames secondEvents = subscribeToRoom(secondTab, roomId);
+
+    // 다른 방 탭도 실제로 구독을 유지하게 해 방별 전달 범위를 확인한다.
+    Room otherRoom = roomManager.generateRoom();
+    roomManager.addParticipation(new RoomParticipant(
+        UUID.randomUUID(), outsider.guestId(), otherRoom.getRoomId(), 0, NOW));
+    StompSession outsideTab = openSession(outsider);
+    JsonFrames outsideEvents = subscribeToRoom(outsideTab, otherRoom.getRoomId());
+
+    RoomConnection visitorTab = connect(visitor);
+    visitorTab.requestJoin();
+    JsonNode assignmentResult = visitorTab.nextResult();
+    assertThat(assignmentResult.path("code").asInt()).isEqualTo(200);
+    RoomParticipant assigned = roomManager.findParticipation(visitor.guestId()).orElseThrow();
+    assertThat(assigned.roomId()).isEqualTo(roomId);
+    assertAssignment(assignmentResult.path("data").path("participants")
+        .path(Long.toString(visitor.guestId())), assigned);
+
+    JsonNode joined = firstEvents.next("첫 탭 입장 통지");
+    assertThat(joined.path("type").asString()).isEqualTo("ROOM_MEMBER_JOINED");
+    assertThat(joined.path("roomId").asLong()).isEqualTo(roomId);
+    assertThat(joined.path("data").path("guestId").asLong()).isEqualTo(visitor.guestId());
+    assertThat(joined.path("data").path("seatIndex").asInt()).isEqualTo(assigned.seatIndex());
+    assertThat(joined.path("data").path("participationId").asString())
+        .isEqualTo(assigned.participationId().toString());
+    assertThat(secondEvents.next("두 번째 탭 입장 통지")).isEqualTo(joined);
+
+    // 기존 배정을 반환한 뒤에는 두 관찰 탭 모두 다음 실제 변경인 퇴장 통지를 받아야 한다.
+    visitorTab.requestJoin();
+    assertThat(visitorTab.nextResult()).isEqualTo(assignmentResult);
+    JsonFrames visitorEvents = subscribeToRoom(visitorTab.session, roomId);
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, visitor));
+
+    JsonNode left = firstEvents.next("첫 탭 퇴장 통지");
+    assertThat(left.path("type").asString()).isEqualTo("ROOM_MEMBER_LEFT");
+    assertThat(left.path("roomId").asLong()).isEqualTo(roomId);
+    assertThat(left.path("data").path("participationId").asString())
+        .isEqualTo(assigned.participationId().toString());
+    assertThat(secondEvents.next("두 번째 탭 퇴장 통지")).isEqualTo(left);
+
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, visitor));
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, visitor));
+
+    // 개인 응답이 도착한 뒤 각 방 구독에 추가 통지가 남았는지 확인한다.
+    for (StompSession session : List.of(firstTab.session, secondTab, outsideTab, visitorTab.session)) {
+      awaitSubscriptionProbe(session);
+    }
+    assertThat(visitorTab.session.isConnected()).isTrue();
+    assertThat(outsideTab.isConnected()).isTrue();
+    assertThat(firstEvents.messages).as("첫 탭 추가 입·퇴장 통지").isEmpty();
+    assertThat(secondEvents.messages).as("두 번째 탭 추가 입·퇴장 통지").isEmpty();
+    assertThat(outsideEvents.messages).as("다른 방 입·퇴장 통지").isEmpty();
+    assertThat(visitorEvents.messages).as("퇴장한 탭의 기존 방 구독").isEmpty();
   }
 
   @Test
@@ -937,6 +1073,49 @@ class RoomStompIntegrationTest {
     return findPublicParticipant(state, owner.guestId()).path("currentTaskTitle");
   }
 
+  private void setTaskSharing(GuestSession owner, boolean share) throws Exception {
+    HttpResponse<String> response = send("PATCH", DISPLAY_SETTINGS_URL,
+        """
+        {"shareCurrentTask":%s}
+        """.formatted(share), owner);
+    assertThat(response.statusCode()).isEqualTo(200);
+    JsonNode saved = objectMapper.readTree(response.body()).path("data").path("shareCurrentTask");
+    assertThat(saved.isBoolean()).isTrue();
+    assertThat(saved.asBoolean()).isEqualTo(share);
+  }
+
+  private void assertTitleRemoval(JsonNode event, RoomParticipant participant) {
+    assertThat(event.path("type").asString()).isEqualTo("ROOM_MEMBER_UPDATED");
+    assertThat(event.path("roomId").asLong()).isEqualTo(participant.roomId());
+    JsonNode data = event.path("data");
+    assertThat(data.path("participationId").asString())
+        .isEqualTo(participant.participationId().toString());
+    assertThat(data.path("currentTaskTitle").isNull()).isTrue();
+  }
+
+  private ChannelInterceptor observeCommittedTaskState(long roomId, long guestId,
+      BlockingQueue<CommittedTaskState> statesAtPublication) {
+    TransactionTemplate committedRead = new TransactionTemplate(transactionManager);
+    committedRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    committedRead.setReadOnly(true);
+
+    return new ChannelInterceptor() {
+      @Override
+      public Message<?> preSend(Message<?> message, MessageChannel channel) {
+        if (roomTopic(roomId).equals(SimpMessageHeaderAccessor.getDestination(message.getHeaders()))) {
+          // 발행하는 순간 별도 트랜잭션으로 읽어 해당 변경이 이미 커밋됐는지 확인한다.
+          statesAtPublication.add(committedRead.execute(status -> jdbcTemplate.queryForObject("""
+              SELECT s.share_current_task, g.current_todo_id
+              FROM guest g JOIN guest_setting s ON s.guest_id = g.guest_id
+              WHERE g.guest_id = ?
+              """, (row, index) -> new CommittedTaskState(row.getBoolean(1),
+              row.getObject(2, Long.class)), guestId)));
+        }
+        return message;
+      }
+    };
+  }
+
   private JsonNode findPublicParticipant(JsonNode roomState, long guestId) {
     for (JsonNode participant : roomState.path("participants")) {
       if (participant.path("guestId").asLong() == guestId) {
@@ -1050,6 +1229,9 @@ class RoomStompIntegrationTest {
   }
 
   private record GuestSession(long guestId, String cookie) {
+  }
+
+  private record CommittedTaskState(boolean sharing, Long currentTodoId) {
   }
 
   private record StudyState(JsonNode timer, JsonNode currentTodo, JsonNode focusSummary,

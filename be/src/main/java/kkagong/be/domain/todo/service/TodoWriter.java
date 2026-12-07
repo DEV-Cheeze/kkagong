@@ -17,6 +17,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
 import kkagong.be.domain.todo.dto.SpecificDateCompletions;
 import kkagong.be.domain.todo.dto.TodoOrderSnapshot;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
@@ -32,6 +33,7 @@ import kkagong.be.domain.todo.repository.TodoRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
@@ -46,6 +48,7 @@ public class TodoWriter {
   private final GuestRepository guestRepository;
   private final Clock clock;
   private final ObjectMapper objectMapper;
+  private final ApplicationEventPublisher events;
 
   @Transactional
   public TodoCreateResponse createTodo(Long guestId, TodoCreateRequest request) {
@@ -183,7 +186,10 @@ public class TodoWriter {
   public void clearCurrentTodo(Long guestId) {
     Guest guest = guestRepository.findById(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
-    guest.clearCurrentTodo();
+    // 실제로 선택된 할 일이 있을 때만 슬롯을 비우고 제목 제거를 예약한다.
+    if (guest.getCurrentTodoId() != null) {
+      clearSelectedTodo(guest);
+    }
   }
 
   @Transactional
@@ -220,8 +226,14 @@ public class TodoWriter {
   private void clearCurrentTodoIfSelected(Todo todo) {
     Guest guest = todo.getGuest();
     if (todo.getTodoId().equals(guest.getCurrentTodoId())) {
-      guest.clearCurrentTodo();
+      clearSelectedTodo(guest);
     }
+  }
+
+  private void clearSelectedTodo(Guest guest) {
+    // 직접 해제와 완료·삭제에 의한 해제를 같은 방식으로 저장하고 커밋 후 통지한다.
+    guest.clearCurrentTodo();
+    events.publishEvent(new CurrentTaskTitleHidden(guest.getGuestId()));
   }
 
   private Todo findOwnedTodo(Long guestId, Long todoId) {
