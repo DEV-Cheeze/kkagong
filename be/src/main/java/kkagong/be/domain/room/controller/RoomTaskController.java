@@ -50,7 +50,15 @@ public class RoomTaskController {
       throw new ErrorException(ErrorCode.UNAUTHORIZED);
     }
 
-    RoomInfoResponse response = roomService.joinRoom(guestId);
+    RoomInfoResponse response;
+    try {
+      response = roomService.joinRoom(guestId);
+    } catch (ErrorException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      log.error("방 입장 처리 실패. guestId={}", guestId, e);
+      throw new ErrorException(ErrorCode.INTERNAL_SERVER_ERROR, e);
+    }
     log.info("방 참여: guestId={}, roomId={}", guestId, response.roomId());
     return ApiResponse.ok(response);
   }

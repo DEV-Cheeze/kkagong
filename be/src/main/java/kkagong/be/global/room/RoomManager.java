@@ -69,13 +69,26 @@ public class RoomManager {
     }
 
     // 좌석을 반납한 뒤 마지막 점유가 사라진 방을 같은 락에서 정리한다.
-    long roomId = participant.roomId();
+    removeRoomIfEmpty(participant.roomId());
+    return true;
+  }
+
+  public synchronized void rollbackAssignment(long roomId, RoomParticipant participant,
+      boolean roomCreated) {
+    if (participant != null) {
+      participantsByGuestId.remove(participant.guestId(), participant);
+    }
+    if (roomCreated) {
+      removeRoomIfEmpty(roomId);
+    }
+  }
+
+  private void removeRoomIfEmpty(long roomId) {
     boolean roomOccupied = participantsByGuestId.values().stream()
         .anyMatch(remaining -> remaining.roomId() == roomId);
     if (!roomOccupied) {
       roomsById.remove(roomId);
     }
-    return true;
   }
 
   public synchronized Optional<Room> findAvailableRoom(LongPredicate isConnected) {
