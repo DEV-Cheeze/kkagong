@@ -17,9 +17,12 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
 
   @Modifying
   @Query("""
-  UPDATE Guest SET expiresAt = :now + 30 day, lastSeenAt = :now WHERE guestId = :id
-  """)
-  void renewGuestExpiration(@Param("id") Long guestId, @Param("now") LocalDateTime now);
+      UPDATE Guest
+      SET expiresAt = :newExpiresAt, lastSeenAt = :now
+      WHERE guestId = :id AND expiresAt > :now
+      """)
+  int renewGuestExpiration(@Param("id") Long guestId, @Param("now") LocalDateTime now,
+      @Param("newExpiresAt") LocalDateTime newExpiresAt);
 
   @Query(value = """
     SELECT guest_id
