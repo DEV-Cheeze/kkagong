@@ -28,6 +28,7 @@ import kkagong.be.domain.guest.enums.CharacterType;
 import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.enums.WorkPose;
 import kkagong.be.domain.guest.service.FocusSummaryService;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -73,6 +74,9 @@ class GuestControllerTest {
   @Mock
   private FocusSummaryService focusSummaryService;
 
+  @Mock
+  private GuestDeletionService guestDeletionService;
+
   @Captor
   private ArgumentCaptor<GuestSignUpRequest> requestCaptor;
 
@@ -80,7 +84,8 @@ class GuestControllerTest {
 
   @BeforeEach
   void setUp() {
-    mockMvc = MockMvcBuilders.standaloneSetup(new GuestController(guestService, focusSummaryService))
+    mockMvc = MockMvcBuilders.standaloneSetup(
+            new GuestController(guestService, focusSummaryService, guestDeletionService))
         .setControllerAdvice(new GlobalExceptionHandler())
         .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
         .build();

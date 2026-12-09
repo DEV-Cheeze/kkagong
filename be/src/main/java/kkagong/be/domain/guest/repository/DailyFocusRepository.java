@@ -1,18 +1,24 @@
 package kkagong.be.domain.guest.repository;
 
 import java.time.LocalDate;
-import java.util.List;
-import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
-import kkagong.be.domain.guest.dto.FocusQueryJson;
+import java.util.Optional;
 import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
 
 public interface DailyFocusRepository extends JpaRepository<DailyFocus, DailyFocusId> {
+
+  @Query("""
+      SELECT COALESCE(focus.totalFocusMs, 0L)
+      FROM Guest guest
+      LEFT JOIN DailyFocus focus ON focus.id.guestId = guest.guestId AND focus.id.focusDate = :focusDate
+      WHERE guest.guestId = :guestId
+      """)
+  Optional<Long> findTotalMsForGuest(@Param("guestId") Long guestId,
+      @Param("focusDate") LocalDate focusDate);
 
   @Modifying
   @Query(value = """

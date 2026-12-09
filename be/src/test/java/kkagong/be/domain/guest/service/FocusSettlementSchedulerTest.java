@@ -2,7 +2,9 @@ package kkagong.be.domain.guest.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -33,7 +35,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
-import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
@@ -84,7 +85,8 @@ class FocusSettlementSchedulerTest {
   @BeforeEach
   void setUp() {
     when(clock.instant()).thenReturn(START_AT);
-    when(dailyFocusRepository.findById(FOCUS_ID)).thenReturn(Optional.empty());
+    when(dailyFocusRepository.findTotalMsForGuest(eq(GUEST_ID), any(LocalDate.class)))
+        .thenReturn(Optional.of(0L));
     new FocusPersistenceMetrics(visitStore).bindTo(meterRegistry);
     settleFocus(UNPERSISTED_MS);
   }
@@ -259,8 +261,8 @@ class FocusSettlementSchedulerTest {
   @DisplayName("정기 저장 실패 후 초과분만 등록 순서로 폐기하고 이후 새 정산분은 보존한다")
   void evictsOnlyOldestExcessAndRetainsNewSettlements() {
     long persistedMs = 120_000L;
-    when(dailyFocusRepository.findById(FOCUS_ID))
-        .thenReturn(Optional.of(new DailyFocus(FOCUS_ID, null, persistedMs)));
+    when(dailyFocusRepository.findTotalMsForGuest(GUEST_ID, FOCUS_DATE))
+        .thenReturn(Optional.of(persistedMs));
     addPendingFocusDays(1_002);
     settleFocus(ADDITIONAL_MS);
     Set<DailyFocusId> expectedEvictions = Set.of(FOCUS_ID,

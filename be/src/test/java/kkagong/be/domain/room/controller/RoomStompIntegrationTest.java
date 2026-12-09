@@ -36,6 +36,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -48,9 +49,11 @@ import java.util.function.LongPredicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.service.ChunkWriter;
 import kkagong.be.domain.guest.service.FocusSettlementScheduler;
 import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.FocusSummaryService;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.room.service.RoomService;
@@ -86,6 +89,7 @@ import org.springframework.context.PayloadApplicationEvent;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.messaging.Message;
@@ -212,6 +216,12 @@ class RoomStompIntegrationTest {
   @Autowired
   private InMemoryVisitStore visitStore;
 
+  @Autowired
+  private GuestDeletionService guestDeletionService;
+
+  @MockitoSpyBean
+  private ChunkWriter chunkWriter;
+
   @MockitoSpyBean(name = "roomTestClock")
   private Clock roomTestClock;
 
@@ -232,6 +242,141 @@ class RoomStompIntegrationTest {
       focusSettlementService.settle(id.getGuestId(), NOW);
       visitStore.removePendingWritesById(id);
     });
+  }
+
+  @Test
+  void deletesBothTabsAndStudyStateOnlyAfterCommit() throws Exception {
+    GuestSession guest = signUp("자료삭제커밋");
+    StompSession firstTab = joinRoom(guest).session;
+    StompSession secondTab = openSession(guest);
+    awaitConnectedTabs(guest, 2);
+    RoomParticipant seat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    BlockingQueue<SessionDisconnectEvent> disconnects = observeHandledDisconnects(guest);
+    BlockingQueue<Runnable> endCallbacks = new LinkedBlockingQueue<>();
+    ScheduledFuture<?> reservation = holdInitialFocusEnd(endCallbacks);
+    TimerState running = startFocus(guest);
+    Runnable oldEnd = endCallbacks.poll();
+    assertThat(oldEnd).isNotNull();
+
+    Instant settledAt = NOW.plusSeconds(45);
+    doReturn(settledAt).when(roomTestClock).instant();
+    TimerState settled = focusSettlementService.settle(guest.guestId(), settledAt).orElseThrow();
+    DailyFocusId focusId = new DailyFocusId(guest.guestId(), SEOUL_TODAY);
+    assertFocusTotals(guest, 45_000L);
+    visitStore.recordRetryableFailure(focusId, settledAt, OptionalLong.of(45_000L));
+
+    Runnable assertRetained = () -> {
+      assertThat(firstTab.isConnected()).isTrue();
+      assertThat(secondTab.isConnected()).isTrue();
+      assertThat(roomManager.findParticipation(guest.guestId())).contains(seat);
+      assertThat(timerStore.find(guest.guestId())).contains(settled);
+      assertThat(visitStore.findVisitByGuestId(guest.guestId())).isEqualTo(45_000L);
+      assertThat(visitStore.findDailyFocusByKey(focusId)).isEqualTo(45_000L);
+      assertThat(visitStore.pendingWritesGuestIds()).contains(focusId);
+      assertThat(visitStore.findAllRetryIds()).contains(focusId);
+      verify(reservation, never()).cancel(false);
+    };
+
+    TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+    transaction.executeWithoutResult(status -> {
+      deleteGuestInH2(guest.guestId());
+      assertRetained.run();
+      status.setRollbackOnly();
+    });
+    assertRetained.run();
+    awaitSubscriptionProbe(firstTab);
+    awaitSubscriptionProbe(secondTab);
+
+    transaction.executeWithoutResult(status -> {
+      deleteGuestInH2(guest.guestId());
+      assertRetained.run();
+    });
+
+    await("삭제 커밋 후 두 소켓 종료").atMost(5, SECONDS).untilAsserted(() -> {
+      assertThat(firstTab.isConnected()).isFalse();
+      assertThat(secondTab.isConnected()).isFalse();
+      assertThat(disconnects.stream().map(SessionDisconnectEvent::getSessionId).distinct().toList())
+          .hasSize(2);
+      assertThat(userRegistry.getUser(Long.toString(guest.guestId()))).isNull();
+    });
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+    assertClearedStudyState(guest, focusId);
+    verify(reservation).cancel(false);
+
+    // 삭제 전에 이미 실행 큐에 들어간 예약을 종료 시각 뒤에 호출한다.
+    doReturn(running.endsAt().plusMillis(1)).when(roomTestClock).instant();
+    oldEnd.run();
+    assertClearedStudyState(guest, focusId);
+    assertThat(send("GET", FOCUS_SUMMARY_URL, null, guest).statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  void lateRetryAndAuthenticatedLookupDoNotRestoreDeletedFocusData() throws Exception {
+    GuestSession guest = signUp("자료삭제경합");
+    holdInitialFocusEnd(new LinkedBlockingQueue<>());
+    startFocus(guest);
+    Instant settledAt = NOW.plusSeconds(45);
+    doReturn(settledAt).when(roomTestClock).instant();
+    focusSettlementService.settle(guest.guestId(), settledAt);
+    DailyFocusId focusId = new DailyFocusId(guest.guestId(), SEOUL_TODAY);
+    assertFocusTotals(guest, 45_000L);
+
+    Thread testThread = Thread.currentThread();
+    doAnswer(invocation -> Thread.currentThread() == testThread ? invocation.callRealMethod() : null)
+        .when(focusSettlementScheduler).retryPendingFocus();
+    visitStore.recordRetryableFailure(focusId, settledAt.minusSeconds(60), OptionalLong.of(45_000L));
+
+    CountDownLatch lookupAuthenticated = new CountDownLatch(1);
+    CountDownLatch allowLookup = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      // 인증 필터를 통과한 HTTP 조회를 실제 누적 조회 직전에 멈춘다.
+      lookupAuthenticated.countDown();
+      assertThat(allowLookup.await(5, SECONDS)).isTrue();
+      return invocation.callRealMethod();
+    }).when(focusSummaryService).getSummary(guest.guestId());
+
+    TransactionTemplate deleteTransaction = new TransactionTemplate(transactionManager);
+    deleteTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    doAnswer(invocation -> {
+      // 기존 재시도가 스냅샷을 확보한 뒤 별도 트랜잭션에서 삭제를 커밋한다.
+      deleteTransaction.executeWithoutResult(status -> deleteGuestInH2(guest.guestId()));
+      throw new TransientDataAccessResourceException("삭제 커밋 뒤 도착한 저장 실패");
+    }).when(chunkWriter).saveChunk(argThat(chunk -> chunk.stream().anyMatch(s -> s.id().equals(focusId))));
+
+    var lookup = http.sendAsync(request("GET", FOCUS_SUMMARY_URL, null, guest),
+        HttpResponse.BodyHandlers.ofString());
+    try {
+      assertThat(lookupAuthenticated.await(5, SECONDS)).isTrue();
+      focusSettlementScheduler.retryPendingFocus();
+      verify(chunkWriter).saveChunk(argThat(chunk -> chunk.stream().anyMatch(s -> s.id().equals(focusId))));
+      assertClearedStudyState(guest, focusId);
+    } finally {
+      allowLookup.countDown();
+    }
+
+    HttpResponse<String> response = lookup.get(5, SECONDS);
+    assertThat(response.statusCode()).isEqualTo(401);
+    assertThat(objectMapper.readTree(response.body()).path("message").asString())
+        .isEqualTo(ErrorCode.UNAUTHORIZED.getMessage());
+    assertThat(response.headers().firstValue("Set-Cookie")).isEmpty();
+    assertClearedStudyState(guest, focusId);
+  }
+
+  private void deleteGuestInH2(long guestId) {
+    // H2가 생성한 FK에는 CASCADE가 없으므로 테스트용 설정 행을 같은 트랜잭션에서 먼저 지운다.
+    jdbcTemplate.update("delete from guest_setting where guest_id = ?", guestId);
+    assertThat(guestDeletionService.deleteGuest(guestId)).isTrue();
+  }
+
+  private void assertClearedStudyState(GuestSession guest, DailyFocusId focusId) {
+    assertThat(timerStore.find(guest.guestId())).isEmpty();
+    assertThat(visitStore.findVisitByGuestId(guest.guestId())).isZero();
+    assertThat(focusSummaryService.getVisitFocusSnapshot(guest.guestId()).visitStartedAt()).isNull();
+    assertThat(visitStore.pendingWritesGuestIds()).doesNotContain(focusId);
+    assertThat(visitStore.findAllRetryIds()).doesNotContain(focusId);
+    assertThatThrownBy(() -> visitStore.findDailyFocusByKey(focusId))
+        .isInstanceOfSatisfying(ErrorException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
   }
 
   @Test

@@ -3,16 +3,25 @@ package kkagong.be.global.stomp;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.MessageHandler;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
+import org.springframework.messaging.support.ExecutorChannelInterceptor;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.security.messaging.access.intercept.AuthorizationChannelInterceptor;
 import org.springframework.security.messaging.access.intercept.MessageMatcherDelegatingAuthorizationManager;
 import org.springframework.security.messaging.context.SecurityContextChannelInterceptor;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
+import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
 
 @Configuration
 @EnableWebSocketMessageBroker
@@ -30,6 +39,27 @@ public class StompWebSocketConfig
     registry.addEndpoint("/ws-stomp");
 
     registry.setPreserveReceiveOrder(true); //메시지 처리 순서 유지 true
+  }
+
+  @Override
+  public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
+    // 게스트 삭제 시 서버에서 실제 소켓을 닫을 수 있도록 연결의 수명주기를 추적한다.
+    registration.addDecoratorFactory(handler -> new WebSocketHandlerDecorator(handler) {
+      @Override
+      public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+        super.afterConnectionEstablished(session);
+        guestSessions.registerSocket(session);
+      }
+
+      @Override
+      public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
+        try {
+          super.afterConnectionClosed(session, status);
+        } finally {
+          guestSessions.unregisterSocket(session);
+        }
+      }
+    });
   }
 
   @Override
@@ -76,6 +106,18 @@ public class StompWebSocketConfig
   @Override
   public void configureClientOutboundChannel(ChannelRegistration registration) {
     // 이미 승인된 구독도 각 메시지가 수신 세션에 전달되기 직전에 다시 검사한다.
-    registration.interceptors(roomSubscriptions);
+    registration.interceptors(new ExecutorChannelInterceptor() {
+      @Override
+      public Message<?> preSend(Message<?> message, MessageChannel channel) {
+        // 소켓 종료를 기다리는 동안에도 폐기된 세션으로 가는 개인·방 통지를 막는다.
+        String sessionId = SimpMessageHeaderAccessor.getSessionId(message.getHeaders());
+        return guestSessions.isRevokedSocket(sessionId) ? null : message;
+      }
+
+      @Override
+      public Message<?> beforeHandle(Message<?> message, MessageChannel channel, MessageHandler handler) {
+        return preSend(message, channel);
+      }
+    }, roomSubscriptions);
   }
 }

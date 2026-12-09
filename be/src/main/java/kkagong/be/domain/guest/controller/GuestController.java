@@ -18,6 +18,7 @@ import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
 import kkagong.be.domain.guest.dto.response.TimerSettingsResponse;
 import kkagong.be.domain.guest.enums.SoundCodes;
 import kkagong.be.domain.guest.service.FocusSummaryService;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -26,6 +27,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -41,9 +43,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class GuestController {
 
   private static final String GUEST_TOKEN_COOKIE_NAME = "guestId";
+  private static final int GUEST_TOKEN_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
   private final GuestService guestService;
   private final FocusSummaryService focusSummaryService;
+  private final GuestDeletionService guestDeletionService;
 
   @PostMapping("/signup")
   @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -52,7 +56,7 @@ public class GuestController {
       @RequestBody @Valid GuestSignUpRequest request) {
 
     String token = guestService.guestSignUp(request);
-    addGuestCookie(response, token);
+    addGuestCookie(response, token, GUEST_TOKEN_COOKIE_MAX_AGE_SECONDS);
   }
 
   @PostMapping("/me")
@@ -62,8 +66,21 @@ public class GuestController {
       HttpServletResponse response) {
 
     GuestMeResponse guestMeResponse = guestService.getMeAndRenewVisit(guestId);
-    addGuestCookie(response, token);
+    addGuestCookie(response, token, GUEST_TOKEN_COOKIE_MAX_AGE_SECONDS);
     return ApiResponse.ok(guestMeResponse);
+  }
+
+  @DeleteMapping("/me")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void deleteMe(@AuthenticationPrincipal Long guestId, HttpServletResponse response) {
+    // 쿠키 인증으로 확인된 본인 ID로 삭제 트랜잭션을 실행한다.
+    if (!guestDeletionService.deleteGuest(guestId)) {
+      // 인증 이후 이미 삭제된 게스트는 공통 인증 오류로 응답한다.
+      throw new ErrorException(ErrorCode.UNAUTHORIZED);
+    }
+
+    // 삭제 커밋이 완료되면 기존 쿠키와 같은 경로에서 만료시키고 빈 204를 반환한다.
+    addGuestCookie(response, "", 0);
   }
 
   @GetMapping("/me/focus-summary")
@@ -126,9 +143,9 @@ public class GuestController {
 
 
 
-  private void addGuestCookie(HttpServletResponse response, String token) {
+  private void addGuestCookie(HttpServletResponse response, String token, int maxAgeSeconds) {
     Cookie cookie = new Cookie(GUEST_TOKEN_COOKIE_NAME, token);
-    cookie.setMaxAge(30 * 24 * 60 * 60);
+    cookie.setMaxAge(maxAgeSeconds);
     cookie.setPath("/");
     cookie.setHttpOnly(true);
     cookie.setSecure(true);

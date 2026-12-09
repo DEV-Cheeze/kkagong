@@ -1,12 +1,19 @@
 package kkagong.be.global.stomp;
 
+import java.io.IOException;
+import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.global.stomp.event.FirstGuestSessionConnected;
 import kkagong.be.global.stomp.event.LastGuestSessionDisconnected;
 import lombok.RequiredArgsConstructor;
@@ -15,38 +22,131 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.MessageHandler;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.simp.SimpAttributes;
 import org.springframework.messaging.simp.SimpAttributesContextHolder;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
-import org.springframework.messaging.support.ChannelInterceptor;
+import org.springframework.messaging.support.ExecutorChannelInterceptor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.messaging.SessionConnectedEvent;
 import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 
 @Component
 @RequiredArgsConstructor
 @Slf4j
-public class GuestStompSessionRegistry implements ChannelInterceptor {
+public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
 
   private static final Duration INACTIVITY_TIMEOUT = Duration.ofSeconds(60);
   private static final String DISCONNECTED_ATTRIBUTE =
       GuestStompSessionRegistry.class.getName() + ".disconnected";
+  private static final String REVOKED_ATTRIBUTE =
+      GuestStompSessionRegistry.class.getName() + ".revoked";
 
   private final ApplicationEventPublisher events;
   private final Clock clock;
+  private final GuestRepository guestRepository;
+  private final RoomSubscriptionInterceptor roomSubscriptions;
   private final ConcurrentMap<Long, Map<String, SessionActivity>> sessionsByGuestId =
       new ConcurrentHashMap<>();
+  private final ConcurrentMap<Long, Map<String, WebSocketSession>> socketsByGuestId =
+      new ConcurrentHashMap<>();
+  private final Set<String> revokedSocketIds = ConcurrentHashMap.newKeySet();
+
+  void registerSocket(WebSocketSession socket) {
+    Long guestId = authenticatedGuestId(socket.getPrincipal());
+    if (guestId == null) {
+      return;
+    }
+    socketsByGuestId.compute(guestId, (id, sockets) -> {
+      if (!socket.isOpen()) {
+        return sockets;
+      }
+      Map<String, WebSocketSession> current = sockets == null ? new HashMap<>() : sockets;
+      current.put(socket.getId(), socket);
+      return current;
+    });
+    // HTTP 인증과 소켓 등록 사이에 삭제가 커밋됐다면 새로 등록된 소켓도 폐기한다.
+    if (socket.isOpen() && !guestRepository.existsById(guestId)) {
+      revokeGuest(guestId);
+    }
+  }
+
+  void unregisterSocket(WebSocketSession socket) {
+    Long guestId = authenticatedGuestId(socket.getPrincipal());
+    if (guestId != null) {
+      socketsByGuestId.computeIfPresent(guestId, (id, sockets) -> {
+        sockets.remove(socket.getId());
+        return sockets.isEmpty() ? null : sockets;
+      });
+    }
+    revokedSocketIds.remove(socket.getId());
+  }
+
+  public void revokeGuest(long guestId) {
+    List<WebSocketSession> revokedSockets = new ArrayList<>();
+    // CONNECT 이전의 소켓까지 먼저 무효화해 새 STOMP 등록과 전송을 차단한다.
+    socketsByGuestId.computeIfPresent(guestId, (id, sockets) -> {
+      sockets.values().forEach(socket -> {
+        socket.getAttributes().put(REVOKED_ATTRIBUTE, true);
+        revokedSocketIds.add(socket.getId());
+        revokedSockets.add(socket);
+      });
+      return null;
+    });
+    sessionsByGuestId.computeIfPresent(guestId, (id, sessions) -> {
+      sessions.forEach((sessionId, activity) -> {
+        activity.attributes().setAttribute(REVOKED_ATTRIBUTE, true);
+        roomSubscriptions.removeSubscriptions(sessionId);
+      });
+      return null;
+    });
+
+    // 맵 락을 푼 뒤 소켓을 닫는다. 종료 콜백이 브로커의 개인 구독도 정리한다.
+    for (WebSocketSession socket : revokedSockets) {
+      roomSubscriptions.removeSubscriptions(socket.getId());
+      try {
+        if (socket.isOpen()) {
+          socket.close(CloseStatus.POLICY_VIOLATION);
+        }
+      } catch (IOException | RuntimeException e) {
+        log.warn("폐기된 STOMP 소켓 종료 실패. guestId={}, sessionId={}", guestId, socket.getId(), e);
+      }
+    }
+  }
+
+  boolean isRevokedSocket(String sessionId) {
+    return sessionId != null && revokedSocketIds.contains(sessionId);
+  }
+
+  public boolean isCurrentSessionRevoked() {
+    SimpAttributes attributes = SimpAttributesContextHolder.getAttributes();
+    return attributes != null && attributes.getAttribute(REVOKED_ATTRIBUTE) != null;
+  }
+
+  static boolean isRevoked(MessageHeaders headers) {
+    Map<String, Object> attributes = SimpMessageHeaderAccessor.getSessionAttributes(headers);
+    return attributes != null && attributes.containsKey(REVOKED_ATTRIBUTE);
+  }
+
+  private static Long authenticatedGuestId(Principal principal) {
+    if (principal instanceof Authentication authentication && authentication.isAuthenticated()
+        && authentication.getPrincipal() instanceof Long guestId) {
+      return guestId;
+    }
+    return null;
+  }
 
   @EventListener
   public void onConnected(SessionConnectedEvent event) {
-    if (!(event.getUser() instanceof Authentication authentication)
-        || !authentication.isAuthenticated()
-        || !(authentication.getPrincipal() instanceof Long guestId)) {
+    Long guestId = authenticatedGuestId(event.getUser());
+    if (guestId == null) {
       return;
     }
     String sessionId = SimpMessageHeaderAccessor.getSessionId(event.getMessage().getHeaders());
@@ -60,7 +160,8 @@ public class GuestStompSessionRegistry implements ChannelInterceptor {
       Instant now = clock.instant();
       Map<String, SessionActivity> activeSessions = sessions == null ? new ConcurrentHashMap<>() : sessions;
       expireSilentSessions(guestId, activeSessions, now);
-      if (attributes.getAttribute(DISCONNECTED_ATTRIBUTE) == null) {
+      if (attributes.getAttribute(DISCONNECTED_ATTRIBUTE) == null
+          && attributes.getAttribute(REVOKED_ATTRIBUTE) == null) {
         boolean firstActiveSession = activeSessions.isEmpty();
         activeSessions.putIfAbsent(sessionId, new SessionActivity(attributes, now));
         if (firstActiveSession) {
@@ -76,7 +177,8 @@ public class GuestStompSessionRegistry implements ChannelInterceptor {
     // 방 배정은 방 락을 보유하므로 세션 compute에 재진입하지 않고 유효한 탭을 읽는다.
     Map<String, SessionActivity> sessions = sessionsByGuestId.get(guestId);
     return sessions != null && sessions.values().stream()
-        .anyMatch(activity -> now.isBefore(activity.lastSignalAt().plus(INACTIVITY_TIMEOUT)));
+        .anyMatch(activity -> activity.attributes().getAttribute(REVOKED_ATTRIBUTE) == null
+            && now.isBefore(activity.lastSignalAt().plus(INACTIVITY_TIMEOUT)));
   }
 
   public void whileDisconnected(long guestId, Runnable action) {
@@ -93,13 +195,15 @@ public class GuestStompSessionRegistry implements ChannelInterceptor {
   public Message<?> preSend(Message<?> message, MessageChannel channel) {
     MessageHeaders headers = message.getHeaders();
     SimpMessageType type = SimpMessageHeaderAccessor.getMessageType(headers);
+    if (type != SimpMessageType.DISCONNECT && isRevoked(headers)) {
+      throw new AccessDeniedException("폐기된 STOMP 연결입니다.");
+    }
     if (type != SimpMessageType.HEARTBEAT && type != SimpMessageType.MESSAGE
         && type != SimpMessageType.SUBSCRIBE && type != SimpMessageType.UNSUBSCRIBE) {
       return message;
     }
-    if (!(SimpMessageHeaderAccessor.getUser(headers) instanceof Authentication authentication)
-        || !authentication.isAuthenticated()
-        || !(authentication.getPrincipal() instanceof Long guestId)) {
+    Long guestId = authenticatedGuestId(SimpMessageHeaderAccessor.getUser(headers));
+    if (guestId == null) {
       return message;
     }
     String sessionId = SimpMessageHeaderAccessor.getSessionId(headers);
@@ -125,6 +229,14 @@ public class GuestStompSessionRegistry implements ChannelInterceptor {
     return message;
   }
 
+  @Override
+  public Message<?> beforeHandle(Message<?> message, MessageChannel channel, MessageHandler handler) {
+    MessageHeaders headers = message.getHeaders();
+    // 이미 수신 큐에 있던 프레임도 폐기 후에는 막고, 브로커의 종료 처리는 통과시킨다.
+    return SimpMessageHeaderAccessor.getMessageType(headers) != SimpMessageType.DISCONNECT
+        && isRevoked(headers) ? null : message;
+  }
+
   @Scheduled(fixedDelay = 1_000, scheduler = "stompHeartbeatTaskScheduler")
   public void expireInactiveSessions() {
     Instant now = clock.instant();
@@ -143,9 +255,8 @@ public class GuestStompSessionRegistry implements ChannelInterceptor {
 
   @EventListener
   public void onDisconnected(SessionDisconnectEvent event) {
-    if (!(event.getUser() instanceof Authentication authentication)
-        || !authentication.isAuthenticated()
-        || !(authentication.getPrincipal() instanceof Long guestId)) {
+    Long guestId = authenticatedGuestId(event.getUser());
+    if (guestId == null) {
       return;
     }
     SimpAttributes attributes = SimpAttributesContextHolder.getAttributes();
@@ -158,6 +269,12 @@ public class GuestStompSessionRegistry implements ChannelInterceptor {
       }
       if (sessions == null) {
         return null;
+      }
+      // 자료 삭제로 폐기된 소켓에서는 단절 유예나 집중시간 정산을 다시 시작하지 않는다.
+      SessionActivity closing = sessions.get(sessionId);
+      if (closing != null && closing.attributes().getAttribute(REVOKED_ATTRIBUTE) != null) {
+        sessions.remove(sessionId);
+        return sessions.isEmpty() ? null : sessions;
       }
       Instant now = clock.instant();
       expireSilentSessions(guestId, sessions, now);
@@ -173,6 +290,10 @@ public class GuestStompSessionRegistry implements ChannelInterceptor {
     var iterator = sessions.values().iterator();
     while (iterator.hasNext()) {
       SessionActivity activity = iterator.next();
+      if (activity.attributes().getAttribute(REVOKED_ATTRIBUTE) != null) {
+        iterator.remove();
+        continue;
+      }
       Instant deadline = activity.lastSignalAt().plus(INACTIVITY_TIMEOUT);
       if (!now.isBefore(deadline)) {
         activity.attributes().setAttribute(DISCONNECTED_ATTRIBUTE, true);

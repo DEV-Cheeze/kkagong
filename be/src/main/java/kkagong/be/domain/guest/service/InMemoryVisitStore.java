@@ -19,10 +19,11 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
-import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -82,6 +83,17 @@ public class InMemoryVisitStore {
     });
   }
 
+  void clearGuestData(long guestId) {
+    // 호출자가 게스트 타이머 락을 보유한 동안 방문과 날짜별 집중 자료를 함께 지운다.
+    visitsByGuestId.remove(guestId);
+    visitStartedAtByGuestId.remove(guestId);
+    dailyFocusMsByKey.keySet().removeIf(id -> id.getGuestId() == guestId);
+    retryFocusById.keySet().removeIf(id -> id.getGuestId() == guestId);
+    synchronized (pendingWritesLock) {
+      pendingWrites.keySet().removeIf(id -> id.getGuestId() == guestId);
+    }
+  }
+
   public Set<DailyFocusId> pendingWritesGuestIds() {
     synchronized (pendingWritesLock) {
       return Set.copyOf(pendingWrites.keySet());
@@ -107,14 +119,24 @@ public class InMemoryVisitStore {
   }
 
   public Long findDailyFocusByKey(DailyFocusId dailyFocusId) {
+    DailyFocusTotal total = loadDailyFocus(dailyFocusId);
+    if (total == null) {
+      throw new ErrorException(ErrorCode.UNAUTHORIZED);
+    }
+    return total.totalMs();
+  }
+
+  private DailyFocusTotal loadDailyFocus(DailyFocusId dailyFocusId) {
     return dailyFocusMsByKey.compute(dailyFocusId, (id, current) -> {
       if (current != null && current.persistedMs().isPresent()) {
         return current;
       }
-      long dbTotalMs = dailyFocusRepository.findById(id).map(DailyFocus::getTotalFocusMs).orElse(0L);
+      // 유효한 게스트의 무기록은 0으로 읽고, 삭제된 게스트는 캐시에서 제외한다.
       long unpersistedMs = current == null ? 0L : current.unpersistedMs();
-      return new DailyFocusTotal(unpersistedMs, OptionalLong.of(dbTotalMs));
-    }).totalMs();
+      return dailyFocusRepository.findTotalMsForGuest(id.getGuestId(), id.getFocusDate())
+          .map(dbTotalMs -> new DailyFocusTotal(unpersistedMs, OptionalLong.of(dbTotalMs)))
+          .orElse(null);
+    });
   }
 
   void addSettledFocus(Long guestId, Map<LocalDate, Long> focusMsByDate) {
@@ -144,21 +166,24 @@ public class InMemoryVisitStore {
       return Optional.empty();
     }
 
-    long oldUnpersistedMs = dailyFocus.unpersistedMs();
-    long totalMsToSave = findDailyFocusByKey(dailyFocusId);
+    DailyFocusTotal loaded = loadDailyFocus(dailyFocusId);
+    if (loaded == null) {
+      discardFocusForMissingGuest(dailyFocusId);
+      return Optional.empty();
+    }
 
-    FocusQueryJson queryRow = new FocusQueryJson(dailyFocusId.getGuestId(), dailyFocusId.getFocusDate(), totalMsToSave);
+    FocusQueryJson queryRow = new FocusQueryJson(dailyFocusId.getGuestId(), dailyFocusId.getFocusDate(), loaded.totalMs());
 
-    return Optional.of(new DailyFocusSaveSnapshot(dailyFocusId ,queryRow, oldUnpersistedMs));
+    return Optional.of(new DailyFocusSaveSnapshot(dailyFocusId, queryRow, loaded.unpersistedMs()));
   }
 
   public void applyChangesToMemory(List<DailyFocusSaveSnapshot> dailyFocusSaveSnapshots) {
     for(var snapshot : dailyFocusSaveSnapshots){
       var id = snapshot.id();
-      timerStore.readLocked(id.getGuestId(), ignored -> {
+      timerStore.runWithExistingLock(id.getGuestId(), () -> {
         var latestDailyFocus = dailyFocusMsByKey.get(snapshot.id());
         if(latestDailyFocus == null){
-          return null;
+          return;
         }
 
         long remainingMs = Math.max(0L, latestDailyFocus.unpersistedMs() - snapshot.oldUnpersistedMs());
@@ -169,26 +194,32 @@ public class InMemoryVisitStore {
         if(remainingMs == 0L) {
           removePendingWritesById(snapshot.id());
         }
-        return null;
       });
     }
   }
 
   public void recordRetryableFailure(
       DailyFocusId dailyFocusId, Instant failedAt, OptionalLong attemptedUnpersistedMs) {
-    RetryState state = retryFocusById.compute(dailyFocusId, (id, current) ->
-        current == null
-            ? RetryState.create(failedAt)
-            : current.afterRetryFailure(failedAt));
+    timerStore.runWithExistingLock(dailyFocusId.getGuestId(), () -> {
+      // 삭제 뒤 늦게 도착한 청크 실패는 원본 미저장분이 없으므로 재시도 키를 다시 만들지 않는다.
+      DailyFocusTotal latest = dailyFocusMsByKey.get(dailyFocusId);
+      if (latest == null || latest.unpersistedMs() == 0L) {
+        return;
+      }
+      RetryState state = retryFocusById.compute(dailyFocusId, (id, current) ->
+          current == null
+              ? RetryState.create(failedAt)
+              : current.afterRetryFailure(failedAt));
 
-    if (state.attempts() < 10) {
-      return;
-    }
+      if (state.attempts() < 10) {
+        return;
+      }
 
-    stopPendingFocusSave(dailyFocusId, attemptedUnpersistedMs);
-    meterRegistry.counter("focus.persistence.retry.exhausted").increment();
-    log.warn("집중시간 저장 재시도 한도 소진 guestId={} focusDate={} attempts={}",
-        dailyFocusId.getGuestId(), dailyFocusId.getFocusDate(), state.attempts());
+      stopPendingFocusSave(dailyFocusId, attemptedUnpersistedMs);
+      meterRegistry.counter("focus.persistence.retry.exhausted").increment();
+      log.warn("집중시간 저장 재시도 한도 소진 guestId={} focusDate={} attempts={}",
+          dailyFocusId.getGuestId(), dailyFocusId.getFocusDate(), state.attempts());
+    });
   }
 
   public void recordNonRetryableFailure(
@@ -204,11 +235,10 @@ public class InMemoryVisitStore {
   }
 
   void discardFocusForMissingGuest(DailyFocusId dailyFocusId) {
-    timerStore.readLocked(dailyFocusId.getGuestId(), ignored -> {
+    timerStore.runWithExistingLock(dailyFocusId.getGuestId(), () -> {
       removePendingWritesById(dailyFocusId);
       clearRetryableFailure(dailyFocusId);
       dailyFocusMsByKey.remove(dailyFocusId);
-      return null;
     });
   }
 
@@ -255,7 +285,7 @@ public class InMemoryVisitStore {
   }
 
   private void stopPendingFocusSave(DailyFocusId dailyFocusId, OptionalLong attemptedUnpersistedMs) {
-    timerStore.readLocked(dailyFocusId.getGuestId(), ignored -> {
+    timerStore.runWithExistingLock(dailyFocusId.getGuestId(), () -> {
       long latestUnpersistedMs =
           dailyFocusMsByKey.getOrDefault(dailyFocusId, DailyFocusTotal.EMPTY).unpersistedMs();
       // 청크 저장 중 추가로 정산된 시간이 있으면 다음 정기 배치 대상으로 남긴다.
@@ -265,7 +295,6 @@ public class InMemoryVisitStore {
         dailyFocusMsByKey.remove(dailyFocusId);
       }
       retryFocusById.remove(dailyFocusId);
-      return null;
     });
   }
 

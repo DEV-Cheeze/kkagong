@@ -25,6 +25,28 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
       @Param("newExpiresAt") LocalDateTime newExpiresAt);
 
   @Query(value = """
+      SELECT guest_id
+      FROM guest
+      WHERE guest_id = :guestId
+      FOR UPDATE
+      """, nativeQuery = true)
+  Optional<Long> lockGuestForDeletion(@Param("guestId") Long guestId);
+
+  @Modifying
+  @Query("""
+      DELETE FROM Guest
+      WHERE guestId = :guestId
+      """)
+  int deleteGuestRow(@Param("guestId") Long guestId);
+
+  @Modifying
+  @Query("""
+      DELETE FROM Guest
+      WHERE guestId = :guestId AND expiresAt <= :now
+      """)
+  int deleteExpiredGuestRow(@Param("guestId") Long guestId, @Param("now") LocalDateTime now);
+
+  @Query(value = """
     SELECT guest_id
     FROM guest
     WHERE guest_id IN (:guestIds)

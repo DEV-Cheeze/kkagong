@@ -43,7 +43,8 @@ public class RoomSubscriptionInterceptor implements ChannelInterceptor {
 
     // 인증된 세션이 연결될 때만 구독 목록을 만든다. 구독 요청으로 종료된 세션을 다시 만들 수 없다.
     if (type == SimpMessageType.CONNECT) {
-      subscriptionsBySession.putIfAbsent(sessionId, new ConcurrentHashMap<>());
+      subscriptionsBySession.computeIfAbsent(sessionId,
+          id -> GuestStompSessionRegistry.isRevoked(headers) ? null : new ConcurrentHashMap<>());
     } else if (type == SimpMessageType.UNSUBSCRIBE) {
       Map<String, RoomParticipant> subscriptions = subscriptionsBySession.get(sessionId);
       String subscriptionId = SimpMessageHeaderAccessor.getSubscriptionId(headers);
@@ -103,6 +104,10 @@ public class RoomSubscriptionInterceptor implements ChannelInterceptor {
   @EventListener
   public void onDisconnect(SessionDisconnectEvent event) {
     // 정상 종료와 연결 끊김 모두 해당 세션의 구독 기록을 정리한다.
-    subscriptionsBySession.remove(event.getSessionId());
+    removeSubscriptions(event.getSessionId());
+  }
+
+  void removeSubscriptions(String sessionId) {
+    subscriptionsBySession.remove(sessionId);
   }
 }

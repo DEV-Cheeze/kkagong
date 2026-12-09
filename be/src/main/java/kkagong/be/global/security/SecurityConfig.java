@@ -49,6 +49,8 @@ public class SecurityConfig {
 
         .authorizeHttpRequests(auth -> auth
             .requestMatchers(HttpMethod.POST, "/api/v1/guests/me").authenticated()
+            // 전체 자료 삭제도 게스트 쿠키 인증을 통과한 요청만 허용한다.
+            .requestMatchers(HttpMethod.DELETE, "/api/v1/guests/me").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/sound-settings/{soundCode}").authenticated()
