@@ -8,6 +8,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import kkagong.be.domain.guest.entity.Guest;
@@ -32,6 +34,7 @@ class AuthServiceTest {
   private static final String TOKEN_HASH = "b".repeat(64);
   private static final Long GUEST_ID = 42L;
   private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 22, 12, 0);
+  private static final Instant VISIT_STARTED_AT = Instant.parse("2026-11-22T03:00:00Z");
 
   @Mock
   private GuestRepository guestRepository;
@@ -41,6 +44,12 @@ class AuthServiceTest {
 
   @Mock
   private SessionTokenGenerator sessionTokenGenerator;
+
+  @Mock
+  private InMemoryVisitStore visitStore;
+
+  @Mock
+  private Clock clock;
 
   @Mock
   private Guest guest;
@@ -54,6 +63,7 @@ class AuthServiceTest {
   void validTokenReturnsExistingGuestIdWithoutRenewal(long remainingNanos) {
     stubStoredGuest(NOW.plusNanos(remainingNanos));
     when(guest.getGuestId()).thenReturn(GUEST_ID);
+    when(clock.instant()).thenReturn(VISIT_STARTED_AT);
 
     try (MockedStatic<LocalDateTime> time = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
       time.when(LocalDateTime::now).thenReturn(NOW);
@@ -62,6 +72,7 @@ class AuthServiceTest {
     }
 
     verify(guestRepository).findByAuthTokenHash(TOKEN_HASH);
+    verify(visitStore).startVisitIfAbsent(GUEST_ID, VISIT_STARTED_AT);
     verifyNoInteractions(guestService);
   }
 
@@ -76,7 +87,7 @@ class AuthServiceTest {
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
 
     verify(guestRepository).findByAuthTokenHash(TOKEN_HASH);
-    verifyNoInteractions(guestService);
+    verifyNoInteractions(guestService, visitStore);
   }
 
   @ParameterizedTest
@@ -93,7 +104,7 @@ class AuthServiceTest {
               exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN));
     }
 
-    verifyNoInteractions(guestService);
+    verifyNoInteractions(guestService, visitStore);
   }
 
   @Test

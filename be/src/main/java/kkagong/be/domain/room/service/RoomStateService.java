@@ -29,12 +29,14 @@ public class RoomStateService {
   public RoomStateResponse getRoomState(long guestId, long roomId) {
     RoomParticipant viewer;
     Map<Long, RoomParticipant> participants;
+    long revision;
     synchronized (roomManager) {
-      // 요청자의 현재 방 배정을 검사하고 같은 락 안에서 참여자 목록을 복사한다.
+      // 같은 락에서 방 배정을 검사하고 참여자 목록과 통지 재적용 기준을 함께 읽는다.
       viewer = roomManager.findParticipation(guestId)
           .filter(participant -> participant.roomId() == roomId)
           .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_ACCESS_DENIED));
       participants = roomManager.findParticipantsByRoomId(roomId);
+      revision = roomManager.requireRoom(roomId).getRevision();
     }
 
     // DB와 게스트별 타이머 조회는 방 락 밖에서 처리해 입장·퇴장을 막지 않는다.
@@ -49,7 +51,8 @@ public class RoomStateService {
       if (!isCurrentParticipation(viewer)) {
         throw new ErrorException(ErrorCode.ROOM_ACCESS_DENIED);
       }
-      return new RoomStateResponse(roomId, publicState.stream()
+      // 합치는 동안 발생한 통지도 재적용할 수 있도록 최초 목록을 읽은 순번을 반환한다.
+      return new RoomStateResponse(roomId, revision, publicState.stream()
           .filter(state -> isCurrentParticipation(participants.get(state.guestId())))
           .toList());
     }
@@ -63,7 +66,7 @@ public class RoomStateService {
     PublicTimer timer = PublicTimer.from(visit.timerState(), profile.getFocusMinutes(),
         visit.serverNow());
     return new Participant(participant.guestId(), participant.participationId(),
-        participant.seatIndex(), guestProfile, timer, visit.visitFocusMs(),
+        participant.seatIndex(), guestProfile, timer, visit.visitStartedAt(), visit.visitFocusMs(),
         profile.getCurrentTaskTitle());
   }
 

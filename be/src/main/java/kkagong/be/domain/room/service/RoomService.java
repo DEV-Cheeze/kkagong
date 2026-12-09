@@ -3,16 +3,22 @@ package kkagong.be.domain.room.service;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import kkagong.be.domain.room.dto.response.RoomInfoResponse;
 import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
+import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
 import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
+import kkagong.be.domain.room.event.GuestProfileChanged;
+import kkagong.be.domain.room.repository.RoomStateRepository;
+import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.global.room.Room;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
@@ -31,7 +37,10 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @Slf4j
 public class RoomService {
 
+  private static final String MEMBER_UPDATED = "ROOM_MEMBER_UPDATED";
+
   private final RoomManager roomManager;
+  private final RoomStateRepository roomStateRepository;
   private final GuestStompMessageSender messageSender;
   private final SimpMessagingTemplate messagingTemplate;
   private final SimpUserRegistry userRegistry;
@@ -56,22 +65,60 @@ public class RoomService {
 
   public void leaveRoom(long guestId) {
     synchronized (roomManager) {
-      roomManager.removeParticipation(guestId).ifPresent(participant -> {
-        // 좌석 반납을 반영한 뒤, 남은 구독자가 지워야 할 참여 ID를 방에 전달한다.
-        publishMembership(guestId, RoomMembershipResponse.solo());
-        publishRoomEvent(participant.roomId(), "ROOM_MEMBER_LEFT",
-            Map.of("participationId", participant.participationId()));
-      });
+      // 마지막 좌석을 반납하면 방이 제거되므로 반납 전에 방 참조를 확보한다.
+      roomManager.findRoomByGuestId(guestId).ifPresent(room ->
+          roomManager.removeParticipation(guestId).ifPresent(participant -> {
+            // 반납을 반영한 뒤 남은 구독자에게 지워야 할 참여 ID를 보낸다.
+            publishMembership(guestId, RoomMembershipResponse.solo());
+            publishRoomEvent(room, "ROOM_MEMBER_LEFT",
+                Map.of("participationId", participant.participationId()));
+          }));
     }
   }
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   public void onCurrentTaskTitleHidden(CurrentTaskTitleHidden event) {
-    // 커밋 후 현재 참여를 찾아 방에 있는 게스트의 제목 제거만 발행한다.
+    // 커밋 결과를 반영해 기존에 표시한 공개 제목을 지운다.
+    publishMemberUpdate(event.guestId(),
+        participationId -> new RoomMemberTitleUpdate(participationId, null));
+  }
+
+  public void publishTimerUpdate(long guestId, TimerState state, Instant serverNow) {
+    // 저장이 끝난 타이머의 공개 필드만 방 화면에 보낸다.
+    publishMemberUpdate(guestId,
+        participationId -> Map.of("participationId", participationId,
+            "timer", PublicTimer.from(state, serverNow)));
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  public void onGuestProfileChanged(GuestProfileChanged event) {
+    // 방에 있는 상태에서만 공개 프로필을 조회하고 커밋 결과를 통지한다.
+    roomManager.findParticipation(event.guestId()).ifPresent(this::publishCommittedProfile);
+  }
+
+  private void publishCommittedProfile(RoomParticipant participant) {
+    // 같은 참여의 프로필 조회와 발행 순서를 유지해 겹친 저장의 이전 값이 뒤늦게 전달되지 않게 한다.
+    synchronized (participant) {
+      // 커밋된 프로필 필드를 DTO로 다시 읽어 영속성 컨텍스트의 변경 전 값을 사용하지 않는다.
+      roomStateRepository.findPublicProfile(participant.guestId()).ifPresent(profile -> {
+        // DB 조회는 방 락 밖에서 끝낸다. 발행 전에 조회를 시작할 때의 참여가 유효한지 확인한다.
+        synchronized (roomManager) {
+          if (roomManager.findParticipation(participant.guestId())
+              .filter(participant::equals).isPresent()) {
+            publishRoomEvent(roomManager.requireRoom(participant.roomId()), MEMBER_UPDATED,
+                Map.of("participationId", participant.participationId(), "profile", profile));
+          }
+        }
+      });
+    }
+  }
+
+  private void publishMemberUpdate(long guestId, Function<UUID, Object> eventData) {
+    // 현재 참여 확인과 발행을 같은 락 안에서 처리해 입·퇴장과의 순서를 지킨다.
     synchronized (roomManager) {
-      roomManager.findParticipation(event.guestId()).ifPresent(participant ->
-          publishRoomEvent(participant.roomId(), "ROOM_MEMBER_UPDATED",
-              new RoomMemberTitleUpdate(participant.participationId(), null)));
+      roomManager.findParticipation(guestId).ifPresent(participant ->
+          publishRoomEvent(roomManager.requireRoom(participant.roomId()), MEMBER_UPDATED,
+              eventData.apply(participant.participationId())));
     }
   }
 
@@ -94,7 +141,7 @@ public class RoomService {
 
     // 배정과 입장 응답 준비가 모두 성공한 뒤 기존 구독자에게 새 좌석을 알린다.
     publishMembership(guestId, membership);
-    publishRoomEvent(participant.roomId(), "ROOM_MEMBER_JOINED", Map.of(
+    publishRoomEvent(room, "ROOM_MEMBER_JOINED", Map.of(
         "guestId", participant.guestId(),
         "participationId", participant.participationId(),
         "seatIndex", participant.seatIndex()));
@@ -128,11 +175,14 @@ public class RoomService {
     }
   }
 
-  private void publishRoomEvent(long roomId, String type, Object data) {
+  private void publishRoomEvent(Room room, String type, Object data) {
+    // 방 락 안에서 확정된 변경에만 새 순번을 부여하고 같은 순서로 브로커에 넘긴다.
+    long roomId = room.getRoomId();
+    long revision = roomManager.advanceRevision(room);
     try {
       // 방 토픽으로 한 번 발행하고, 현재 유효한 구독자에게 브로커가 전달한다.
       messagingTemplate.convertAndSend("/topic/rooms/" + roomId,
-          new RoomEvent(type, roomId, data));
+          new RoomEvent(type, roomId, revision, data));
     } catch (RuntimeException e) {
       // 상태 변경이 이미 확정됐으므로 통지 실패는 로그에 남긴다.
       log.warn("방 통지 발행 실패. roomId={}, type={}", roomId, type, e);
@@ -144,7 +194,7 @@ public class RoomService {
     return user != null && !user.getSessions().isEmpty();
   }
 
-  private record RoomEvent(String type, long roomId, Object data) {
+  private record RoomEvent(String type, long roomId, long revision, Object data) {
   }
 
   private record RoomMemberTitleUpdate(

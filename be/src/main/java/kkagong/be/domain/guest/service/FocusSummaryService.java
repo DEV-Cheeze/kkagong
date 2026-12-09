@@ -52,7 +52,8 @@ public class FocusSummaryService {
       Instant now = clock.instant();
       TimerState runningFocus = current.filter(FocusSummaryService::isRunningFocus).orElse(null);
       long visitFocusMs = calculateVisitFocusMs(guestId, runningFocus, now);
-      return new VisitFocusSnapshot(current.orElse(null), visitFocusMs, now);
+      return new VisitFocusSnapshot(current.orElse(null), visitFocusMs, now,
+          visitStore.findVisitStartedAt(guestId));
     });
   }
 
@@ -81,6 +82,8 @@ public class FocusSummaryService {
     return Math.max(0L, Duration.between(from, until).toMillis());
   }
 
-  public record VisitFocusSnapshot(TimerState timerState, long visitFocusMs, Instant serverNow) {
+  public record VisitFocusSnapshot(
+      TimerState timerState, long visitFocusMs, Instant serverNow, Instant visitStartedAt
+  ) {
   }
 }

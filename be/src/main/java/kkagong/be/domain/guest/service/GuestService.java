@@ -25,9 +25,11 @@ import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
 import kkagong.be.domain.guest.enums.SoundCodes;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
+import kkagong.be.domain.room.event.GuestProfileChanged;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -38,6 +40,7 @@ public class GuestService {
   private final GuestRepository guestRepository;
   private final GuestSettingService guestSettingService;
   private final GuestSoundSettingRepository guestSoundSettingRepository;
+  private final ApplicationEventPublisher events;
 
   @Transactional
   public String guestSignUp(GuestSignUpRequest request){
@@ -142,9 +145,15 @@ public class GuestService {
 
     Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
 
+    GuestProfile previous = GuestProfile.from(guest);
     guest.updateGuestInfo(request.characterType(), request.nickname(), request.drinkType());
+    GuestProfile profile = GuestProfile.from(guest);
 
-    return GuestProfile.from(guest);
+    // 공개 필드가 실제로 달라졌을 때만 커밋 후 방 통지를 예약한다.
+    if (!previous.equals(profile)) {
+      events.publishEvent(new GuestProfileChanged(guestId));
+    }
+    return profile;
   }
 
 

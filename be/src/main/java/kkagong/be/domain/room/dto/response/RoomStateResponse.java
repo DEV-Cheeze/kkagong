@@ -7,7 +7,7 @@ import java.util.UUID;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.timer.entity.TimerState;
 
-public record RoomStateResponse(long roomId, List<Participant> participants) {
+public record RoomStateResponse(long roomId, long revision, List<Participant> participants) {
 
   public record Participant(
       long guestId,
@@ -15,6 +15,7 @@ public record RoomStateResponse(long roomId, List<Participant> participants) {
       int seatIndex,
       GuestProfile profile,
       PublicTimer timer,
+      Instant visitStartedAt,
       long visitFocusMs,
       String currentTaskTitle
   ) {
@@ -37,6 +38,10 @@ public record RoomStateResponse(long roomId, List<Participant> participants) {
             Duration.ofMinutes(focusMinutes).toMillis(), serverNow, null, null);
       }
 
+      return from(state, serverNow);
+    }
+
+    public static PublicTimer from(TimerState state, Instant serverNow) {
       // 실행 중에는 종료 시각으로 남은 시간을 계산하고 일시정지 중에는 고정 잔여시간을 전달한다.
       return new PublicTimer(state.phase(), state.status(), state.durationMs(), serverNow,
           state.endsAt(), state.pausedRemainingMs());

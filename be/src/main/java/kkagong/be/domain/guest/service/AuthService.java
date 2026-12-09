@@ -1,6 +1,7 @@
 package kkagong.be.domain.guest.service;
 
 import jakarta.transaction.Transactional;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import kkagong.be.domain.guest.entity.Guest;
@@ -17,6 +18,8 @@ public class AuthService {
   private final GuestRepository guestRepository;
   private final GuestService guestService;
   private final SessionTokenGenerator sessionTokenGenerator;
+  private final InMemoryVisitStore visitStore;
+  private final Clock clock;
 
   @Transactional
   public Long validateToken(String token) {
@@ -32,6 +35,9 @@ public class AuthService {
       throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
     }
 
-    return guest.getGuestId();
+    // 인증에 성공한 첫 요청부터 방문 시각을 기록한다.
+    Long guestId = guest.getGuestId();
+    visitStore.startVisitIfAbsent(guestId, clock.instant());
+    return guestId;
   }
 }

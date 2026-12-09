@@ -133,7 +133,8 @@ public class TaskService {
       }
       TimerNext next = nextFor(event.guestId(), current);
       if (!Objects.equals(nextFor(current, event.previous()), next)) {
-        publisher.publishRunning(event.guestId(), current, now, next);
+        // 예고만 바뀌었으므로 기존 개인 경로에 새 예고를 전달한다.
+        publisher.publishPersonalRunning(event.guestId(), current, now, next);
       }
     });
   }

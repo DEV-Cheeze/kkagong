@@ -32,6 +32,16 @@ public class RoomManager {
     return findParticipation(guestId).map(participant -> roomsById.get(participant.roomId()));
   }
 
+  public synchronized Room requireRoom(long roomId) {
+    return Optional.ofNullable(roomsById.get(roomId))
+        .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_ACCESS_DENIED));
+  }
+
+  public synchronized long advanceRevision(Room room) {
+    // 마지막 퇴장으로 맵에서 제거된 방도 반납 전 참조로 마지막 순번을 발급한다.
+    return room.advanceRevision();
+  }
+
   public synchronized Room generateRoom() {
     if (roomsById.size() >= MAX_ROOMS) {
       throw new ErrorException(ErrorCode.ROOM_CAPACITY_REACHED);

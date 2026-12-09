@@ -1,7 +1,9 @@
 package kkagong.be.domain.room.repository;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.room.dto.ParticipantProfile;
 import org.springframework.data.jpa.repository.Query;
@@ -22,5 +24,13 @@ public interface RoomStateRepository extends Repository<Guest, Long> {
       WHERE g.guestId IN :guestIds
       """)
   List<ParticipantProfile> findParticipantProfiles(@Param("guestIds") Set<Long> guestIds);
+
+  // 프로필 변경 통지에는 해당 게스트의 공개 프로필 필드만 조회한다.
+  @Query("""
+      SELECT new kkagong.be.domain.guest.dto.GuestProfile(g.nickname, g.characterType, g.drinkType)
+      FROM Guest g
+      WHERE g.guestId = :guestId
+      """)
+  Optional<GuestProfile> findPublicProfile(@Param("guestId") long guestId);
 
 }
