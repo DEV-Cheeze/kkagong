@@ -27,14 +27,23 @@ import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 import kkagong.be.BeApplication;
+import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
+import kkagong.be.domain.room.service.RoomService;
 import kkagong.be.domain.timer.entity.TimerDurations;
+import kkagong.be.domain.timer.entity.TimerSettings;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.entity.TimerState.Phase;
 import kkagong.be.domain.timer.entity.TimerState.Status;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.domain.timer.service.TimerService;
+import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
+import kkagong.be.domain.todo.service.TodoCommandService;
+import kkagong.be.domain.todo.service.TodoQueryService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -54,6 +63,8 @@ class FocusShutdownPostgresIntegrationTest {
   private static final Instant STARTED_AT = Instant.parse("2026-12-02T00:00:00Z");
   private static final Instant SHUTDOWN_AT = STARTED_AT.plusSeconds(80);
   private static final LocalDate FOCUS_DATE = LocalDate.of(2026, 12, 2);
+  private static final TimerSettings SAVED_SETTINGS = new TimerSettings(40, 7, 20, true);
+  private static final String SAVED_TODO_TITLE = "재시작 뒤 복원할 할 일";
 
   @Test
   @DisplayName("Spring 컨텍스트 정상 종료 시 미정산 20초까지 PostgreSQL에 저장한다")
@@ -126,8 +137,8 @@ class FocusShutdownPostgresIntegrationTest {
   }
 
   @Test
-  @DisplayName("JVM 강제 종료 후 새 애플리케이션은 PostgreSQL에 커밋된 값만 조회한다")
-  void forcedExitRestoresOnlyCommittedFocus(
+  @DisplayName("WAS 재시작 후 커밋된 집중 누적·할 일·설정을 복원하고 좌석·방문·타이머를 초기화한다")
+  void forcedExitRestoresOnlyCommittedPersonalData(
       @TempDir(cleanup = CleanupMode.ON_SUCCESS) Path files) throws Exception {
     try (var database = new TestDatabase(newSchema())) {
       Path readyFile = files.resolve("ready");
@@ -160,6 +171,22 @@ class FocusShutdownPostgresIntegrationTest {
         assertThat(summary.todayFocusMs()).isEqualTo(60_000L);
         assertThat(summary.visitFocusMs()).isZero();
         assertThat(restarted.getBean(InMemoryTimerStore.class).find(guestId)).isEmpty();
+        assertThat(restarted.getBean(InMemoryVisitStore.class).findVisitStartedAt(guestId)).isNull();
+        assertThat(restarted.getBean(RoomService.class).getMembership(guestId))
+            .isEqualTo(RoomMembershipResponse.solo());
+
+        var settings = restarted.getBean(GuestSettingRepository.class).findTimerSettings(guestId);
+        assertThat(settings).contains(SAVED_SETTINGS);
+        var timer = restarted.getBean(TimerService.class).getTimerInfo(guestId);
+        assertThat(timer.status()).isEqualTo(Status.READY);
+        assertThat(timer.phase()).isEqualTo(Phase.FOCUS);
+        assertThat(timer.durationMs()).isEqualTo(Duration.ofMinutes(SAVED_SETTINGS.focusMinutes()).toMillis());
+        assertThat(timer.intervalId()).isNull();
+
+        var todos = restarted.getBean(TodoQueryService.class).getTodos(guestId, FOCUS_DATE);
+        assertThat(todos.currentTodo()).isNotNull();
+        assertThat(todos.currentTodo().title()).isEqualTo(SAVED_TODO_TITLE);
+        assertThat(todos.todos()).isEmpty();
       }
     }
   }
@@ -215,12 +242,30 @@ class FocusShutdownPostgresIntegrationTest {
 
     public static void main(String[] args) throws Exception {
       var context = new TestDatabase(args[0]).startApplication();
-      Long guestId = createGuest(context);
+      var clock = context.getBean(TestClock.class);
+      clock.set(STARTED_AT);
+      String token = context.getBean(GuestService.class)
+          .guestSignUp(new GuestSignUpRequest("재시작 테스트", null, null));
+      Long guestId = context.getBean(AuthService.class).validateToken(token);
+      context.getBean(GuestSettingService.class).updateTimerSettings(guestId,
+          SAVED_SETTINGS.focusMinutes(), SAVED_SETTINGS.shortBreakMinutes(),
+          SAVED_SETTINGS.longBreakMinutes(), SAVED_SETTINGS.autoTransition());
+
+      var todoCommands = context.getBean(TodoCommandService.class);
+      var todo = todoCommands.createTodo(guestId,
+          new TodoCreateRequest(UUID.randomUUID(), SAVED_TODO_TITLE, FOCUS_DATE, null, null));
+      todoCommands.selectCurrentTodo(guestId, todo.todoId());
+      var roomService = context.getBean(RoomService.class);
+      roomService.joinRoom(guestId);
+      assertThat(roomService.getMembership(guestId).mode()).isEqualTo(RoomMembershipResponse.Mode.SHARED);
+
+      clock.set(SHUTDOWN_AT);
       startFocusAndSettleFirstMinute(context, guestId);
       context.getBean(FocusSettlementScheduler.class).persistPendingFocus();
       context.getBean(FocusSettlementService.class).settle(guestId, SHUTDOWN_AT);
-      assertThat(context.getBean(FocusSummaryService.class).getSummary(guestId).todayFocusMs())
-          .isEqualTo(80_000L);
+      var summary = context.getBean(FocusSummaryService.class).getSummary(guestId);
+      assertThat(summary.todayFocusMs()).isEqualTo(80_000L);
+      assertThat(summary.visitFocusMs()).isEqualTo(80_000L);
       Files.createFile(Path.of(args[1]));
       new CountDownLatch(1).await();
     }

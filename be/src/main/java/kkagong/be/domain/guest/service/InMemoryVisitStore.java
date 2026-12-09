@@ -73,6 +73,15 @@ public class InMemoryVisitStore {
     return visitStartedAtByGuestId.get(guestId);
   }
 
+  void endVisit(long guestId) {
+    // 방문 조회·정산과 같은 게스트 타이머 락에서 방문 누적과 시작 시각을 함께 지운다.
+    timerStore.readLocked(guestId, ignored -> {
+      visitsByGuestId.remove(guestId);
+      visitStartedAtByGuestId.remove(guestId);
+      return null;
+    });
+  }
+
   public Set<DailyFocusId> pendingWritesGuestIds() {
     synchronized (pendingWritesLock) {
       return Set.copyOf(pendingWrites.keySet());

@@ -45,6 +45,7 @@ import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import kkagong.be.domain.timer.service.TaskService;
 import kkagong.be.domain.timer.service.TimerService;
 import kkagong.be.domain.timer.service.TimerStatePublisher;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import kkagong.be.global.task.TimerTaskManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -68,7 +69,7 @@ class FocusSettlementSchedulerTest {
   private final Clock clock = mock(Clock.class);
   private final ChunkWriter chunkWriter = mock(ChunkWriter.class);
   private final DailyFocusRepository dailyFocusRepository = mock(DailyFocusRepository.class);
-  private final InMemoryTimerStore timerStore = new InMemoryTimerStore();
+  private final InMemoryTimerStore timerStore = new InMemoryTimerStore(clock);
   private final MockClock metricsClock = new MockClock();
   private final SimpleMeterRegistry meterRegistry =
       new SimpleMeterRegistry(SimpleConfig.DEFAULT, metricsClock);
@@ -76,8 +77,9 @@ class FocusSettlementSchedulerTest {
       new InMemoryVisitStore(dailyFocusRepository, timerStore, meterRegistry);
   private final FocusSettlementService settlementService =
       new FocusSettlementService(timerStore, visitStore);
+  private final GuestStompSessionRegistry sessionRegistry = mock(GuestStompSessionRegistry.class);
   private final FocusSettlementScheduler scheduler = new FocusSettlementScheduler(
-      timerStore, visitStore, settlementService, clock, chunkWriter, meterRegistry);
+      timerStore, visitStore, settlementService, clock, chunkWriter, meterRegistry, sessionRegistry);
 
   @BeforeEach
   void setUp() {
@@ -298,7 +300,8 @@ class FocusSettlementSchedulerTest {
     TimerTaskManager taskManager = mock(TimerTaskManager.class);
     TimerStatePublisher publisher = mock(TimerStatePublisher.class);
     TaskService taskService =
-        new TaskService(timerStore, clock, publisher, settings, taskManager, settlementService);
+        new TaskService(timerStore, clock, publisher, settings, taskManager, settlementService,
+            sessionRegistry);
     TimerService timerService =
         new TimerService(timerStore, taskManager, clock, taskService, publisher, settlementService);
 

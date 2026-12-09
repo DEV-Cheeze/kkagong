@@ -1,9 +1,12 @@
 package kkagong.be.global.stomp;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.security.messaging.access.intercept.AuthorizationChannelInterceptor;
 import org.springframework.security.messaging.access.intercept.MessageMatcherDelegatingAuthorizationManager;
 import org.springframework.security.messaging.context.SecurityContextChannelInterceptor;
@@ -17,7 +20,10 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
 public class StompWebSocketConfig
     implements WebSocketMessageBrokerConfigurer {
 
+  private static final long HEARTBEAT_INTERVAL_MS = 20_000;
+
   private final RoomSubscriptionInterceptor roomSubscriptions;
+  private final GuestStompSessionRegistry guestSessions;
 
   @Override
   public void registerStompEndpoints(StompEndpointRegistry registry) { //STOMP 연결 엔드포인트 설정
@@ -30,9 +36,20 @@ public class StompWebSocketConfig
   public void configureMessageBroker(MessageBrokerRegistry registry) {
     registry.setApplicationDestinationPrefixes("/app"); //STOMP 컨트롤러에서 처리할 Prefix 설정
 
-    registry.enableSimpleBroker("/topic", "/queue"); //브로커 활성화 Prefix
+    // 서버와 클라이언트가 하트비트를 협상한다. 브로커의 수신 여유 3배도 60초보다 짧아지지 않는다.
+    registry.enableSimpleBroker("/topic", "/queue")
+        .setTaskScheduler(stompHeartbeatTaskScheduler())
+        .setHeartbeatValue(new long[] {HEARTBEAT_INTERVAL_MS, HEARTBEAT_INTERVAL_MS});
     // 서버에서 발행한 순서대로 각 WebSocket 세션에 전달한다.
     registry.setPreservePublishOrder(true);
+  }
+
+  @Bean
+  public TaskScheduler stompHeartbeatTaskScheduler() {
+    // 하트비트와 무응답 검사는 기존 타이머 종료 예약 스레드와 분리한다.
+    ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+    scheduler.setThreadNamePrefix("stomp-heartbeat-");
+    return scheduler;
   }
 
   @Override
@@ -51,7 +68,8 @@ public class StompWebSocketConfig
     registration.interceptors(
         new SecurityContextChannelInterceptor(),
         new AuthorizationChannelInterceptor(authorization),
-        roomSubscriptions // 기본 인증을 거친 구독에서 현재 방 배정을 확인한다.
+        roomSubscriptions, // 기본 인증을 거친 구독에서 현재 방 배정을 확인한다.
+        guestSessions // 인가된 프레임을 정상 신호로 기록한다.
     );
   }
 

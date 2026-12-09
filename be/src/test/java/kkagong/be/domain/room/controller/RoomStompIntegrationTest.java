@@ -4,12 +4,18 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -19,6 +25,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -33,13 +41,17 @@ import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledFuture;
 import java.util.function.LongPredicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.service.FocusSettlementScheduler;
 import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.FocusSummaryService;
+import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.room.service.RoomService;
 import kkagong.be.domain.timer.entity.TimerDurations;
@@ -52,8 +64,13 @@ import kkagong.be.global.room.RoomFactory;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import kkagong.be.global.room.RoomSettings;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
+import kkagong.be.global.stomp.event.LastGuestSessionDisconnected;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -62,6 +79,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationEvent;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.PayloadApplicationEvent;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -69,6 +90,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpAttributesContextHolder;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -80,6 +102,8 @@ import org.springframework.messaging.simp.user.SimpUser;
 import org.springframework.messaging.simp.user.SimpUserRegistry;
 import org.springframework.messaging.support.AbstractMessageChannel;
 import org.springframework.messaging.support.ChannelInterceptor;
+import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
@@ -87,8 +111,13 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketHttpHeaders;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+import org.springframework.web.socket.messaging.SessionConnectedEvent;
+import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 import org.springframework.web.socket.messaging.WebSocketStompClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -130,6 +159,9 @@ class RoomStompIntegrationTest {
   private ObjectMapper objectMapper;
 
   @Autowired
+  private ConfigurableApplicationContext applicationContext;
+
+  @Autowired
   private JdbcTemplate jdbcTemplate;
 
   @MockitoSpyBean
@@ -137,6 +169,12 @@ class RoomStompIntegrationTest {
 
   @Autowired
   private SimpUserRegistry userRegistry;
+
+  @MockitoSpyBean
+  private GuestStompSessionRegistry sessionRegistry;
+
+  @Autowired
+  private GuestSessionRecoveryService recoveryService;
 
   @Autowired
   private SimpMessagingTemplate messagingTemplate;
@@ -159,8 +197,14 @@ class RoomStompIntegrationTest {
   @Autowired
   private InMemoryTimerStore timerStore;
 
+  @MockitoSpyBean(name = "taskScheduler")
+  private TaskScheduler timerTaskScheduler;
+
   @Autowired
   private FocusSettlementService focusSettlementService;
+
+  @MockitoSpyBean
+  private FocusSettlementScheduler focusSettlementScheduler;
 
   @MockitoSpyBean
   private FocusSummaryService focusSummaryService;
@@ -188,6 +232,499 @@ class RoomStompIntegrationTest {
       focusSettlementService.settle(id.getGuestId(), NOW);
       visitStore.removePendingWritesById(id);
     });
+  }
+
+  @Test
+  void publishesLastDisconnectOnceWithGuestAndTimeDespiteDuplicateAndLateEvents() throws Exception {
+    GuestSession guest = signUp("마지막탭확인");
+    StompSession firstTab = openSession(guest);
+    StompSession secondTab = openSession(guest);
+    awaitConnectedTabs(guest, 2);
+
+    BlockingQueue<SessionDisconnectEvent> handledDisconnects = observeHandledDisconnects(guest);
+    BlockingQueue<LastGuestSessionDisconnected> lastDisconnects = new LinkedBlockingQueue<>();
+    ApplicationListener<ApplicationEvent> listener = observeLastDisconnects(guest, lastDisconnects);
+    try {
+      firstTab.disconnect();
+      SessionDisconnectEvent firstClosed = handledDisconnects.poll(5, SECONDS);
+      assertThat(firstClosed).as("첫 탭 종료 처리").isNotNull();
+      awaitConnectedTabs(guest, 1);
+      awaitSubscriptionProbe(secondTab);
+      assertThat(lastDisconnects).as("유효한 다른 탭이 남아 있는 경우").isEmpty();
+
+      // 닫힌 첫 탭의 실제 세션 속성으로 지연된 CONNECTED 이벤트를 재현한다.
+      SimpMessageHeaderAccessor connected = SimpMessageHeaderAccessor.create(SimpMessageType.CONNECT_ACK);
+      connected.setSessionId(firstClosed.getSessionId());
+      SimpAttributesContextHolder.setAttributesFromMessage(firstClosed.getMessage());
+      try {
+        sessionRegistry.onConnected(new SessionConnectedEvent(this,
+            MessageBuilder.createMessage(new byte[0], connected.getMessageHeaders()),
+            firstClosed.getUser()));
+      } finally {
+        SimpAttributesContextHolder.resetAttributes();
+      }
+
+      // 연결 시각과 마지막 탭 종료 시각을 구분해 이벤트에 기록된 시간을 확인한다.
+      Instant lastClosedAt = NOW.plusSeconds(10);
+      doReturn(lastClosedAt).when(roomTestClock).instant();
+      secondTab.disconnect();
+      SessionDisconnectEvent lastClosed = handledDisconnects.poll(5, SECONDS);
+      assertThat(lastClosed).as("마지막 탭 종료 처리").isNotNull();
+      assertThat(lastClosed.getSessionId()).isNotEqualTo(firstClosed.getSessionId());
+      LastGuestSessionDisconnected expected = new LastGuestSessionDisconnected(guest.guestId(),
+          lastClosedAt);
+      assertThat(lastDisconnects).containsExactly(expected);
+
+      sessionRegistry.onDisconnected(lastClosed);
+      assertThat(lastDisconnects).as("같은 종료 이벤트 재처리").containsExactly(expected);
+    } finally {
+      applicationContext.removeApplicationListener(listener);
+    }
+  }
+
+  @Test
+  void expiresAtSixtySecondsFromLastHeartbeatAndRejectsLateHeartbeat() throws Exception {
+    GuestSession guest = signUp("무응답경계검증");
+    BlockingQueue<LastGuestSessionDisconnected> lastDisconnects = new LinkedBlockingQueue<>();
+    ApplicationListener<ApplicationEvent> listener = observeLastDisconnects(guest, lastDisconnects);
+    BlockingQueue<HeartbeatDelivery> heartbeatDeliveries = new LinkedBlockingQueue<>();
+    ChannelInterceptor probe = observeHeartbeats(guest, heartbeatDeliveries);
+    BlockingQueue<SessionDisconnectEvent> socketClosures = observeHandledDisconnects(guest);
+    holdInitialFocusEnd(new LinkedBlockingQueue<>());
+
+    try (WebSocketSession tab = openHeartbeatTab(guest)) {
+      TimerState running = startFocus(guest);
+      Instant lastSignalAt = NOW.plusSeconds(5);
+      doReturn(lastSignalAt).when(roomTestClock).instant();
+      tab.sendMessage(new TextMessage("\n"));
+      assertThat(heartbeatDeliveries.poll(5, SECONDS)).isEqualTo(new HeartbeatDelivery(true, null));
+
+      doReturn(lastSignalAt.plusSeconds(59)).when(roomTestClock).instant();
+      sessionRegistry.expireInactiveSessions();
+      assertThat(lastDisconnects).as("마지막 신호 후 59초").isEmpty();
+      assertThat(timerStore.find(guest.guestId())).contains(running);
+
+      Instant deadline = lastSignalAt.plusSeconds(60);
+      LastGuestSessionDisconnected expected = new LastGuestSessionDisconnected(guest.guestId(), deadline);
+      doReturn(deadline).when(roomTestClock).instant();
+      sessionRegistry.expireInactiveSessions();
+      await("마지막 신호 후 정확히 60초에 단절").atMost(5, SECONDS).untilAsserted(() -> {
+        assertThat(lastDisconnects).containsExactly(expected);
+        assertThat(timerStore.find(guest.guestId())).hasValueSatisfying(paused -> {
+          assertThat(paused.status()).isEqualTo(TimerState.Status.PAUSED);
+          assertThat(paused.pausedRemainingMs()).isEqualTo(Duration.between(deadline, running.endsAt()).toMillis());
+        });
+      });
+
+      doReturn(deadline.plusSeconds(1)).when(roomTestClock).instant();
+      tab.sendMessage(new TextMessage("\n"));
+      HeartbeatDelivery late = heartbeatDeliveries.poll(5, SECONDS);
+      assertThat(late).as("만료된 소켓의 늦은 하트비트").isNotNull();
+      assertThat(late.sent()).isFalse();
+      assertThat(late.failure()).isInstanceOf(AccessDeniedException.class)
+          .hasMessage("만료된 STOMP 연결입니다. 다시 연결해 주세요.");
+
+      // 무응답으로 이미 정리된 연결의 실제 소켓 종료도 이벤트를 다시 발행하지 않는다.
+      tab.close();
+      assertThat(socketClosures.poll(5, SECONDS)).as("오래된 소켓의 종료 처리").isNotNull();
+      sessionRegistry.expireInactiveSessions();
+      assertThat(lastDisconnects).containsExactly(expected);
+      assertFocusTotals(guest, Duration.between(NOW, deadline).toMillis());
+    } finally {
+      inboundChannel.removeInterceptor(probe);
+      applicationContext.removeApplicationListener(listener);
+    }
+  }
+
+  @Test
+  void keepsTimerRunningWhenAnotherTabContinuesSendingHeartbeats() throws Exception {
+    GuestSession guest = signUp("하트비트유지");
+    openSession(guest);
+    BlockingQueue<LastGuestSessionDisconnected> lastDisconnects = new LinkedBlockingQueue<>();
+    ApplicationListener<ApplicationEvent> listener = observeLastDisconnects(guest, lastDisconnects);
+    BlockingQueue<HeartbeatDelivery> heartbeatDeliveries = new LinkedBlockingQueue<>();
+    ChannelInterceptor probe = observeHeartbeats(guest, heartbeatDeliveries);
+    ScheduledFuture<?> reservation = holdInitialFocusEnd(new LinkedBlockingQueue<>());
+
+    try (WebSocketSession activeTab = openHeartbeatTab(guest)) {
+      awaitConnectedTabs(guest, 2);
+      TimerState running = startFocus(guest);
+
+      // 아무 신호를 보내지 않는 탭이 만료된 이후에도 다른 탭은 20초마다 하트비트를 보낸다.
+      for (long elapsedSeconds : List.of(20L, 40L, 60L, 80L)) {
+        doReturn(NOW.plusSeconds(elapsedSeconds)).when(roomTestClock).instant();
+        activeTab.sendMessage(new TextMessage("\n"));
+        assertThat(heartbeatDeliveries.poll(5, SECONDS))
+            .isEqualTo(new HeartbeatDelivery(true, null));
+        sessionRegistry.expireInactiveSessions();
+        assertThat(lastDisconnects).isEmpty();
+        assertThat(timerStore.find(guest.guestId())).contains(running);
+      }
+      verify(reservation, never()).cancel(false);
+    } finally {
+      inboundChannel.removeInterceptor(probe);
+      applicationContext.removeApplicationListener(listener);
+    }
+  }
+
+  @Test
+  void restoresSeatAndVisitAtFiftyNineSecondsAndIgnoresDelayedExpiry() throws Exception {
+    GuestSession guest = signUp("유예좌석복구");
+    RoomConnection originalTab = joinRoom(guest);
+    RoomParticipant originalSeat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    assertRoomVisit(guest, originalSeat, NOW, 0L);
+    holdInitialFocusEnd(new LinkedBlockingQueue<>());
+    startFocus(guest);
+
+    Instant disconnectedAt = NOW.plusSeconds(45);
+    BlockingQueue<SessionDisconnectEvent> closures = observeHandledDisconnects(guest);
+    doReturn(disconnectedAt).when(roomTestClock).instant();
+    originalTab.session.disconnect();
+    assertThat(closures.poll(5, SECONDS)).as("기존 탭 종료 처리").isNotNull();
+
+    // 유예 중인 배정의 만료 검사가 이전 마감을 넘겨 늦게 실행되는 순서를 재현한다.
+    Runnable delayedExpiry = () -> recoveryService.expireGraceIfDue(guest.guestId());
+    doReturn(disconnectedAt.plusSeconds(59)).when(roomTestClock).instant();
+    StompSession recoveredTab = openSession(guest);
+    awaitSubscriptionProbe(recoveredTab);
+    assertRoomVisit(guest, originalSeat, NOW, 45_000L);
+    assertFocusTotals(guest, 45_000L);
+
+    doReturn(disconnectedAt.plusSeconds(61)).when(roomTestClock).instant();
+    delayedExpiry.run();
+    assertThat(roomManager.findParticipation(guest.guestId())).contains(originalSeat);
+    assertRoomVisit(guest, originalSeat, NOW, 45_000L);
+    assertFocusTotals(guest, 45_000L);
+  }
+
+  @Test
+  void releasesSeatAtSixtySecondsDespiteRejectedReconnect() throws Exception {
+    GuestSession guest = signUp("유예경계좌석");
+    RoomConnection originalTab = joinRoom(guest);
+    RoomParticipant originalSeat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    holdInitialFocusEnd(new LinkedBlockingQueue<>());
+    startFocus(guest);
+
+    Instant disconnectedAt = NOW.plusSeconds(45);
+    BlockingQueue<SessionDisconnectEvent> closures = observeHandledDisconnects(guest);
+    doReturn(disconnectedAt).when(roomTestClock).instant();
+    originalTab.session.disconnect();
+    assertThat(closures.poll(5, SECONDS)).as("유예 시작 처리").isNotNull();
+    assertRoomVisit(guest, originalSeat, NOW, 45_000L);
+
+    Instant deadline = disconnectedAt.plusSeconds(60);
+    doReturn(deadline.minusSeconds(1)).when(roomTestClock).instant();
+    var rejected = http.newWebSocketBuilder().subprotocols("v12.stomp")
+        .header(HttpHeaders.COOKIE, "guestId=invalid-session-token")
+        .buildAsync(URI.create("ws://localhost:" + port + "/ws-stomp"), new WebSocket.Listener() {})
+        .thenAccept(WebSocket::abort);
+    assertThatThrownBy(() -> rejected.get(5, SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .hasCauseInstanceOf(WebSocketHandshakeException.class)
+        .satisfies(error -> assertThat(
+            ((WebSocketHandshakeException) error.getCause()).getResponse().statusCode())
+            .isEqualTo(401));
+    assertRoomVisit(guest, originalSeat, NOW, 45_000L);
+
+    doReturn(deadline).when(roomTestClock).instant();
+    RoomConnection reconnectedTab = connect(guest);
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+    assertThat(roomManager.findParticipantsByRoomId(originalSeat.roomId())).isEmpty();
+    JsonNode summary = getData(FOCUS_SUMMARY_URL, guest);
+    assertThat(summary.path("todayFocusMs").asLong()).isEqualTo(45_000L);
+    assertThat(summary.path("visitFocusMs").asLong()).isZero();
+
+    // 다시 공동 모드를 요청할 때만 새 배정이 생기며 공개 상태에도 새 방문 시각이 보인다.
+    reconnectedTab.requestJoin();
+    assertThat(reconnectedTab.nextResult().path("code").asInt()).isEqualTo(200);
+    RoomParticipant newSeat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    assertThat(newSeat.participationId()).isNotEqualTo(originalSeat.participationId());
+    assertRoomVisit(guest, newSeat, deadline, 0L);
+  }
+
+  @Test
+  void restoresPausedTimerBeforeTwentyFourHoursAndLetsGuestResumeManually() throws Exception {
+    GuestSession guest = signUp("타이머보관직전");
+    DisconnectedTimer disconnected = disconnectRunningTimer(guest);
+    TimerState paused = disconnected.paused();
+
+    doReturn(disconnected.disconnectedAt().plusSeconds(60)).when(roomTestClock).instant();
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
+    assertThat(timerStore.find(guest.guestId())).contains(paused);
+
+    Instant recoveryDeadline = disconnected.disconnectedAt().plus(Duration.ofHours(24));
+    doReturn(recoveryDeadline.minusSeconds(1)).when(roomTestClock).instant();
+    StompSession restored = openSession(guest);
+    awaitSubscriptionProbe(restored);
+
+    JsonNode timer = getData(TIMER_URL, guest);
+    assertThat(timer.path("status").asString()).isEqualTo("PAUSED");
+    assertThat(timer.path("intervalId").asString()).isEqualTo(paused.intervalId().toString());
+    assertThat(timer.path("remainingMs").asLong()).isEqualTo(paused.pausedRemainingMs());
+
+    // 복구 뒤 원래 마감이 지나도 일시정지가 유지되며, 구간은 수동 재개 시각부터 다시 진행된다.
+    doReturn(recoveryDeadline).when(roomTestClock).instant();
+    timerStore.expireRecoveries();
+    assertThat(timerStore.find(guest.guestId())).contains(paused);
+    Instant resumedEndsAt = recoveryDeadline.plusMillis(paused.pausedRemainingMs());
+    ScheduledFuture<?> newReservation = mock(ScheduledFuture.class);
+    doReturn(newReservation).when(timerTaskScheduler).schedule(any(Runnable.class), eq(resumedEndsAt));
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"RESUME","intervalId":"%s"}
+        """.formatted(paused.intervalId()), guest).statusCode()).isEqualTo(200);
+    JsonNode resumed = getData(TIMER_URL, guest);
+    assertThat(resumed.path("status").asString()).isEqualTo("RUNNING");
+    assertThat(resumed.path("intervalId").asString()).isEqualTo(paused.intervalId().toString());
+    assertThat(resumed.path("endsAt").asString()).isEqualTo(resumedEndsAt.toString());
+    verify(timerTaskScheduler).schedule(any(Runnable.class), eq(resumedEndsAt));
+  }
+
+  @ParameterizedTest(name = "타이머 보관 마감 후 경과(초) = {0}")
+  @ValueSource(longs = {0, 1})
+  void resetsTimerAtOrAfterTwentyFourHoursAndRejectsStaleResume(long secondsAfterDeadline)
+      throws Exception {
+    GuestSession guest = signUp("타이머보관경계" + secondsAfterDeadline);
+    DisconnectedTimer disconnected = disconnectRunningTimer(guest);
+
+    Instant recoveryDeadline = disconnected.disconnectedAt().plus(Duration.ofHours(24));
+    doReturn(recoveryDeadline.plusSeconds(secondsAfterDeadline)).when(roomTestClock).instant();
+    openSession(guest);
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
+
+    JsonNode timer = getData(TIMER_URL, guest);
+    assertThat(timer.path("status").asString()).isEqualTo("READY");
+    assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
+    assertThat(timer.path("durationMs").asLong()).isEqualTo(Duration.ofMinutes(25).toMillis());
+    assertThat(timer.path("intervalId").isNull()).isTrue();
+    assertThat(timer.path("remainingMs").isNull()).isTrue();
+
+    HttpResponse<String> staleResume = send("POST", TIMER_URL + "/actions", """
+        {"action":"RESUME","intervalId":"%s"}
+        """.formatted(disconnected.paused().intervalId()), guest);
+    assertThat(staleResume.statusCode()).isEqualTo(409);
+    assertThat(objectMapper.readTree(staleResume.body()).path("message").asString())
+        .isEqualTo(ErrorCode.TIMER_INTERVAL_MISMATCH.getMessage());
+    assertThat(getData(TIMER_URL, guest)).isEqualTo(timer);
+  }
+
+  @Test
+  void pausesAndSettlesFocusOnlyAfterLastTabClosesAndIgnoresOldReservation() throws Exception {
+    GuestSession guest = signUp("단절집중정산");
+    StompSession firstTab = openSession(guest);
+    StompSession secondTab = openSession(guest);
+    BlockingQueue<SessionDisconnectEvent> handledDisconnects = observeHandledDisconnects(guest);
+    BlockingQueue<Runnable> endCallbacks = new LinkedBlockingQueue<>();
+    ScheduledFuture<?> reservation = holdInitialFocusEnd(endCallbacks);
+    TimerState running = startFocus(guest);
+    Runnable oldEnd = endCallbacks.poll();
+    assertThat(oldEnd).as("실제 종료 예약 콜백").isNotNull();
+
+    doReturn(NOW.plusSeconds(15)).when(roomTestClock).instant();
+    firstTab.disconnect();
+    assertThat(handledDisconnects.poll(5, SECONDS)).as("첫 탭 종료 처리").isNotNull();
+    awaitSubscriptionProbe(secondTab);
+    assertThat(timerStore.find(guest.guestId())).contains(running);
+    verify(reservation, never()).cancel(false);
+
+    doReturn(NOW.plusSeconds(45)).when(roomTestClock).instant();
+    secondTab.disconnect();
+    assertThat(handledDisconnects.poll(5, SECONDS)).as("마지막 탭 종료 처리").isNotNull();
+
+    TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
+    assertThat(paused.status()).isEqualTo(TimerState.Status.PAUSED);
+    assertThat(paused.phase()).isEqualTo(TimerState.Phase.FOCUS);
+    assertThat(paused.intervalId()).isEqualTo(running.intervalId());
+    assertThat(paused.pausedRemainingMs()).isEqualTo(Duration.ofMinutes(25).minusSeconds(45).toMillis());
+    assertFocusTotals(guest, 45_000L);
+    verify(reservation).cancel(false);
+
+    // 취소 시점에 이미 실행을 시작한 콜백처럼 예정 종료 시각 뒤에 기존 예약을 호출한다.
+    doReturn(running.endsAt().plusSeconds(1)).when(roomTestClock).instant();
+    oldEnd.run();
+    assertThat(timerStore.find(guest.guestId())).contains(paused);
+    // 이 시각에는 기존 방문의 유예도 끝났다. 종료 예약이 오늘 누적을 다시 더하지 않아야 한다.
+    JsonNode summary = getData(FOCUS_SUMMARY_URL, guest);
+    assertThat(summary.path("todayFocusMs").asLong()).isEqualTo(45_000L);
+    assertThat(summary.path("visitFocusMs").asLong()).isZero();
+  }
+
+  @Test
+  void settlesAnOverdueFocusAndPausesTheAutoStartedBreakOnLastDisconnect() throws Exception {
+    GuestSession guest = signUp("단절휴식전환");
+    BlockingQueue<SessionDisconnectEvent> handledDisconnects = observeHandledDisconnects(guest);
+    BlockingQueue<Runnable> endCallbacks = new LinkedBlockingQueue<>();
+    ScheduledFuture<?> reservation = holdInitialFocusEnd(endCallbacks);
+    assertThat(send("PATCH", TIMER_SETTINGS_URL, """
+        {"autoTransition":true}
+        """, guest).statusCode()).isEqualTo(200);
+    TimerState running = startFocus(guest);
+    assertThat(endCallbacks).hasSize(1);
+
+    // 타이머 진행 시간을 건너뛰고, 무응답 마감 전에 실제 소켓 종료를 재현한다.
+    doReturn(running.endsAt().minusSeconds(20)).when(roomTestClock).instant();
+    StompSession tab = openSession(guest);
+
+    // 집중 종료 예약을 보류한 상태에서 단절 처리 자체가 자연 종료를 먼저 반영하는지 확인한다.
+    doReturn(running.endsAt().plusSeconds(30)).when(roomTestClock).instant();
+    assertThat(timerStore.find(guest.guestId())).contains(running);
+    tab.disconnect();
+    assertThat(handledDisconnects.poll(5, SECONDS)).as("자동 전환 후 단절 처리").isNotNull();
+
+    TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
+    assertThat(paused.phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
+    assertThat(paused.status()).isEqualTo(TimerState.Status.PAUSED);
+    assertThat(paused.intervalId()).isNotNull().isNotEqualTo(running.intervalId());
+    assertThat(paused.completedFocusCount()).isEqualTo(1);
+    assertThat(paused.pausedRemainingMs()).isEqualTo(Duration.ofMinutes(5).minusSeconds(30).toMillis());
+    assertFocusTotals(guest, Duration.ofMinutes(25).toMillis());
+    verify(reservation).cancel(false);
+  }
+
+  @Test
+  void preservesAutoStartedBreakAndStartsSeatGraceAtHeartbeatTimeout() throws Exception {
+    GuestSession guest = signUp("무응답휴식유예");
+    BlockingQueue<Runnable> endCallbacks = new LinkedBlockingQueue<>();
+    holdInitialFocusEnd(endCallbacks);
+    assertThat(send("PATCH", TIMER_SETTINGS_URL, """
+        {"autoTransition":true}
+        """, guest).statusCode()).isEqualTo(200);
+    TimerState running = startFocus(guest);
+    Runnable endFocus = endCallbacks.poll();
+    assertThat(endFocus).isNotNull();
+
+    Instant lastSignalAt = running.endsAt().minusSeconds(30);
+    Instant disconnectAt = lastSignalAt.plusSeconds(60);
+    Instant graceDeadline = disconnectAt.plusSeconds(60);
+    Instant breakEndsAt = running.endsAt().plus(Duration.ofMinutes(5));
+    ScheduledFuture<?> breakReservation = mock(ScheduledFuture.class);
+    doReturn(breakReservation).when(timerTaskScheduler).schedule(any(Runnable.class), eq(breakEndsAt));
+    doReturn(lastSignalAt).when(roomTestClock).instant();
+
+    try (WebSocketSession silentTab = openHeartbeatTab(guest)) {
+      roomService.joinRoom(guest.guestId());
+      RoomParticipant originalSeat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+
+      // 집중 종료 시점까지는 마지막 신호 후 60초가 지나지 않아 예정대로 휴식을 시작한다.
+      doReturn(running.endsAt()).when(roomTestClock).instant();
+      endFocus.run();
+      TimerState activeBreak = timerStore.find(guest.guestId()).orElseThrow();
+      assertThat(activeBreak.phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
+      assertThat(activeBreak.status()).isEqualTo(TimerState.Status.RUNNING);
+      assertThat(activeBreak.endsAt()).isEqualTo(breakEndsAt);
+
+      doReturn(disconnectAt).when(roomTestClock).instant();
+      sessionRegistry.expireInactiveSessions();
+      TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
+      assertThat(paused.phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
+      assertThat(paused.status()).isEqualTo(TimerState.Status.PAUSED);
+      assertThat(paused.intervalId()).isEqualTo(activeBreak.intervalId());
+      assertThat(paused.pausedRemainingMs()).isEqualTo(Duration.ofMinutes(5).minusSeconds(30).toMillis());
+      verify(breakReservation).cancel(false);
+
+      // 무응답 마감으로부터 59초까지는 좌석·방문을 유지하고, 60초부터는 새 방문으로 시작한다.
+      doReturn(graceDeadline.minusSeconds(1)).when(roomTestClock).instant();
+      assertRoomVisit(guest, originalSeat, NOW, Duration.ofMinutes(25).toMillis());
+      doReturn(graceDeadline).when(roomTestClock).instant();
+      awaitSubscriptionProbe(openSession(guest));
+      assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
+      JsonNode summary = getData(FOCUS_SUMMARY_URL, guest);
+      assertThat(summary.path("todayFocusMs").asLong()).isEqualTo(Duration.ofMinutes(25).toMillis());
+      assertThat(summary.path("visitFocusMs").asLong()).isZero();
+      assertThat(timerStore.find(guest.guestId())).contains(paused);
+
+      Instant resumedEndsAt = graceDeadline.plusMillis(paused.pausedRemainingMs());
+      doReturn(mock(ScheduledFuture.class)).when(timerTaskScheduler)
+          .schedule(any(Runnable.class), eq(resumedEndsAt));
+      assertThat(send("POST", TIMER_URL + "/actions", """
+          {"action":"RESUME","intervalId":"%s"}
+          """.formatted(paused.intervalId()), guest).statusCode()).isEqualTo(200);
+      JsonNode resumed = getData(TIMER_URL, guest);
+      assertThat(resumed.path("status").asString()).isEqualTo("RUNNING");
+      assertThat(resumed.path("intervalId").asString()).isEqualTo(paused.intervalId().toString());
+      assertThat(resumed.path("endsAt").asString()).isEqualTo(resumedEndsAt.toString());
+    }
+  }
+
+  @ParameterizedTest(name = "정기 무응답 검사 전에 실행되는 작업 = {0}")
+  @EnumSource
+  void pausesAtHeartbeatDeadlineBeforeDelayedScan(FirstAfterHeartbeatDeadline first) throws Exception {
+    GuestSession guest = signUp("무응답경합" + first.ordinal());
+    BlockingQueue<LastGuestSessionDisconnected> lastDisconnects = new LinkedBlockingQueue<>();
+    ApplicationListener<ApplicationEvent> listener = observeLastDisconnects(guest, lastDisconnects);
+    BlockingQueue<HeartbeatDelivery> heartbeatDeliveries = new LinkedBlockingQueue<>();
+    ChannelInterceptor probe = observeHeartbeats(guest, heartbeatDeliveries);
+    BlockingQueue<Runnable> endCallbacks = new LinkedBlockingQueue<>();
+    ScheduledFuture<?> reservation = holdInitialFocusEnd(endCallbacks);
+    Thread testThread = Thread.currentThread();
+    // 실제 스케줄러를 보류하여 조회·정산·종료 예약이 먼저 실행되는 순서를 재현한다.
+    doNothing().when(sessionRegistry).expireInactiveSessions();
+    doAnswer(invocation -> {
+      if (Thread.currentThread() == testThread) {
+        invocation.callRealMethod();
+      }
+      return null;
+    }).when(focusSettlementScheduler).settleRunningFocus();
+
+    try {
+      assertThat(send("PATCH", TIMER_SETTINGS_URL, """
+          {"autoTransition":true}
+          """, guest).statusCode()).isEqualTo(200);
+      TimerState running = startFocus(guest);
+      Runnable endCallback = endCallbacks.poll();
+      assertThat(endCallback).as("집중 종료 예약 콜백").isNotNull();
+      Instant deadline = running.endsAt().minusMillis(500);
+      Instant lastSignalAt = deadline.minusSeconds(60);
+      long expectedFocusMs = Duration.between(running.runningSince(), deadline).toMillis();
+      doReturn(lastSignalAt.minusSeconds(5)).when(roomTestClock).instant();
+
+      try (WebSocketSession tab = openHeartbeatTab(guest)) {
+        roomService.joinRoom(guest.guestId());
+        RoomParticipant seat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+        doReturn(lastSignalAt).when(roomTestClock).instant();
+        tab.sendMessage(new TextMessage("\n"));
+        assertThat(heartbeatDeliveries.poll(5, SECONDS)).isEqualTo(new HeartbeatDelivery(true, null));
+
+        doReturn(running.endsAt()).when(roomTestClock).instant();
+        switch (first) {
+          case END_TASK -> endCallback.run();
+          case SETTLEMENT -> {
+            focusSettlementScheduler.settleRunningFocus();
+            assertThat(visitStore.findVisitByGuestId(guest.guestId())).isEqualTo(expectedFocusMs);
+          }
+          case FOCUS_SUMMARY -> assertFocusTotals(guest, expectedFocusMs);
+          case ROOM_STATE -> {
+            JsonNode state = getData(roomStateUrl(seat.roomId()), guest);
+            JsonNode participant = findPublicParticipant(state, guest.guestId());
+            assertThat(participant.path("visitFocusMs").asLong()).isEqualTo(expectedFocusMs);
+            JsonNode timer = participant.path("timer");
+            assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
+            assertThat(timer.path("status").asString()).isEqualTo("PAUSED");
+            assertThat(timer.path("remainingMs").asLong()).isEqualTo(500L);
+          }
+        }
+
+        TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
+        assertThat(paused.status()).isEqualTo(TimerState.Status.PAUSED);
+        assertThat(paused.phase()).isEqualTo(TimerState.Phase.FOCUS);
+        assertThat(paused.intervalId()).isEqualTo(running.intervalId());
+        assertThat(paused.pausedRemainingMs()).isEqualTo(500L);
+        assertThat(paused.completedFocusCount()).isZero();
+        verify(reservation).cancel(false);
+
+        // 뒤늦게 실행되는 예약과 무응답 검사에서도 종료 이벤트나 집계가 중복되지 않는다.
+        endCallback.run();
+        doCallRealMethod().when(sessionRegistry).expireInactiveSessions();
+        sessionRegistry.expireInactiveSessions();
+        assertThat(lastDisconnects).containsExactly(new LastGuestSessionDisconnected(guest.guestId(), deadline));
+        assertThat(timerStore.find(guest.guestId())).contains(paused);
+        assertFocusTotals(guest, expectedFocusMs);
+      }
+    } finally {
+      inboundChannel.removeInterceptor(probe);
+      applicationContext.removeApplicationListener(listener);
+    }
   }
 
   @Test
@@ -1270,10 +1807,11 @@ class RoomStompIntegrationTest {
     }
   }
 
-  private void joinRoom(GuestSession guest) throws Exception {
+  private RoomConnection joinRoom(GuestSession guest) throws Exception {
     RoomConnection connection = connect(guest);
     connection.requestJoin();
     assertThat(connection.nextResult().path("code").asInt()).isEqualTo(200);
+    return connection;
   }
 
   private void requestJoinsConcurrently(List<RoomConnection> connections,
@@ -1306,6 +1844,18 @@ class RoomStompIntegrationTest {
         .isEqualTo(participant.participationId().toString());
   }
 
+  private void assertRoomVisit(GuestSession guest, RoomParticipant seat, Instant startedAt, long focusMs)
+      throws Exception {
+    JsonNode membership = getData(ROOM_MEMBERSHIP_URL, guest);
+    assertThat(membership.path("mode").asString()).isEqualTo("SHARED");
+    assertAssignment(membership.path("assignment"), seat);
+
+    JsonNode state = getData(roomStateUrl(seat.roomId()), guest);
+    JsonNode participant = findPublicParticipant(state, guest.guestId());
+    assertThat(participant.path("visitStartedAt").asString()).isEqualTo(startedAt.toString());
+    assertThat(participant.path("visitFocusMs").asLong()).isEqualTo(focusMs);
+  }
+
   private void assertInternalError(JsonNode response) {
     assertThat(response.path("code").asInt()).isEqualTo(500);
     assertThat(response.path("message").asString())
@@ -1336,6 +1886,89 @@ class RoomStompIntegrationTest {
     assertNoContent(send("PUT", TODOS_URL + "/current", """
         {"todoId":%d}
         """.formatted(todoId), guest));
+  }
+
+  private BlockingQueue<SessionDisconnectEvent> observeHandledDisconnects(GuestSession guest) {
+    BlockingQueue<SessionDisconnectEvent> handledDisconnects = new LinkedBlockingQueue<>();
+    String guestName = Long.toString(guest.guestId());
+    doAnswer(invocation -> {
+      invocation.callRealMethod();
+      handledDisconnects.add(invocation.getArgument(0, SessionDisconnectEvent.class));
+      return null;
+    }).when(sessionRegistry).onDisconnected(argThat(event -> event.getUser() != null
+        && guestName.equals(event.getUser().getName())));
+    return handledDisconnects;
+  }
+
+  private ApplicationListener<ApplicationEvent> observeLastDisconnects(GuestSession guest,
+      BlockingQueue<LastGuestSessionDisconnected> disconnects) {
+    ApplicationListener<ApplicationEvent> listener = event -> {
+      if (event instanceof PayloadApplicationEvent<?> payload
+          && payload.getPayload() instanceof LastGuestSessionDisconnected disconnected
+          && disconnected.guestId() == guest.guestId()) {
+        disconnects.add(disconnected);
+      }
+    };
+    applicationContext.addApplicationListener(listener);
+    return listener;
+  }
+
+  private ChannelInterceptor observeHeartbeats(GuestSession guest, BlockingQueue<HeartbeatDelivery> deliveries) {
+    String guestName = Long.toString(guest.guestId());
+    ChannelInterceptor probe = new ChannelInterceptor() {
+      @Override
+      public void afterSendCompletion(Message<?> message, MessageChannel channel, boolean sent,
+          Exception exception) {
+        var headers = message.getHeaders();
+        var user = SimpMessageHeaderAccessor.getUser(headers);
+        if (SimpMessageHeaderAccessor.getMessageType(headers) == SimpMessageType.HEARTBEAT
+            && user != null && guestName.equals(user.getName())) {
+          deliveries.add(new HeartbeatDelivery(sent, exception));
+        }
+      }
+    };
+    inboundChannel.addInterceptor(0, probe);
+    return probe;
+  }
+
+  private ScheduledFuture<?> holdInitialFocusEnd(BlockingQueue<Runnable> endCallbacks) {
+    ScheduledFuture<?> reservation = mock(ScheduledFuture.class);
+    doAnswer(invocation -> {
+      endCallbacks.add(invocation.getArgument(0, Runnable.class));
+      return reservation;
+    }).when(timerTaskScheduler).schedule(any(Runnable.class), eq(NOW.plus(Duration.ofMinutes(25))));
+    return reservation;
+  }
+
+  private TimerState startFocus(GuestSession guest) throws Exception {
+    focusIdsWithFixtures.add(new DailyFocusId(guest.guestId(), SEOUL_TODAY));
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"START"}
+        """, guest).statusCode()).isEqualTo(200);
+    return timerStore.find(guest.guestId()).orElseThrow();
+  }
+
+  private DisconnectedTimer disconnectRunningTimer(GuestSession guest) throws Exception {
+    RoomConnection tab = joinRoom(guest);
+    BlockingQueue<SessionDisconnectEvent> closures = observeHandledDisconnects(guest);
+    holdInitialFocusEnd(new LinkedBlockingQueue<>());
+    TimerState running = startFocus(guest);
+
+    Instant disconnectedAt = NOW.plusSeconds(45);
+    doReturn(disconnectedAt).when(roomTestClock).instant();
+    tab.session.disconnect();
+    assertThat(closures.poll(5, SECONDS)).as("타이머 보관 시작").isNotNull();
+    TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
+    assertThat(paused.status()).isEqualTo(TimerState.Status.PAUSED);
+    assertThat(paused.intervalId()).isEqualTo(running.intervalId());
+    assertThat(paused.pausedRemainingMs()).isEqualTo(Duration.between(disconnectedAt, running.endsAt()).toMillis());
+    return new DisconnectedTimer(disconnectedAt, paused);
+  }
+
+  private void assertFocusTotals(GuestSession guest, long expectedMs) throws Exception {
+    JsonNode summary = getData(FOCUS_SUMMARY_URL, guest);
+    assertThat(summary.path("todayFocusMs").asLong()).isEqualTo(expectedMs);
+    assertThat(summary.path("visitFocusMs").asLong()).isEqualTo(expectedMs);
   }
 
   private TimerState prepareRunningFocus(long guestId) {
@@ -1572,7 +2205,42 @@ class RoomStompIntegrationTest {
     return session;
   }
 
+  private WebSocketSession openHeartbeatTab(GuestSession guest) throws Exception {
+    WebSocketHttpHeaders headers = new WebSocketHttpHeaders();
+    headers.add(HttpHeaders.COOKIE, guest.cookie());
+    headers.setSecWebSocketProtocol("v12.stomp");
+    CompletableFuture<String> connected = new CompletableFuture<>();
+    WebSocketSession socket = new StandardWebSocketClient().execute(new TextWebSocketHandler() {
+      @Override
+      protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+        if (message.getPayload().startsWith("CONNECTED")) {
+          connected.complete(message.getPayload());
+        }
+      }
+    }, headers, URI.create("ws://localhost:" + port + "/ws-stomp")).get(5, SECONDS);
+
+    try {
+      // 테스트에서 지정한 시각에만 실제 STOMP 하트비트 프레임을 보낸다.
+      socket.sendMessage(new TextMessage("CONNECT\naccept-version:1.2\nhost:localhost\nheart-beat:20000,0\n\n\0"));
+      assertThat(connected.get(5, SECONDS)).contains("heart-beat:20000,20000");
+      return socket;
+    } catch (Exception | AssertionError e) {
+      socket.close();
+      throw e;
+    }
+  }
+
+  private record HeartbeatDelivery(boolean sent, Exception failure) {
+  }
+
+  private enum FirstAfterHeartbeatDeadline {
+    END_TASK, SETTLEMENT, FOCUS_SUMMARY, ROOM_STATE
+  }
+
   private record GuestSession(long guestId, String cookie) {
+  }
+
+  private record DisconnectedTimer(Instant disconnectedAt, TimerState paused) {
   }
 
   private record CommittedTaskState(boolean sharing, Long currentTodoId) {

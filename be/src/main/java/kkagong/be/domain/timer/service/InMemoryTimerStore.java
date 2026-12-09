@@ -1,5 +1,7 @@
 package kkagong.be.domain.timer.service;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -11,16 +13,30 @@ import java.util.function.UnaryOperator;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.entity.TimerState.Phase;
 import kkagong.be.domain.timer.entity.TimerState.Status;
+import lombok.RequiredArgsConstructor;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@RequiredArgsConstructor
 public class InMemoryTimerStore {
 
+  private final Clock clock;
   private final ConcurrentMap<Long, GuestTimer> timers = new ConcurrentHashMap<>();
   private final Set<Long> runningFocusGuests = ConcurrentHashMap.newKeySet();
+  private final ConcurrentMap<Long, Instant> recoveryDeadlineByGuestId = new ConcurrentHashMap<>();
 
   public Optional<TimerState> find(Long guestId) { // 현재 메모리에 실행된 사용자 타이머 찾기
-    return Optional.ofNullable(timers.get(guestId)).map(timer -> timer.state);
+    GuestTimer timer = timers.get(guestId);
+    if (timer == null) {
+      return Optional.empty();
+    }
+    if (recoveryDeadlineByGuestId.containsKey(guestId)) {
+      synchronized (timer) {
+        discardExpiredRecovery(guestId, timer);
+      }
+    }
+    return Optional.ofNullable(timer.state);
   }
 
   public Set<Long> runningFocusGuestIds() {
@@ -36,6 +52,8 @@ public class InMemoryTimerStore {
     // 게스트별 항목을 락으로 사용한다. 같은 게스트의 모든 변경 경로가 이 항목을 공유한다.
     GuestTimer timer = timers.computeIfAbsent(guestId, id -> new GuestTimer());
     synchronized (timer) {
+      // 정기 검사 전의 조작도 마감이 지난 구간을 재개할 수 없게 먼저 만료를 확인한다.
+      discardExpiredRecovery(guestId, timer);
       TimerState next = change.apply(Optional.ofNullable(timer.state));
       return saveAndNotify(guestId, timer, next, afterSave);
     }
@@ -45,6 +63,7 @@ public class InMemoryTimerStore {
     // 게스트별 항목을 락으로 사용한다. 같은 게스트의 모든 변경 경로가 이 항목을 공유한다.
     GuestTimer timer = timers.computeIfAbsent(guestId, id -> new GuestTimer());
     synchronized (timer) {
+      discardExpiredRecovery(guestId, timer);
       return change.apply(Optional.ofNullable(timer.state));
     }
   }
@@ -61,15 +80,66 @@ public class InMemoryTimerStore {
       return Optional.empty();
     }
     synchronized (timer) {
+      discardExpiredRecovery(guestId, timer);
       return Optional.ofNullable(timer.state)
           .map(current -> saveAndNotify(guestId, timer, change.apply(current), afterSave));
     }
+  }
+
+  void retainForRecovery(Long guestId, Instant deadline) {
+    // 단절 처리가 타이머 상태를 저장한 직후, 같은 게스트 락 안에서 보관 기한을 등록한다.
+    recoveryDeadlineByGuestId.put(guestId, deadline);
+  }
+
+  void recoverOnReconnect(Long guestId) {
+    GuestTimer timer = timers.get(guestId);
+    if (timer == null) {
+      return;
+    }
+    synchronized (timer) {
+      // 마감 전에는 남은 시간을 유지하고, 마감 시각부터는 이전 구간을 삭제한다.
+      discardExpiredRecovery(guestId, timer);
+      recoveryDeadlineByGuestId.remove(guestId);
+    }
+  }
+
+  @Scheduled(fixedDelay = 60_000, scheduler = "stompHeartbeatTaskScheduler")
+  public void expireRecoveries() {
+    if (recoveryDeadlineByGuestId.isEmpty()) {
+      return;
+    }
+    Instant now = clock.instant();
+    recoveryDeadlineByGuestId.forEach((guestId, deadline) -> {
+      if (!now.isBefore(deadline)) {
+        GuestTimer timer = timers.get(guestId);
+        synchronized (timer) {
+          // 검사 도중 복구되거나 새 보관 기한이 생겼을 수 있으므로 현재 기한을 다시 읽는다.
+          discardExpiredRecovery(guestId, timer);
+        }
+      }
+    });
+  }
+
+  private void discardExpiredRecovery(Long guestId, GuestTimer timer) {
+    Instant deadline = recoveryDeadlineByGuestId.get(guestId);
+    if (deadline == null || clock.instant().isBefore(deadline)) {
+      return;
+    }
+
+    // 이전 구간만 삭제한다. 다음 조회와 시작은 타이머가 처음인 경우와 같은 준비 상태를 사용한다.
+    timer.state = null;
+    runningFocusGuests.remove(guestId);
+    recoveryDeadlineByGuestId.remove(guestId);
   }
 
   private TimerState saveAndNotify(Long guestId, GuestTimer timer, TimerState next,
       Consumer<TimerState> afterSave) {
     // 상태부터 반영하고, 같은 락 안에서 후속 발행을 호출해 다음 변경이 앞서지 못하게 한다.
     timer.state = Objects.requireNonNull(next);
+    if (next.status() == Status.RUNNING) {
+      // 사용자가 시작하거나 재개한 구간은 이전 단절의 보관 기한에서 벗어난다.
+      recoveryDeadlineByGuestId.remove(guestId);
+    }
     if (next.phase() == Phase.FOCUS && next.status() == Status.RUNNING) {
       runningFocusGuests.add(guestId);
     } else {
@@ -80,7 +150,7 @@ public class InMemoryTimerStore {
   }
 
   private static class GuestTimer {
-    // 읽기 전용 find()는 락 없이 저장된 최신 상태를 조회할 수 있다.
+    // 보관 기한이 없으면 find()에서 락 없이 저장된 최신 상태를 읽는다.
     private volatile TimerState state;
   }
 

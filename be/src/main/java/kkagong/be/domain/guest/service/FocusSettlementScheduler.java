@@ -20,6 +20,7 @@ import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -51,6 +52,7 @@ public class FocusSettlementScheduler {
   private final Clock clock;
   private final ChunkWriter chunkWriter;
   private final MeterRegistry meterRegistry;
+  private final GuestStompSessionRegistry sessionRegistry;
 
   private final ReentrantLock persistenceLock = new ReentrantLock(); //재진입 가능 락 걸기
 
@@ -66,6 +68,8 @@ public class FocusSettlementScheduler {
         break;
       }
       try {
+        // 무응답 검사보다 정산이 먼저 실행돼도 실제 단절 시각까지만 집중시간을 더한다.
+        sessionRegistry.expireInactiveSessions(guestId, at);
         // 스냅샷을 만든 뒤 상태가 바뀌었는지는 settle()이 게스트 락 안에서 다시 확인한다.
         focusSettlementService.settle(guestId, at);
       } catch (RuntimeException exception) {
