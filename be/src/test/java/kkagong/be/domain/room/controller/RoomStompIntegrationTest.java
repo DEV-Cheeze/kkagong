@@ -27,15 +27,19 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.LongPredicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.service.FocusSettlementService;
+import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.room.service.RoomService;
 import kkagong.be.domain.timer.entity.TimerDurations;
@@ -63,15 +67,26 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.simp.stomp.StompFrameHandler;
 import org.springframework.messaging.simp.stomp.StompHeaders;
 import org.springframework.messaging.simp.stomp.StompSession;
 import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
 import org.springframework.messaging.simp.user.SimpUser;
 import org.springframework.messaging.simp.user.SimpUserRegistry;
+import org.springframework.messaging.support.AbstractMessageChannel;
+import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.messaging.WebSocketStompClient;
@@ -92,6 +107,9 @@ class RoomStompIntegrationTest {
   private static final String ASSIGNMENT_SUBSCRIPTION = "/user/queue/room-assigned";
   private static final String MEMBERSHIP_SUBSCRIPTION = "/user/queue/room-membership";
   private static final String ROOM_MEMBERSHIP_URL = "/api/v1/rooms/me";
+  private static final String DISPLAY_SETTINGS_URL = "/api/v1/guests/me/display-settings";
+  private static final String PROFILE_URL = "/api/v1/guests/me/profile";
+  private static final String TIMER_SETTINGS_URL = "/api/v1/guests/me/timer-settings";
   private static final String TIMER_URL = "/api/v1/timer";
   private static final String TODOS_URL = "/api/v1/todos";
   private static final String FOCUS_SUMMARY_URL = "/api/v1/guests/me/focus-summary";
@@ -121,6 +139,20 @@ class RoomStompIntegrationTest {
   private SimpUserRegistry userRegistry;
 
   @Autowired
+  private SimpMessagingTemplate messagingTemplate;
+
+  @Autowired
+  @Qualifier("brokerChannel")
+  private AbstractMessageChannel brokerChannel;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  @Qualifier("clientInboundChannel")
+  private AbstractMessageChannel inboundChannel;
+
+  @Autowired
   @Qualifier("clientInboundChannelExecutor")
   private ThreadPoolTaskExecutor clientInboundExecutor;
 
@@ -130,8 +162,14 @@ class RoomStompIntegrationTest {
   @Autowired
   private FocusSettlementService focusSettlementService;
 
+  @MockitoSpyBean
+  private FocusSummaryService focusSummaryService;
+
   @Autowired
   private InMemoryVisitStore visitStore;
+
+  @MockitoSpyBean(name = "roomTestClock")
+  private Clock roomTestClock;
 
   @MockitoSpyBean
   private RoomService roomService;
@@ -145,7 +183,11 @@ class RoomStompIntegrationTest {
     stomp.stop();
     http.close();
     guestIdsWithFixtures.forEach(roomManager::removeParticipation);
-    focusIdsWithFixtures.forEach(visitStore::removePendingWritesById);
+    focusIdsWithFixtures.forEach(id -> {
+      // 미정산분을 조회한 타이머도 고정 시각까지 정산해 종료 훅의 저장 대상에 다시 들어가지 않게 한다.
+      focusSettlementService.settle(id.getGuestId(), NOW);
+      visitStore.removePendingWritesById(id);
+    });
   }
 
   @Test
@@ -479,6 +521,473 @@ class RoomStompIntegrationTest {
   }
 
   @Test
+  void returnsSeatProfileTimerAndVisitFocusForSameRoomMembers() throws Exception {
+    GuestSession viewer = signUp("방상태조회자");
+    GuestSession member = signUp("방상태집중자");
+    joinRoom(viewer);
+    joinRoom(member);
+    RoomParticipant seat = roomManager.findParticipation(member.guestId()).orElseThrow();
+    TimerState running = prepareRunningFocus(member.guestId(), NOW.minusSeconds(15));
+    assertThat(visitStore.findVisitByGuestId(member.guestId())).isEqualTo(30_000L);
+
+    JsonNode state = getData(roomStateUrl(seat.roomId()), viewer);
+
+    assertThat(state.path("roomId").asLong()).isEqualTo(seat.roomId());
+    assertThat(state.path("participants").size()).isEqualTo(2);
+    JsonNode participant = findPublicParticipant(state, member.guestId());
+    assertThat(participant.path("seatIndex").asInt()).isEqualTo(seat.seatIndex());
+    assertThat(participant.path("participationId").asString())
+        .isEqualTo(seat.participationId().toString());
+    JsonNode profile = participant.path("profile");
+    assertThat(profile.path("nickname").asString()).isEqualTo("방상태집중자");
+    assertThat(profile.path("characterType").asString()).isEqualTo("Default_Male");
+    assertThat(profile.path("drinkType").asString()).isEqualTo("Americano_ICE");
+    JsonNode timer = participant.path("timer");
+    assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
+    assertThat(timer.path("status").asString()).isEqualTo("RUNNING");
+    assertThat(timer.path("durationMs").asLong()).isEqualTo(running.durationMs());
+    assertThat(timer.path("endsAt").asString()).isEqualTo(running.endsAt().toString());
+    assertThat(timer.path("serverNow").asString()).isEqualTo(NOW.toString());
+    // 정산된 30초와 실행 중인 미정산 15초가 방문 누적에 합쳐진다.
+    assertThat(participant.path("visitFocusMs").asLong()).isEqualTo(45_000L);
+    assertThat(visitStore.findVisitByGuestId(member.guestId())).isEqualTo(30_000L);
+    assertThat(findPublicParticipant(state, viewer.guestId()).path("timer").path("status").asString())
+        .isEqualTo("READY");
+  }
+
+  @Test
+  void advancesRoomRevisionsIndependently() throws Exception {
+    GuestSession first = signUp("순번첫방");
+    GuestSession second = signUp("순번둘째방");
+    GuestSession visitor = signUp("순번방문자");
+    // 첫 번째 방의 마지막 좌석을 채워 두 번째 게스트가 새 방에 배정되게 한다.
+    seedRoom(Set.of(0));
+    joinRoom(first);
+    joinRoom(second);
+    RoomParticipant firstSeat = roomManager.findParticipation(first.guestId()).orElseThrow();
+    long firstRoomId = firstSeat.roomId();
+    long secondRoomId = roomManager.findParticipation(second.guestId()).orElseThrow().roomId();
+    assertThat(firstRoomId).isNotEqualTo(secondRoomId);
+    JsonFrames firstEvents = subscribeToRoom(openSession(first), firstRoomId);
+    JsonFrames secondEvents = subscribeToRoom(openSession(second), secondRoomId);
+    assertThat(getData(roomStateUrl(firstRoomId), first).path("revision").asLong()).isEqualTo(1);
+    assertThat(getData(roomStateUrl(secondRoomId), second).path("revision").asLong()).isEqualTo(1);
+
+    joinRoom(visitor);
+    JsonNode joined = secondEvents.next("두 번째 방 입장 통지");
+    assertThat(joined.path("type").asString()).isEqualTo("ROOM_MEMBER_JOINED");
+    assertThat(joined.path("revision").asLong()).isEqualTo(2);
+    assertThat(getData(roomStateUrl(firstRoomId), first).path("revision").asLong()).isEqualTo(1);
+
+    assertThat(send("PATCH", PROFILE_URL, """
+        {"nickname":"순번첫방수정"}
+        """, first).statusCode()).isEqualTo(200);
+    JsonNode updated = firstEvents.next("첫 번째 방 프로필 통지");
+    roomMemberUpdateData(updated, firstSeat);
+    assertThat(updated.path("revision").asLong()).isEqualTo(2);
+    assertThat(getData(roomStateUrl(secondRoomId), second).path("revision").asLong()).isEqualTo(2);
+
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, visitor));
+    JsonNode left = secondEvents.next("두 번째 방 퇴장 통지");
+    assertThat(left.path("type").asString()).isEqualTo("ROOM_MEMBER_LEFT");
+    assertThat(left.path("revision").asLong()).isEqualTo(3);
+    assertThat(getData(roomStateUrl(secondRoomId), second).path("revision").asLong()).isEqualTo(3);
+    assertThat(getData(roomStateUrl(firstRoomId), first).path("revision").asLong()).isEqualTo(2);
+  }
+
+  @Test
+  void returnsRevisionForRosterCopiedBeforeConcurrentJoin() throws Exception {
+    GuestSession viewer = signUp("순번조회자");
+    GuestSession visitor = signUp("겹친입장자");
+    joinRoom(viewer);
+    long roomId = roomManager.findParticipation(viewer.guestId()).orElseThrow().roomId();
+    JsonFrames events = subscribeToRoom(openSession(viewer), roomId);
+
+    // GET이 참여자 목록을 복사한 뒤 응답을 완성하기 전에 입장 통지가 오도록 제어한다.
+    CountDownLatch rosterCopied = new CountDownLatch(1);
+    CountDownLatch resumeStateRead = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      rosterCopied.countDown();
+      assertThat(resumeStateRead.await(10, SECONDS)).as("방 상태 조회 재개").isTrue();
+      return invocation.callRealMethod();
+    }).when(focusSummaryService).getVisitFocusSnapshot(viewer.guestId());
+
+    CompletableFuture<HttpResponse<String>> stateResponse = http.sendAsync(
+        request("GET", roomStateUrl(roomId), null, viewer), HttpResponse.BodyHandlers.ofString());
+    JsonNode joined;
+    try {
+      assertThat(rosterCopied.await(5, SECONDS)).as("GET 참여자 목록 복사 완료").isTrue();
+      joinRoom(visitor);
+      joined = events.next("GET 응답 전에 받은 입장 통지");
+      assertThat(stateResponse.isDone()).isFalse();
+    } finally {
+      resumeStateRead.countDown();
+    }
+
+    HttpResponse<String> response = stateResponse.get(5, SECONDS);
+    assertThat(response.statusCode()).isEqualTo(200);
+    JsonNode state = objectMapper.readTree(response.body()).path("data");
+    long stateRevision = state.path("revision").asLong();
+    assertThat(stateRevision).isEqualTo(1);
+    assertThat(state.path("participants").size()).isEqualTo(1);
+    JsonNode viewerSeat = findPublicParticipant(state, viewer.guestId());
+
+    assertThat(joined.path("type").asString()).isEqualTo("ROOM_MEMBER_JOINED");
+    assertThat(joined.path("roomId").asLong()).isEqualTo(roomId);
+    assertThat(joined.path("revision").asLong()).isEqualTo(stateRevision + 1);
+    JsonNode joinedSeat = joined.path("data");
+    assertThat(joinedSeat.path("guestId").asLong()).isEqualTo(visitor.guestId());
+
+    // 이전 목록에 통지의 좌석을 반영하면 다시 조회한 방의 좌석 배정과 일치한다.
+    JsonNode refreshed = getData(roomStateUrl(roomId), viewer);
+    assertThat(refreshed.path("revision")).isEqualTo(joined.path("revision"));
+    assertThat(refreshed.path("participants").size()).isEqualTo(2);
+    assertThat(findPublicParticipant(refreshed, viewer.guestId())).isEqualTo(viewerSeat);
+    JsonNode visitorSeat = findPublicParticipant(refreshed, visitor.guestId());
+    assertThat(visitorSeat.path("participationId")).isEqualTo(joinedSeat.path("participationId"));
+    assertThat(visitorSeat.path("seatIndex")).isEqualTo(joinedSeat.path("seatIndex"));
+  }
+
+  @Test
+  void preservesVisitStartWhenJoiningRoomAfterFocusingSolo() throws Exception {
+    GuestSession guest = signUp("개인방문시각");
+    Instant visitStartedAt = NOW.minusSeconds(45);
+    doReturn(visitStartedAt).when(roomTestClock).instant();
+    assertThat(send("POST", "/api/v1/guests/me", null, guest).statusCode()).isEqualTo(200);
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
+
+    focusIdsWithFixtures.add(new DailyFocusId(guest.guestId(), SEOUL_TODAY));
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"START"}
+        """, guest).statusCode()).isEqualTo(200);
+    TimerState running = timerStore.find(guest.guestId()).orElseThrow();
+
+    // 개인 모드에서 집중한 뒤 방에 들어가므로 방문 시작과 방 입장 시각이 다르다.
+    doReturn(NOW).when(roomTestClock).instant();
+    assertThat(getData(FOCUS_SUMMARY_URL, guest).path("visitFocusMs").asLong()).isEqualTo(45_000L);
+    GuestSession viewer = signUp("방문시각조회자");
+    joinRoom(viewer);
+    joinRoom(guest);
+    RoomParticipant assignment = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    assertThat(assignment.joinedAt()).isEqualTo(NOW);
+
+    JsonNode roomState = getData(roomStateUrl(assignment.roomId()), viewer);
+    JsonNode participant = findPublicParticipant(roomState, guest.guestId());
+    assertThat(participant.path("visitStartedAt").asString()).isEqualTo(visitStartedAt.toString());
+    assertThat(participant.path("visitFocusMs").asLong()).isEqualTo(45_000L);
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"STOP","intervalId":"%s"}
+        """.formatted(running.intervalId()), guest).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void requiresCookieAndCurrentRoomAssignmentForPublicState() throws Exception {
+    GuestSession member = signUp("방상태본인");
+    GuestSession other = signUp("방상태타인");
+    GuestSession solo = signUp("방상태개인");
+    joinRoom(member);
+    long roomId = roomManager.findParticipation(member.guestId()).orElseThrow().roomId();
+    Room otherRoom = roomManager.generateRoom();
+    roomManager.addParticipation(new RoomParticipant(
+        UUID.randomUUID(), other.guestId(), otherRoom.getRoomId(), 0, NOW));
+
+    assertRoomStateError(roomId, null, ErrorCode.UNAUTHORIZED);
+    assertRoomStateError(roomId, other, ErrorCode.ROOM_ACCESS_DENIED);
+    assertRoomStateError(roomId, solo, ErrorCode.ROOM_ACCESS_DENIED);
+  }
+
+  @Test
+  void exposesCurrentTaskTitleOnlyWhileSharedAndValid() throws Exception {
+    GuestSession viewer = signUp("공개제목조회자");
+    GuestSession owner = signUp("공개제목소유자");
+    joinRoom(viewer);
+    joinRoom(owner);
+    long roomId = roomManager.findParticipation(owner.guestId()).orElseThrow().roomId();
+
+    long todoId = createAndSelectTodo(owner);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+
+    setTaskSharing(owner, false);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("공개 OFF").isTrue();
+    setTaskSharing(owner, true);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+
+    assertNoContent(send("DELETE", TODOS_URL + "/current", null, owner));
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("선택 해제").isTrue();
+
+    selectCurrentTodo(owner, todoId);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+    assertThat(send("PUT", TODOS_URL + "/" + todoId + "/completion", null, owner).statusCode())
+        .isEqualTo(200);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("완료").isTrue();
+
+    long toDelete = createAndSelectTodo(owner);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+    assertNoContent(send("DELETE", TODOS_URL + "/" + toDelete, null, owner));
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("삭제").isTrue();
+  }
+
+  @Test
+  void exposesSharedTaskTitleDuringPauseAndBreak() throws Exception {
+    GuestSession viewer = signUp("휴식제목조회자");
+    GuestSession owner = signUp("휴식제목소유자");
+    joinRoom(viewer);
+    joinRoom(owner);
+    long roomId = roomManager.findParticipation(owner.guestId()).orElseThrow().roomId();
+    createAndSelectTodo(owner);
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"START"}
+        """, owner).statusCode()).isEqualTo(200);
+    UUID focusInterval = timerStore.find(owner.guestId()).orElseThrow().intervalId();
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"PAUSE","intervalId":"%s"}
+        """.formatted(focusInterval), owner).statusCode()).isEqualTo(200);
+
+    JsonNode paused = findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId());
+    assertThat(paused.path("timer").path("status").asString()).isEqualTo("PAUSED");
+    assertThat(paused.path("currentTaskTitle").asString()).isEqualTo("집중할 일");
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"SKIP","intervalId":"%s"}
+        """.formatted(focusInterval), owner).statusCode()).isEqualTo(200);
+
+    JsonNode resting = findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId());
+    assertThat(resting.path("timer").path("phase").asString()).isEqualTo("SHORT_BREAK");
+    assertThat(resting.path("timer").path("status").asString()).isEqualTo("RUNNING");
+    assertThat(resting.path("currentTaskTitle").asString()).isEqualTo("집중할 일");
+
+    UUID breakInterval = timerStore.find(owner.guestId()).orElseThrow().intervalId();
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"STOP","intervalId":"%s"}
+        """.formatted(breakInterval), owner).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void keepsTaskSharingOffAcrossReplacementReselectionRevisitAndModeChanges() throws Exception {
+    GuestSession viewer = signUp("비공개조회자");
+    GuestSession owner = signUp("비공개소유자");
+    joinRoom(viewer);
+    joinRoom(owner);
+    long roomId = roomManager.findParticipation(owner.guestId()).orElseThrow().roomId();
+    createAndSelectTodo(owner);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+    setTaskSharing(owner, false);
+
+    long replacementId = createAndSelectTodo(owner, "교체한 할 일");
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("항목 교체 후").isTrue();
+    selectCurrentTodo(owner, replacementId);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("같은 항목 재선택 후").isTrue();
+
+    HttpResponse<String> revisit = send("POST", "/api/v1/guests/me", null, owner);
+    assertThat(revisit.statusCode()).isEqualTo(200);
+    JsonNode sharing = objectMapper.readTree(revisit.body())
+        .path("data").path("guestSettings").path("shareCurrentTask");
+    assertThat(sharing.isBoolean()).isTrue();
+    assertThat(sharing.asBoolean()).isFalse();
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("재방문 후").isTrue();
+
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, owner));
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, owner));
+    joinRoom(owner);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("공동 모드 재입장 후").isTrue();
+
+    setTaskSharing(owner, true);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("교체한 할 일");
+  }
+
+  @Test
+  void publishesTitleRemovalAfterCommitAndSkipsRepeatedRequests() throws Exception {
+    GuestSession viewer = signUp("제목통지조회자");
+    GuestSession owner = signUp("제목통지소유자");
+    GuestSession outsider = signUp("제목통지다른방");
+    joinRoom(viewer);
+    joinRoom(owner);
+    RoomParticipant participant = roomManager.findParticipation(owner.guestId()).orElseThrow();
+    long roomId = participant.roomId();
+    long todoId = createAndSelectTodo(owner);
+    assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+
+    StompSession viewerTab = openSession(viewer);
+    JsonFrames viewerEvents = subscribeToRoom(viewerTab, roomId);
+    Room otherRoom = roomManager.generateRoom();
+    roomManager.addParticipation(new RoomParticipant(
+        UUID.randomUUID(), outsider.guestId(), otherRoom.getRoomId(), 0, NOW));
+    StompSession outsideTab = openSession(outsider);
+    JsonFrames outsideEvents = subscribeToRoom(outsideTab, otherRoom.getRoomId());
+
+    BlockingQueue<CommittedTaskState> statesAtPublication = new LinkedBlockingQueue<>();
+    ChannelInterceptor commitProbe = observeCommittedRoomUpdate(roomId, () -> jdbcTemplate.queryForObject("""
+        SELECT s.share_current_task, g.current_todo_id
+        FROM guest g JOIN guest_setting s ON s.guest_id = g.guest_id
+        WHERE g.guest_id = ?
+        """, (row, index) -> new CommittedTaskState(row.getBoolean(1), row.getObject(2, Long.class)),
+        owner.guestId()), statesAtPublication);
+    brokerChannel.addInterceptor(commitProbe);
+    try {
+      setTaskSharing(owner, false);
+      assertTitleRemoval(viewerEvents.next("공개 설정 OFF 통지"), participant);
+      assertThat(statesAtPublication.poll()).isEqualTo(new CommittedTaskState(false, todoId));
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).isTrue();
+
+      setTaskSharing(owner, false);
+      awaitSubscriptionProbe(viewerTab);
+      assertThat(viewerEvents.messages).as("공개 설정 OFF 재요청 통지").isEmpty();
+      assertThat(statesAtPublication).isEmpty();
+
+      // 같은 할 일이 여전히 선택되어 있고, 다시 공개하면 제목을 조회할 수 있다.
+      setTaskSharing(owner, true);
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+
+      assertNoContent(send("DELETE", TODOS_URL + "/current", null, owner));
+      assertTitleRemoval(viewerEvents.next("현재 할 일 선택 해제 통지"), participant);
+      assertThat(statesAtPublication.poll()).isEqualTo(new CommittedTaskState(true, null));
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).isTrue();
+
+      assertNoContent(send("DELETE", TODOS_URL + "/current", null, owner));
+      awaitSubscriptionProbe(viewerTab);
+      awaitSubscriptionProbe(outsideTab);
+      assertThat(viewerEvents.messages).as("빈 슬롯 해제 재요청 통지").isEmpty();
+      assertThat(statesAtPublication).isEmpty();
+
+      selectCurrentTodo(owner, todoId);
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+      assertThat(send("PUT", TODOS_URL + "/" + todoId + "/completion", null, owner).statusCode())
+          .isEqualTo(200);
+      assertTitleRemoval(viewerEvents.next("현재 할 일 완료 통지"), participant);
+      assertThat(statesAtPublication.poll()).isEqualTo(new CommittedTaskState(true, null));
+
+      long deletedTodoId = createAndSelectTodo(owner);
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
+      assertNoContent(send("DELETE", TODOS_URL + "/" + deletedTodoId, null, owner));
+      assertTitleRemoval(viewerEvents.next("현재 할 일 삭제 통지"), participant);
+      assertThat(statesAtPublication.poll()).isEqualTo(new CommittedTaskState(true, null));
+
+      awaitSubscriptionProbe(viewerTab);
+      awaitSubscriptionProbe(outsideTab);
+      assertThat(viewerEvents.messages).as("완료·삭제 후 추가 제목 제거 통지").isEmpty();
+      assertThat(statesAtPublication).isEmpty();
+      assertThat(outsideEvents.messages).as("다른 방 제목 제거 통지").isEmpty();
+    } finally {
+      brokerChannel.removeInterceptor(commitProbe);
+    }
+  }
+
+  @Test
+  void publishesConfirmedTimerTransitionsOnlyToTheCurrentRoom() throws Exception {
+    GuestSession owner = signUp("타이머통지당사자");
+    RoomUpdateSubscriptions subscriptions = subscribeToRoomUpdates(owner,
+        signUp("타이머통지같은방"), signUp("타이머통지다른방"));
+    RoomParticipant participant = subscriptions.participant();
+    JsonFrames roomEvents = subscriptions.sameRoomEvents();
+    StompSession ownerTab = openSession(owner);
+    JsonFrames personalTimer = new JsonFrames();
+    ownerTab.subscribe("/user/queue/timer", personalTimer);
+    ownerTab.send("/app/timer/test", new byte[0]);
+    assertThat(personalTimer.next("개인 타이머 구독 확인").path("type").asString()).isEqualTo("TIMER_TEST");
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"START"}
+        """, owner).statusCode()).isEqualTo(200);
+    TimerState running = timerStore.find(owner.guestId()).orElseThrow();
+    JsonNode runningUpdate = roomMemberUpdateData(roomEvents.next("방 실행 통지"), participant).path("timer");
+    assertThat(runningUpdate.path("status").asString()).isEqualTo("RUNNING");
+    assertThat(runningUpdate.path("phase").asString()).isEqualTo("FOCUS");
+    assertThat(runningUpdate.path("endsAt").asString()).isEqualTo(running.endsAt().toString());
+    assertThat(personalTimer.next("개인 실행 통지").path("data").path("next").isNull()).isTrue();
+
+    assertThat(send("PATCH", TIMER_SETTINGS_URL, """
+        {"autoTransition":true}
+        """, owner).statusCode()).isEqualTo(200);
+    JsonNode preview = personalTimer.next("개인 자동 전환 예고");
+    assertThat(preview.path("type").asString()).isEqualTo("TIMER_STATE_CHANGED");
+    assertThat(preview.path("data").path("next").path("phase").asString()).isEqualTo("SHORT_BREAK");
+    assertThat(timerStore.find(owner.guestId())).contains(running);
+    awaitSubscriptionProbe(subscriptions.sameRoomTab());
+    assertThat(roomEvents.messages).as("예고만 변경된 경우의 방 통지").isEmpty();
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"PAUSE","intervalId":"%s"}
+        """.formatted(running.intervalId()), owner).statusCode()).isEqualTo(200);
+    JsonNode pausedUpdate = roomMemberUpdateData(roomEvents.next("방 일시정지 통지"), participant).path("timer");
+    assertThat(pausedUpdate.path("status").asString()).isEqualTo("PAUSED");
+    assertThat(pausedUpdate.path("remainingMs").asLong()).isEqualTo(running.durationMs());
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"STOP","intervalId":"%s"}
+        """.formatted(running.intervalId()), owner).statusCode()).isEqualTo(200);
+    JsonNode readyUpdate = roomMemberUpdateData(roomEvents.next("방 대기 통지"), participant).path("timer");
+    assertThat(readyUpdate.path("status").asString()).isEqualTo("READY");
+    assertThat(readyUpdate.path("endsAt").isNull()).isTrue();
+    awaitSubscriptionProbe(subscriptions.sameRoomTab());
+    awaitSubscriptionProbe(subscriptions.otherRoomTab());
+    assertThat(roomEvents.messages).as("같은 방 중복 타이머 통지").isEmpty();
+    assertThat(subscriptions.otherRoomEvents().messages).as("다른 방 타이머 통지").isEmpty();
+  }
+
+  @Test
+  void publishesCommittedProfileOnlyToTheCurrentRoomAndSkipsUnchangedProfile() throws Exception {
+    GuestSession owner = signUp("프로필통지당사자");
+    RoomUpdateSubscriptions subscriptions = subscribeToRoomUpdates(owner,
+        signUp("프로필통지같은방"), signUp("프로필통지다른방"));
+    RoomParticipant participant = subscriptions.participant();
+    String request = """
+        {"nickname":"변경된공개프로필","characterType":"Default_Female","drinkType":"CafeLatte_ICE"}
+        """;
+    JsonNode expectedProfile = objectMapper.readTree(request);
+    BlockingQueue<List<String>> profilesAtPublication = new LinkedBlockingQueue<>();
+    ChannelInterceptor commitProbe = observeCommittedRoomUpdate(participant.roomId(),
+        () -> jdbcTemplate.queryForObject("""
+            SELECT nickname, character_type, drink_type FROM guest WHERE guest_id = ?
+            """, (row, index) -> List.of(row.getString(1), row.getString(2), row.getString(3)),
+            owner.guestId()), profilesAtPublication);
+    brokerChannel.addInterceptor(commitProbe);
+    try {
+      HttpResponse<String> updated = send("PATCH", PROFILE_URL, request, owner);
+      assertThat(updated.statusCode()).isEqualTo(200);
+      assertThat(objectMapper.readTree(updated.body()).path("data")).isEqualTo(expectedProfile);
+
+      JsonNode update = subscriptions.sameRoomEvents().next("커밋된 공개 프로필 통지");
+      assertThat(roomMemberUpdateData(update, participant).path("profile")).isEqualTo(expectedProfile);
+      assertThat(profilesAtPublication.poll())
+          .containsExactly("변경된공개프로필", "Default_Female", "CafeLatte_ICE");
+      JsonNode roomState = getData(roomStateUrl(participant.roomId()), owner);
+      assertThat(findPublicParticipant(roomState, owner.guestId()).path("profile"))
+          .isEqualTo(expectedProfile);
+
+      assertThat(send("PATCH", PROFILE_URL, request, owner).statusCode()).isEqualTo(200);
+      awaitSubscriptionProbe(subscriptions.sameRoomTab());
+      awaitSubscriptionProbe(subscriptions.otherRoomTab());
+      assertThat(profilesAtPublication).as("프로필 재저장 후 브로커 발행").isEmpty();
+      assertThat(subscriptions.sameRoomEvents().messages).as("같은 프로필 재저장 통지").isEmpty();
+      assertThat(subscriptions.otherRoomEvents().messages).as("다른 방 프로필 통지").isEmpty();
+    } finally {
+      brokerChannel.removeInterceptor(commitProbe);
+    }
+  }
+
+  @Test
+  void hidesTitleWhenCurrentSlotReferencesACompletedOrForeignTodo() throws Exception {
+    GuestSession viewer = signUp("유효항목조회자");
+    GuestSession owner = signUp("유효항목소유자");
+    joinRoom(viewer);
+    joinRoom(owner);
+    long roomId = roomManager.findParticipation(owner.guestId()).orElseThrow().roomId();
+    long completedTodo = createAndSelectTodo(owner);
+    assertThat(send("PUT", TODOS_URL + "/" + completedTodo + "/completion", null, owner)
+        .statusCode()).isEqualTo(200);
+    long foreignTodo = createAndSelectTodo(viewer);
+
+    // 슬롯에 잘못된 참조가 남아도 조회 시점에 선택된 항목의 소유권과 완료 상태를 검증한다.
+    for (long invalidTodo : List.of(completedTodo, foreignTodo)) {
+      assertThat(jdbcTemplate.update("UPDATE guest SET current_todo_id = ? WHERE guest_id = ?",
+          invalidTodo, owner.guestId())).isEqualTo(1);
+      assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).isTrue();
+    }
+  }
+
+  @Test
   void releasesSeatAndRemovesEmptyRoomWhilePreservingStudyState() throws Exception {
     GuestSession guest = signUp("개인모드전환");
     GuestSession other = signUp("방에남는게스트");
@@ -537,6 +1046,143 @@ class RoomStompIntegrationTest {
   }
 
   @Test
+  void allowsOwnRoomSubscriptionAndRejectsAnotherRoom() throws Exception {
+    GuestSession member = signUp("방구독본인");
+    GuestSession other = signUp("방구독타인");
+    joinRoom(member);
+    long roomId = roomManager.findParticipation(member.guestId()).orElseThrow().roomId();
+    Room otherRoom = roomManager.generateRoom();
+    roomManager.addParticipation(new RoomParticipant(
+        UUID.randomUUID(), other.guestId(), otherRoom.getRoomId(), 0, NOW));
+
+    JsonFrames ownRoom = subscribeToRoom(openSession(member), roomId);
+    publishRoomProbe(roomId, 1);
+    assertThat(ownRoom.next("같은 방 통지").path("sequence").asInt()).isEqualTo(1);
+
+    String otherTopic = roomTopic(otherRoom.getRoomId());
+    CompletableFuture<AccessDeniedException> denied = new CompletableFuture<>();
+    ChannelInterceptor rejectionProbe = new ChannelInterceptor() {
+      @Override
+      public void afterSendCompletion(Message<?> message, MessageChannel channel, boolean sent,
+          Exception exception) {
+        var headers = message.getHeaders();
+        if (!sent && exception instanceof AccessDeniedException rejection
+            && SimpMessageHeaderAccessor.getMessageType(headers) == SimpMessageType.SUBSCRIBE
+            && otherTopic.equals(SimpMessageHeaderAccessor.getDestination(headers))) {
+          denied.complete(rejection);
+        }
+      }
+    };
+    inboundChannel.addInterceptor(0, rejectionProbe);
+    try {
+      openSession(member).subscribe(otherTopic, new JsonFrames());
+      assertThat(denied.get(5, SECONDS)).hasMessage("현재 배정된 방만 구독할 수 있습니다.");
+    } finally {
+      inboundChannel.removeInterceptor(rejectionProbe);
+    }
+  }
+
+  @Test
+  void stopsRoomNotificationsAfterSwitchingToSoloOnAnOpenSocket() throws Exception {
+    GuestSession leaving = signUp("기존구독퇴장");
+    GuestSession remaining = signUp("기존구독유지");
+    joinRoom(leaving);
+    joinRoom(remaining);
+    RoomParticipant leavingSeat = roomManager.findParticipation(leaving.guestId()).orElseThrow();
+    long roomId = leavingSeat.roomId();
+    assertThat(roomManager.findParticipantsByRoomId(roomId))
+        .containsOnlyKeys(leaving.guestId(), remaining.guestId());
+    StompSession leavingTab = openSession(leaving);
+    JsonFrames leavingMessages = subscribeToRoom(leavingTab, roomId);
+    JsonFrames remainingMessages = subscribeToRoom(openSession(remaining), roomId);
+    publishRoomProbe(roomId, 1);
+    assertThat(leavingMessages.next("퇴장 전 방 통지").path("sequence").asInt()).isEqualTo(1);
+    assertThat(remainingMessages.next("남은 참여자의 첫 방 통지").path("sequence").asInt())
+        .isEqualTo(1);
+
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, leaving));
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, leaving));
+    // 남은 게스트에게 전달된 퇴장 통지를 확인한 뒤, 이어지는 방 메시지도 검증한다.
+    JsonNode left = remainingMessages.next("퇴장 통지");
+    assertThat(left.path("type").asString()).isEqualTo("ROOM_MEMBER_LEFT");
+    assertThat(left.path("data").path("participationId").asString())
+        .isEqualTo(leavingSeat.participationId().toString());
+    publishRoomProbe(roomId, 2);
+
+    assertThat(remainingMessages.next("퇴장 후 남은 참여자의 방 통지").path("sequence").asInt())
+        .isEqualTo(2);
+    awaitSubscriptionProbe(leavingTab);
+    assertThat(leavingTab.isConnected()).isTrue();
+    assertThat(leavingMessages.messages.poll(300, MILLISECONDS)).as("퇴장 후 기존 방 구독").isNull();
+  }
+
+  @Test
+  void publishesRoomJoinAndLeaveOncePerSubscribedTab() throws Exception {
+    GuestSession observer = signUp("입퇴장관찰자");
+    GuestSession visitor = signUp("입퇴장참여자");
+    GuestSession outsider = signUp("입퇴장다른방");
+    RoomConnection firstTab = connect(observer);
+    firstTab.requestJoin();
+    assertThat(firstTab.nextResult().path("code").asInt()).isEqualTo(200);
+    long roomId = roomManager.findParticipation(observer.guestId()).orElseThrow().roomId();
+    JsonFrames firstEvents = subscribeToRoom(firstTab.session, roomId);
+    StompSession secondTab = openSession(observer);
+    JsonFrames secondEvents = subscribeToRoom(secondTab, roomId);
+
+    // 다른 방 탭도 실제로 구독을 유지하게 해 방별 전달 범위를 확인한다.
+    Room otherRoom = roomManager.generateRoom();
+    roomManager.addParticipation(new RoomParticipant(
+        UUID.randomUUID(), outsider.guestId(), otherRoom.getRoomId(), 0, NOW));
+    StompSession outsideTab = openSession(outsider);
+    JsonFrames outsideEvents = subscribeToRoom(outsideTab, otherRoom.getRoomId());
+
+    RoomConnection visitorTab = connect(visitor);
+    visitorTab.requestJoin();
+    JsonNode assignmentResult = visitorTab.nextResult();
+    assertThat(assignmentResult.path("code").asInt()).isEqualTo(200);
+    RoomParticipant assigned = roomManager.findParticipation(visitor.guestId()).orElseThrow();
+    assertThat(assigned.roomId()).isEqualTo(roomId);
+    assertAssignment(assignmentResult.path("data").path("participants")
+        .path(Long.toString(visitor.guestId())), assigned);
+
+    JsonNode joined = firstEvents.next("첫 탭 입장 통지");
+    assertThat(joined.path("type").asString()).isEqualTo("ROOM_MEMBER_JOINED");
+    assertThat(joined.path("roomId").asLong()).isEqualTo(roomId);
+    assertThat(joined.path("data").path("guestId").asLong()).isEqualTo(visitor.guestId());
+    assertThat(joined.path("data").path("seatIndex").asInt()).isEqualTo(assigned.seatIndex());
+    assertThat(joined.path("data").path("participationId").asString())
+        .isEqualTo(assigned.participationId().toString());
+    assertThat(secondEvents.next("두 번째 탭 입장 통지")).isEqualTo(joined);
+
+    // 기존 배정을 반환한 뒤에는 두 관찰 탭 모두 다음 실제 변경인 퇴장 통지를 받아야 한다.
+    visitorTab.requestJoin();
+    assertThat(visitorTab.nextResult()).isEqualTo(assignmentResult);
+    JsonFrames visitorEvents = subscribeToRoom(visitorTab.session, roomId);
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, visitor));
+
+    JsonNode left = firstEvents.next("첫 탭 퇴장 통지");
+    assertThat(left.path("type").asString()).isEqualTo("ROOM_MEMBER_LEFT");
+    assertThat(left.path("roomId").asLong()).isEqualTo(roomId);
+    assertThat(left.path("data").path("participationId").asString())
+        .isEqualTo(assigned.participationId().toString());
+    assertThat(secondEvents.next("두 번째 탭 퇴장 통지")).isEqualTo(left);
+
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, visitor));
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, visitor));
+
+    // 개인 응답이 도착한 뒤 각 방 구독에 추가 통지가 남았는지 확인한다.
+    for (StompSession session : List.of(firstTab.session, secondTab, outsideTab, visitorTab.session)) {
+      awaitSubscriptionProbe(session);
+    }
+    assertThat(visitorTab.session.isConnected()).isTrue();
+    assertThat(outsideTab.isConnected()).isTrue();
+    assertThat(firstEvents.messages).as("첫 탭 추가 입·퇴장 통지").isEmpty();
+    assertThat(secondEvents.messages).as("두 번째 탭 추가 입·퇴장 통지").isEmpty();
+    assertThat(outsideEvents.messages).as("다른 방 입·퇴장 통지").isEmpty();
+    assertThat(visitorEvents.messages).as("퇴장한 탭의 기존 방 구독").isEmpty();
+  }
+
+  @Test
   void publishesMembershipChangesOncePerTabAndOnlyToTheGuest() throws Exception {
     GuestSession guest = signUp("모드동기화");
     GuestSession other = signUp("모드관찰자");
@@ -577,6 +1223,51 @@ class RoomStompIntegrationTest {
     JsonNode event = frames.next("방 참여 상태 STOMP 통지");
     assertThat(event.path("type").asString()).isEqualTo("ROOM_MEMBERSHIP_CHANGED");
     return event.path("data");
+  }
+
+  private JsonFrames subscribeToRoom(StompSession session, long roomId) throws InterruptedException {
+    JsonFrames frames = new JsonFrames();
+    session.subscribe(roomTopic(roomId), frames);
+    awaitSubscriptionProbe(session);
+    return frames;
+  }
+
+  private RoomUpdateSubscriptions subscribeToRoomUpdates(GuestSession owner, GuestSession viewer,
+      GuestSession outsider) throws Exception {
+    joinRoom(viewer);
+    joinRoom(owner);
+    RoomParticipant participant = roomManager.findParticipation(owner.guestId()).orElseThrow();
+    StompSession sameRoomTab = openSession(viewer);
+    JsonFrames sameRoomEvents = subscribeToRoom(sameRoomTab, participant.roomId());
+
+    Room otherRoom = roomManager.generateRoom();
+    roomManager.addParticipation(new RoomParticipant(
+        UUID.randomUUID(), outsider.guestId(), otherRoom.getRoomId(), 0, NOW));
+    StompSession otherRoomTab = openSession(outsider);
+    JsonFrames otherRoomEvents = subscribeToRoom(otherRoomTab, otherRoom.getRoomId());
+    return new RoomUpdateSubscriptions(participant, sameRoomTab, sameRoomEvents,
+        otherRoomTab, otherRoomEvents);
+  }
+
+  private String roomTopic(long roomId) {
+    return "/topic/rooms/" + roomId;
+  }
+
+  private void publishRoomProbe(long roomId, int sequence) {
+    messagingTemplate.convertAndSend(roomTopic(roomId), objectMapper.writeValueAsBytes(
+        Map.of("sequence", sequence)));
+  }
+
+  private void awaitSubscriptionProbe(StompSession session) throws InterruptedException {
+    // 같은 세션으로 테스트 응답을 받아 앞선 구독이 처리됐고 연결이 살아 있는지 확인한다.
+    JsonFrames probe = new JsonFrames();
+    StompSession.Subscription timerSubscription = session.subscribe("/user/queue/timer", probe);
+    try {
+      session.send("/app/timer/test", new byte[0]);
+      assertThat(probe.next("STOMP 연결 확인").path("type").asString()).isEqualTo("TIMER_TEST");
+    } finally {
+      timerSubscription.unsubscribe();
+    }
   }
 
   private void joinRoom(GuestSession guest) throws Exception {
@@ -628,18 +1319,30 @@ class RoomStompIntegrationTest {
   }
 
   private long createAndSelectTodo(GuestSession guest) throws Exception {
-    HttpResponse<String> created = send("POST", TODOS_URL, """
-        {"title":"집중할 일","createRequestId":"%s"}
-        """.formatted(UUID.randomUUID()), guest);
+    return createAndSelectTodo(guest, "집중할 일");
+  }
+
+  private long createAndSelectTodo(GuestSession guest, String title) throws Exception {
+    String requestBody = objectMapper.writeValueAsString(Map.of(
+        "title", title, "createRequestId", UUID.randomUUID()));
+    HttpResponse<String> created = send("POST", TODOS_URL, requestBody, guest);
     assertThat(created.statusCode()).isEqualTo(201);
     long todoId = objectMapper.readTree(created.body()).path("data").path("todoId").asLong();
-    assertNoContent(send("PUT", TODOS_URL + "/current", """
-        {"todoId":%d}
-        """.formatted(todoId), guest));
+    selectCurrentTodo(guest, todoId);
     return todoId;
   }
 
+  private void selectCurrentTodo(GuestSession guest, long todoId) throws Exception {
+    assertNoContent(send("PUT", TODOS_URL + "/current", """
+        {"todoId":%d}
+        """.formatted(todoId), guest));
+  }
+
   private TimerState prepareRunningFocus(long guestId) {
+    return prepareRunningFocus(guestId, NOW);
+  }
+
+  private TimerState prepareRunningFocus(long guestId, Instant settleAt) {
     focusIdsWithFixtures.add(new DailyFocusId(guestId, SEOUL_TODAY));
     jdbcTemplate.update("""
         insert into daily_focus
@@ -653,7 +1356,7 @@ class RoomStompIntegrationTest {
         TimerState.Status.RUNNING, durationMs, startedAt, startedAt.plusMillis(durationMs),
         null, durations, 0);
     timerStore.update(guestId, current -> running);
-    return focusSettlementService.settle(guestId, NOW).orElseThrow();
+    return focusSettlementService.settle(guestId, settleAt).orElseThrow();
   }
 
   private StudyState prepareStudyState(GuestSession guest) throws Exception {
@@ -690,6 +1393,76 @@ class RoomStompIntegrationTest {
     HttpResponse<String> response = send("GET", path, null, guest);
     assertThat(response.statusCode()).isEqualTo(200);
     return objectMapper.readTree(response.body()).path("data");
+  }
+
+  private String roomStateUrl(long roomId) {
+    return "/api/v1/rooms/" + roomId + "/state";
+  }
+
+  private void assertRoomStateError(long roomId, GuestSession guest, ErrorCode errorCode)
+      throws Exception {
+    HttpResponse<String> response = send("GET", roomStateUrl(roomId), null, guest);
+    assertThat(response.statusCode()).isEqualTo(errorCode.getHttpStatus().value());
+    JsonNode error = objectMapper.readTree(response.body());
+    assertThat(error.path("message").asString()).isEqualTo(errorCode.getMessage());
+    assertThat(error.path("data").isNull()).isTrue();
+  }
+
+  private JsonNode getPublicTaskTitle(long roomId, GuestSession viewer, GuestSession owner)
+      throws Exception {
+    JsonNode state = getData(roomStateUrl(roomId), viewer);
+    return findPublicParticipant(state, owner.guestId()).path("currentTaskTitle");
+  }
+
+  private void setTaskSharing(GuestSession owner, boolean share) throws Exception {
+    HttpResponse<String> response = send("PATCH", DISPLAY_SETTINGS_URL,
+        """
+        {"shareCurrentTask":%s}
+        """.formatted(share), owner);
+    assertThat(response.statusCode()).isEqualTo(200);
+    JsonNode saved = objectMapper.readTree(response.body()).path("data").path("shareCurrentTask");
+    assertThat(saved.isBoolean()).isTrue();
+    assertThat(saved.asBoolean()).isEqualTo(share);
+  }
+
+  private void assertTitleRemoval(JsonNode event, RoomParticipant participant) {
+    assertThat(roomMemberUpdateData(event, participant).path("currentTaskTitle").isNull()).isTrue();
+  }
+
+  private JsonNode roomMemberUpdateData(JsonNode event, RoomParticipant participant) {
+    assertThat(event.path("type").asString()).isEqualTo("ROOM_MEMBER_UPDATED");
+    assertThat(event.path("roomId").asLong()).isEqualTo(participant.roomId());
+    JsonNode data = event.path("data");
+    assertThat(data.path("participationId").asString())
+        .isEqualTo(participant.participationId().toString());
+    return data;
+  }
+
+  private <T> ChannelInterceptor observeCommittedRoomUpdate(long roomId, Supplier<T> readState,
+      BlockingQueue<T> statesAtPublication) {
+    TransactionTemplate committedRead = new TransactionTemplate(transactionManager);
+    committedRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    committedRead.setReadOnly(true);
+
+    return new ChannelInterceptor() {
+      @Override
+      public Message<?> preSend(Message<?> message, MessageChannel channel) {
+        if (roomTopic(roomId).equals(SimpMessageHeaderAccessor.getDestination(message.getHeaders()))) {
+          // 발행하는 순간 별도 트랜잭션으로 읽어 해당 변경이 이미 커밋됐는지 확인한다.
+          statesAtPublication.add(committedRead.execute(status -> readState.get()));
+        }
+        return message;
+      }
+    };
+  }
+
+  private JsonNode findPublicParticipant(JsonNode roomState, long guestId) {
+    for (JsonNode participant : roomState.path("participants")) {
+      if (participant.path("guestId").asLong() == guestId) {
+        return participant;
+      }
+    }
+    throw new AssertionError("방 상태에 게스트가 없습니다. guestId=" + guestId);
   }
 
   private void assertNoContent(HttpResponse<String> response) {
@@ -768,6 +1541,10 @@ class RoomStompIntegrationTest {
 
   private HttpResponse<String> send(String method, String path, String body, GuestSession guest)
       throws Exception {
+    return http.send(request(method, path, body, guest), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpRequest request(String method, String path, String body, GuestSession guest) {
     var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
         .timeout(Duration.ofSeconds(10))
         .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
@@ -778,7 +1555,7 @@ class RoomStompIntegrationTest {
     if (guest != null) {
       request.header(HttpHeaders.COOKIE, guest.cookie());
     }
-    return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    return request.build();
   }
 
   private RoomConnection connect(GuestSession guest) throws Exception {
@@ -796,6 +1573,14 @@ class RoomStompIntegrationTest {
   }
 
   private record GuestSession(long guestId, String cookie) {
+  }
+
+  private record CommittedTaskState(boolean sharing, Long currentTodoId) {
+  }
+
+  private record RoomUpdateSubscriptions(RoomParticipant participant, StompSession sameRoomTab,
+                                          JsonFrames sameRoomEvents, StompSession otherRoomTab,
+                                          JsonFrames otherRoomEvents) {
   }
 
   private record StudyState(JsonNode timer, JsonNode currentTodo, JsonNode focusSummary,
@@ -833,16 +1618,7 @@ class RoomStompIntegrationTest {
     private JsonFrames subscribeToMembership() throws InterruptedException {
       JsonFrames membership = new JsonFrames();
       session.subscribe(MEMBERSHIP_SUBSCRIPTION, membership);
-
-      // 같은 세션에서 방 구독을 먼저 보낸 뒤 테스트 응답을 받아 브로커가 구독을 처리했는지 확인한다.
-      JsonFrames probe = new JsonFrames();
-      StompSession.Subscription timerSubscription = session.subscribe("/user/queue/timer", probe);
-      try {
-        session.send("/app/timer/test", new byte[0]);
-        assertThat(probe.next("방 구독 준비 확인").path("type").asString()).isEqualTo("TIMER_TEST");
-      } finally {
-        timerSubscription.unsubscribe();
-      }
+      awaitSubscriptionProbe(session);
       return membership;
     }
   }

@@ -8,10 +8,12 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.GuestSettings;
+import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
+import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
 import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
@@ -23,9 +25,11 @@ import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
 import kkagong.be.domain.guest.enums.SoundCodes;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
+import kkagong.be.domain.room.event.GuestProfileChanged;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -36,6 +40,7 @@ public class GuestService {
   private final GuestRepository guestRepository;
   private final GuestSettingService guestSettingService;
   private final GuestSoundSettingRepository guestSoundSettingRepository;
+  private final ApplicationEventPublisher events;
 
   @Transactional
   public String guestSignUp(GuestSignUpRequest request){
@@ -130,14 +135,25 @@ public class GuestService {
     return TimerSettingsResponse.from(setting);
   }
 
+  public DisplaySettingsResponse updateDisplaySettings(Long guestId, DisplaySettingsRequest request) {
+    GuestSetting setting = guestSettingService.updateTaskSharing(guestId, request.shareCurrentTask());
+    return new DisplaySettingsResponse(setting.isShareCurrentTask());
+  }
+
   @Transactional
   public GuestProfile updateGuestProfile(Long guestId, ProfileUpdateRequest request){
 
     Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
 
+    GuestProfile previous = GuestProfile.from(guest);
     guest.updateGuestInfo(request.characterType(), request.nickname(), request.drinkType());
+    GuestProfile profile = GuestProfile.from(guest);
 
-    return GuestProfile.from(guest);
+    // 공개 필드가 실제로 달라졌을 때만 커밋 후 방 통지를 예약한다.
+    if (!previous.equals(profile)) {
+      events.publishEvent(new GuestProfileChanged(guestId));
+    }
+    return profile;
   }
 
 

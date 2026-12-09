@@ -4,6 +4,7 @@ import jakarta.transaction.Transactional;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.entity.GuestSetting;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
 import kkagong.be.domain.timer.entity.TimerSettings;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -41,6 +42,21 @@ public class GuestSettingService {
     if (previous.autoTransition() != setting.isAutoTransition()
         || previous.focusMinutes() != setting.getFocusMinutes()) {
       events.publishEvent(new TimerSettingsChanged(guestId, previous));
+    }
+    return setting;
+  }
+
+  @Transactional
+  public GuestSetting updateTaskSharing(Long guestId, boolean shareCurrentTask) {
+    // 기존 설정 행 락을 사용해 여러 탭의 설정 변경을 순차적으로 반영한다.
+    GuestSetting setting = guestSettingRepository.findByGuestId(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+    boolean wasSharing = setting.isShareCurrentTask();
+    setting.changeTaskSharing(shareCurrentTask);
+
+    // 공개를 끈 변경만 제목 제거 이벤트로 등록한다. 방 통지는 커밋 성공 후에 발행한다.
+    if (wasSharing && !shareCurrentTask) {
+      events.publishEvent(new CurrentTaskTitleHidden(guestId));
     }
     return setting;
   }

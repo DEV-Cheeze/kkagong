@@ -37,6 +37,7 @@ public class InMemoryVisitStore {
   private final DailyFocusRepository dailyFocusRepository;
   private final InMemoryTimerStore timerStore;
   private final ConcurrentMap<Long, Long> visitsByGuestId = new ConcurrentHashMap<>();
+  private final ConcurrentMap<Long, Instant> visitStartedAtByGuestId = new ConcurrentHashMap<>();
   private final ConcurrentMap<DailyFocusId, DailyFocusTotal> dailyFocusMsByKey =
       new ConcurrentHashMap<>();
   private final LinkedHashMap<DailyFocusId, Instant> pendingWrites = new LinkedHashMap<>();
@@ -61,6 +62,15 @@ public class InMemoryVisitStore {
 
   public Long findVisitByGuestId(Long guestId) {
     return visitsByGuestId.getOrDefault(guestId, 0L);
+  }
+
+  void startVisitIfAbsent(Long guestId, Instant startedAt) {
+    // 같은 쿠키의 여러 탭과 모드 전환은 최초 방문 시각을 공유한다.
+    visitStartedAtByGuestId.putIfAbsent(guestId, startedAt);
+  }
+
+  Instant findVisitStartedAt(Long guestId) {
+    return visitStartedAtByGuestId.get(guestId);
   }
 
   public Set<DailyFocusId> pendingWritesGuestIds() {

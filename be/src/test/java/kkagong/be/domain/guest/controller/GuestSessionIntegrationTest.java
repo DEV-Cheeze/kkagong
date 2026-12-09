@@ -518,7 +518,7 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.data.intervalId").doesNotExist());
     verify(publisher).publishRunning(guestId, focus, startedAt,
         new TimerNext(TimerState.Phase.SHORT_BREAK, 5 * 60_000L));
-    verify(publisher).publishRunning(guestId, focus, startedAt, null);
+    verify(publisher).publishPersonalRunning(guestId, focus, startedAt, null);
     verify(publisher).publishReady(guestId, timerStore.find(guestId).orElseThrow());
     verifyNoMoreInteractions(publisher);
   }

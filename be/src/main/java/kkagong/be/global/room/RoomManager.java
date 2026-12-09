@@ -32,6 +32,16 @@ public class RoomManager {
     return findParticipation(guestId).map(participant -> roomsById.get(participant.roomId()));
   }
 
+  public synchronized Room requireRoom(long roomId) {
+    return Optional.ofNullable(roomsById.get(roomId))
+        .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_ACCESS_DENIED));
+  }
+
+  public synchronized long advanceRevision(Room room) {
+    // 마지막 퇴장으로 맵에서 제거된 방도 반납 전 참조로 마지막 순번을 발급한다.
+    return room.advanceRevision();
+  }
+
   public synchronized Room generateRoom() {
     if (roomsById.size() >= MAX_ROOMS) {
       throw new ErrorException(ErrorCode.ROOM_CAPACITY_REACHED);
@@ -62,15 +72,16 @@ public class RoomManager {
     participantsByGuestId.put(participant.guestId(), participant);
   }
 
-  public synchronized boolean removeParticipation(long guestId) {
+  public synchronized Optional<RoomParticipant> removeParticipation(long guestId) {
     RoomParticipant participant = participantsByGuestId.remove(guestId);
     if (participant == null) {
-      return false;
+      return Optional.empty();
     }
 
     // 좌석을 반납한 뒤 마지막 점유가 사라진 방을 같은 락에서 정리한다.
     removeRoomIfEmpty(participant.roomId());
-    return true;
+    // 반납된 참여를 반환해 퇴장 통지에서 방과 참여 ID를 사용할 수 있게 한다.
+    return Optional.of(participant);
   }
 
   public synchronized void rollbackAssignment(long roomId, RoomParticipant participant,

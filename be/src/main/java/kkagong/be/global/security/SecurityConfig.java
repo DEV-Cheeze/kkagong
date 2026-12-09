@@ -54,6 +54,7 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/sound-settings/{soundCode}").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/profile").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/timer-settings").authenticated()
+            .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/display-settings").authenticated()
             .requestMatchers(HttpMethod.POST, "/api/v1/timer/actions").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/timer").authenticated()
             // 할 일 조회·등록·수정은 쿠키로 인증된 게스트에게 허용한다.
@@ -73,6 +74,9 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.GET, "/api/v1/rooms/me").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/rooms/me").authenticated()
             .requestMatchers(HttpMethod.DELETE, "/api/v1/rooms/me").authenticated()
+            // 방 상태의 GET과 HEAD는 쿠키 인증을 거친 뒤 컨트롤러에서 방 배정을 확인한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/rooms/{roomId}/state").authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/rooms/{roomId}/state").authenticated()
             .requestMatchers(HttpMethod.GET, "/ws-stomp").authenticated()
             .anyRequest().permitAll()
         )
