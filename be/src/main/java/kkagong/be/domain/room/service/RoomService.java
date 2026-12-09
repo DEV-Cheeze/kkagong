@@ -23,11 +23,10 @@ import kkagong.be.global.room.Room;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import kkagong.be.global.stomp.GuestStompMessageSender;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
-import org.springframework.messaging.simp.user.SimpUser;
-import org.springframework.messaging.simp.user.SimpUserRegistry;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -43,7 +42,7 @@ public class RoomService {
   private final RoomStateRepository roomStateRepository;
   private final GuestStompMessageSender messageSender;
   private final SimpMessagingTemplate messagingTemplate;
-  private final SimpUserRegistry userRegistry;
+  private final GuestStompSessionRegistry sessions;
   private final Clock clock;
 
   public RoomInfoResponse joinRoom(long guestId) {
@@ -73,6 +72,15 @@ public class RoomService {
             publishRoomEvent(room, "ROOM_MEMBER_LEFT",
                 Map.of("participationId", participant.participationId()));
           }));
+    }
+  }
+
+  public void releaseExpiredSeat(long guestId, UUID participationId) {
+    synchronized (roomManager) {
+      // 이전 배정의 유예 작업은 이미 반납했거나 새로 배정된 좌석에 영향을 주지 않는다.
+      roomManager.findParticipation(guestId)
+          .filter(participant -> participationId.equals(participant.participationId()))
+          .ifPresent(participant -> leaveRoom(guestId));
     }
   }
 
@@ -123,7 +131,10 @@ public class RoomService {
   }
 
   private RoomInfoResponse joinAvailableRoom(long guestId) {
-    Optional<Room> availableRoom = roomManager.findAvailableRoom(this::isConnected);
+    // 유예 좌석은 점유로 남기고, 우선순위의 접속자 수는 유효한 소켓이 있는 게스트만 센다.
+    Instant now = clock.instant();
+    Optional<Room> availableRoom = roomManager.findAvailableRoom(
+        seatedGuestId -> sessions.hasActiveSession(seatedGuestId, now));
     Room room = availableRoom.orElseGet(roomManager::generateRoom);
     RoomParticipant participant = null;
     RoomInfoResponse response;
@@ -187,11 +198,6 @@ public class RoomService {
       // 상태 변경이 이미 확정됐으므로 통지 실패는 로그에 남긴다.
       log.warn("방 통지 발행 실패. roomId={}, type={}", roomId, type, e);
     }
-  }
-
-  private boolean isConnected(long guestId) {
-    SimpUser user = userRegistry.getUser(Long.toString(guestId));
-    return user != null && !user.getSessions().isEmpty();
   }
 
   private record RoomEvent(String type, long roomId, long revision, Object data) {

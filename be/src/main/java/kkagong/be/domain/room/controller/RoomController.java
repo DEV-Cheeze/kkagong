@@ -1,5 +1,6 @@
 package kkagong.be.domain.room.controller;
 
+import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
 import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
 import kkagong.be.domain.room.dto.response.RoomStateResponse;
 import kkagong.be.domain.room.service.RoomService;
@@ -22,9 +23,12 @@ public class RoomController {
 
   private final RoomService roomService;
   private final RoomStateService roomStateService;
+  private final GuestSessionRecoveryService recoveryService;
 
   @GetMapping("/me")
   public ApiResponse<RoomMembershipResponse> getMembership(@AuthenticationPrincipal Long guestId) {
+    // 정기 검사 전에 조회해도 마감에 도달한 배정은 반납한 뒤 응답한다.
+    recoveryService.expireGraceIfDue(guestId);
     return ApiResponse.ok(roomService.getMembership(guestId));
   }
 
@@ -37,6 +41,8 @@ public class RoomController {
   @GetMapping("/{roomId}/state")
   public ApiResponse<RoomStateResponse> getRoomState(@AuthenticationPrincipal Long guestId,
       @PathVariable("roomId") long roomId) {
+    // 만료된 좌석을 공개 명단에서 제거한 다음 방 상태를 읽는다.
+    recoveryService.expireDueGraces();
     // URL의 방 번호에 대한 접근 권한은 쿠키로 인증된 게스트의 배정으로 판정한다.
     return ApiResponse.ok(roomStateService.getRoomState(guestId, roomId));
   }

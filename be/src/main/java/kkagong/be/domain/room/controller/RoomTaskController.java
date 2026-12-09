@@ -1,5 +1,6 @@
 package kkagong.be.domain.room.controller;
 
+import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
 import kkagong.be.domain.room.dto.TaskMessage;
 import kkagong.be.domain.room.dto.response.RoomInfoResponse;
 import kkagong.be.domain.room.service.RoomService;
@@ -25,6 +26,7 @@ public class RoomTaskController {
 
   private final SimpMessagingTemplate messagingTemplate;
   private final RoomService roomService;
+  private final GuestSessionRecoveryService recoveryService;
 
 
   @MessageMapping("/rooms/{roomId}/tasks")
@@ -52,6 +54,8 @@ public class RoomTaskController {
 
     RoomInfoResponse response;
     try {
+      // 마감된 예약 좌석을 반납하고 실제 남은 정원으로 배정을 판단한다.
+      recoveryService.expireDueGraces();
       response = roomService.joinRoom(guestId);
     } catch (ErrorException e) {
       throw e;

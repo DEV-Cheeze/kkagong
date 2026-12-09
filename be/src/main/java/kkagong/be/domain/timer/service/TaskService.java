@@ -16,6 +16,7 @@ import kkagong.be.domain.timer.entity.TimerState.Phase;
 import kkagong.be.domain.timer.entity.TimerState.Status;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import kkagong.be.global.task.TimerTaskManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -33,6 +34,7 @@ public class TaskService {
   private final GuestSettingRepository guestSettingRepository;
   private final TimerTaskManager taskManager;
   private final FocusSettlementService focusSettlementService;
+  private final GuestStompSessionRegistry sessionRegistry;
 
   public void scheduleEndTask(Long guestId, TimerState running) {
     // 예약 당시의 구간 ID와 종료 시각으로 실행 시점의 상태를 검증한다.
@@ -41,13 +43,14 @@ public class TaskService {
   }
 
   public void finishIfDue(Long guestId, UUID intervalId, Instant expectedEndsAt) {
+    Instant now = checkSessionInactivity(guestId);
     AtomicBoolean finished = new AtomicBoolean();
 
     inMemoryTimerStore.updateIfPresent(guestId, current -> {
       // 이전 구간이나 재개 전의 예약은 현재 상태를 바꾸지 않는다.
       if (!intervalId.equals(current.intervalId())
           || !expectedEndsAt.equals(current.endsAt())
-          || !current.isDue(clock.instant())) {
+          || !current.isDue(now)) {
         return current;
       }
       // 확인을 통과한 자연 종료만 같은 게스트 락 안에서 완료 횟수와 상태를 함께 저장한다.
@@ -58,6 +61,13 @@ public class TaskService {
         onNaturalEndSaved(guestId, updated);
       }
     });
+  }
+
+  Instant checkSessionInactivity(Long guestId) {
+    Instant now = clock.instant();
+    // 단절 이벤트가 타이머 락을 사용하므로 먼저 처리하고, 종료 판단에도 같은 시각을 쓴다.
+    sessionRegistry.expireInactiveSessions(guestId, now);
+    return now;
   }
 
   public TimerState nextAfterNaturalEnd(Long guestId, TimerState current) {

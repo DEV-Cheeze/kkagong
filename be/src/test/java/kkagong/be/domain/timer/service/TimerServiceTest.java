@@ -27,6 +27,7 @@ import kkagong.be.domain.timer.entity.TimerSettings;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import kkagong.be.global.task.TimerTaskManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,15 +42,15 @@ class TimerServiceTest {
   private static final TimerDurations DEFAULT_DURATIONS = new TimerDurations(25, 5, 15);
   private static final Instant NOW = Instant.parse("2026-11-25T01:25:00Z");
 
-  private final InMemoryTimerStore store = new InMemoryTimerStore();
-  private final TimerTaskManager taskManager = mock(TimerTaskManager.class);
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+  private final InMemoryTimerStore store = new InMemoryTimerStore(clock);
+  private final TimerTaskManager taskManager = mock(TimerTaskManager.class);
   private final GuestSettingRepository guestSettingRepository = mock(GuestSettingRepository.class);
   private final TimerStatePublisher publisher = mock(TimerStatePublisher.class);
   private final FocusSettlementService focusSettlementService = mock(FocusSettlementService.class);
   private final TaskService taskService =
       new TaskService(store, clock, publisher, guestSettingRepository, taskManager,
-          focusSettlementService);
+          focusSettlementService, mock(GuestStompSessionRegistry.class));
   private final TimerService service =
       new TimerService(store, taskManager, clock, taskService, publisher, focusSettlementService);
 
