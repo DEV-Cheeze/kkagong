@@ -16,6 +16,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
@@ -68,6 +69,16 @@ public class InMemoryVisitStore {
   void startVisitIfAbsent(Long guestId, Instant startedAt) {
     // 같은 쿠키의 여러 탭과 모드 전환은 최초 방문 시각을 공유한다.
     visitStartedAtByGuestId.putIfAbsent(guestId, startedAt);
+  }
+
+  boolean startVisitIfGuestExists(Long guestId, Instant startedAt, LongPredicate guestExists) {
+    // 삭제 정리도 같은 키를 제거하므로 DB 재확인과 방문 기록을 키 하나의 연산으로 묶는다.
+    return visitStartedAtByGuestId.compute(guestId, (id, currentStart) -> {
+      if (!guestExists.test(id)) {
+        return null;
+      }
+      return currentStart == null ? startedAt : currentStart;
+    }) != null;
   }
 
   Instant findVisitStartedAt(Long guestId) {

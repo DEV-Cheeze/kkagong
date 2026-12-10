@@ -2,6 +2,8 @@ package kkagong.be.domain.guest.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
@@ -12,6 +14,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.function.LongPredicate;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.global.exception.ErrorCode;
@@ -64,6 +67,10 @@ class AuthServiceTest {
     stubStoredGuest(NOW.plusNanos(remainingNanos));
     when(guest.getGuestId()).thenReturn(GUEST_ID);
     when(clock.instant()).thenReturn(VISIT_STARTED_AT);
+    when(guestRepository.existsById(GUEST_ID)).thenReturn(true);
+    when(visitStore.startVisitIfGuestExists(
+        eq(GUEST_ID), eq(VISIT_STARTED_AT), any(LongPredicate.class)))
+        .thenAnswer(invocation -> invocation.getArgument(2, LongPredicate.class).test(GUEST_ID));
 
     try (MockedStatic<LocalDateTime> time = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
       time.when(LocalDateTime::now).thenReturn(NOW);
@@ -72,7 +79,7 @@ class AuthServiceTest {
     }
 
     verify(guestRepository).findByAuthTokenHash(TOKEN_HASH);
-    verify(visitStore).startVisitIfAbsent(GUEST_ID, VISIT_STARTED_AT);
+    verify(guestRepository).existsById(GUEST_ID);
     verifyNoInteractions(guestService);
   }
 

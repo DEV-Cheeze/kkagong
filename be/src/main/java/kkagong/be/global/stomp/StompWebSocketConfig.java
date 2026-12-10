@@ -7,6 +7,7 @@ import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.MessageHandler;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.messaging.support.ExecutorChannelInterceptor;
@@ -109,9 +110,17 @@ public class StompWebSocketConfig
     registration.interceptors(new ExecutorChannelInterceptor() {
       @Override
       public Message<?> preSend(Message<?> message, MessageChannel channel) {
-        // 소켓 종료를 기다리는 동안에도 폐기된 세션으로 가는 개인·방 통지를 막는다.
         String sessionId = SimpMessageHeaderAccessor.getSessionId(message.getHeaders());
-        return guestSessions.isRevokedSocket(sessionId) ? null : message;
+        if (guestSessions.isRevokedSocket(sessionId)) {
+          return null;
+        }
+        // 이미 열린 구독도 실제 통지 시점의 인증 만료 여부를 확인한다.
+        SimpMessageType type = SimpMessageHeaderAccessor.getMessageType(message.getHeaders());
+        if (sessionId != null && type == SimpMessageType.MESSAGE
+            && !guestSessions.hasValidSocketAuthentication(sessionId)) {
+          return null;
+        }
+        return message;
       }
 
       @Override

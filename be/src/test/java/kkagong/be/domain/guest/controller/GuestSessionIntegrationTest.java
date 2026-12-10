@@ -23,12 +23,15 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.FocusSettlementScheduler;
+import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.GuestDeleted;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -62,8 +65,11 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties = {
     "spring.jpa.hibernate.ddl-auto=create-drop",
@@ -78,6 +84,7 @@ class GuestSessionIntegrationTest {
   private static final String SIGNUP_URL = "/api/v1/guests/signup";
   private static final String ME_URL = "/api/v1/guests/me";
   private static final String FOCUS_SUMMARY_URL = ME_URL + "/focus-summary";
+  private static final String ROOM_MEMBERSHIP_URL = "/api/v1/rooms/me";
   private static final String TIMER_URL = "/api/v1/timer";
   private static final String TIMER_ACTIONS_URL = TIMER_URL + "/actions";
   private static final String PROFILE_URL = ME_URL + "/profile";
@@ -105,6 +112,15 @@ class GuestSessionIntegrationTest {
 
   @Autowired
   private FocusSettlementScheduler focusSettlementScheduler;
+
+  @Autowired
+  private FocusSummaryService focusSummaryService;
+
+  @Autowired
+  private GuestDeletionService guestDeletionService;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
 
   @MockitoBean(name = "focusSettlementTaskScheduler")
   private TaskScheduler focusSettlementTaskScheduler;
@@ -858,6 +874,36 @@ class GuestSessionIntegrationTest {
 
     assertThat(jdbcTemplate.queryForObject("select count(*) from guest where guest_id = ?",
         Long.class, guestId)).isZero();
+  }
+
+  @Test
+  void rejectsGuestDeletedDuringAuthenticationWithoutRecreatingVisit() throws Exception {
+    Cookie session = signUp("인증중삭제");
+    Long guestId = guestIdOf("인증중삭제");
+    mockMvc.perform(get(ROOM_MEMBERSHIP_URL).secure(true).cookie(session))
+        .andExpect(status().isOk());
+    assertThat(focusSummaryService.getVisitFocusSnapshot(guestId).visitStartedAt()).isNotNull();
+
+    TransactionTemplate deletion = new TransactionTemplate(transactionManager);
+    deletion.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    Thread requestThread = Thread.currentThread();
+    AtomicBoolean deleteAfterLookup = new AtomicBoolean(true);
+    doAnswer(invocation -> {
+      if (Thread.currentThread() == requestThread && deleteAfterLookup.getAndSet(false)) {
+        // 인증 조회가 끝나고 방문 시각을 기록하기 직전에 별도 트랜잭션으로 삭제를 커밋한다.
+        deletion.executeWithoutResult(status -> {
+          // Hibernate가 생성한 H2 FK에는 CASCADE가 없어 설정 행을 같은 트랜잭션에서 지운다.
+          jdbcTemplate.update("delete from guest_setting where guest_id = ?", guestId);
+          assertThat(guestDeletionService.deleteGuest(guestId)).isTrue();
+        });
+      }
+      return Instant.now();
+    }).when(timerClock).instant();
+
+    expectUnauthorized(get(ROOM_MEMBERSHIP_URL).secure(true).cookie(session), ErrorCode.UNAUTHORIZED);
+
+    assertThat(deleteAfterLookup).isFalse();
+    assertThat(focusSummaryService.getVisitFocusSnapshot(guestId).visitStartedAt()).isNull();
   }
 
   @Test

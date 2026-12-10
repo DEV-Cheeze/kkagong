@@ -5,10 +5,12 @@ import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -20,6 +22,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataAccessException;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.MessageHandler;
@@ -57,6 +60,8 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       new ConcurrentHashMap<>();
   private final ConcurrentMap<Long, Map<String, WebSocketSession>> socketsByGuestId =
       new ConcurrentHashMap<>();
+  private final ConcurrentMap<String, SocketAuthentication> authenticationBySessionId =
+      new ConcurrentHashMap<>();
   private final Set<String> revokedSocketIds = ConcurrentHashMap.newKeySet();
 
   void registerSocket(WebSocketSession socket) {
@@ -72,10 +77,22 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       current.put(socket.getId(), socket);
       return current;
     });
-    // HTTP 인증과 소켓 등록 사이에 삭제가 커밋됐다면 새로 등록된 소켓도 폐기한다.
-    if (socket.isOpen() && !guestRepository.existsById(guestId)) {
-      revokeGuest(guestId);
+    if (!socket.isOpen()) {
+      return;
     }
+    // 만료 시각을 저장하면서 HTTP 인증 이후 삭제가 커밋됐는지도 확인한다.
+    Optional<Instant> expiresAt = findAuthenticationExpiration(guestId);
+    if (expiresAt.isEmpty()) {
+      revokeGuest(guestId);
+      return;
+    }
+    socketsByGuestId.computeIfPresent(guestId, (id, sockets) -> {
+      if (sockets.get(socket.getId()) == socket && socket.isOpen()) {
+        authenticationBySessionId.put(socket.getId(),
+            new SocketAuthentication(guestId, expiresAt.get()));
+      }
+      return sockets;
+    });
   }
 
   void unregisterSocket(WebSocketSession socket) {
@@ -86,6 +103,7 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
         return sockets.isEmpty() ? null : sockets;
       });
     }
+    authenticationBySessionId.remove(socket.getId());
     revokedSocketIds.remove(socket.getId());
   }
 
@@ -96,6 +114,7 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       sockets.values().forEach(socket -> {
         socket.getAttributes().put(REVOKED_ATTRIBUTE, true);
         revokedSocketIds.add(socket.getId());
+        authenticationBySessionId.remove(socket.getId());
         revokedSockets.add(socket);
       });
       return null;
@@ -123,6 +142,41 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
 
   boolean isRevokedSocket(String sessionId) {
     return sessionId != null && revokedSocketIds.contains(sessionId);
+  }
+
+  boolean hasValidSocketAuthentication(String sessionId) {
+    if (sessionId == null) {
+      return false;
+    }
+    SocketAuthentication authentication = authenticationBySessionId.get(sessionId);
+    if (authentication == null) {
+      return false;
+    }
+    Instant now = clock.instant();
+    if (now.isBefore(authentication.expiresAt())) {
+      return true;
+    }
+
+    return authenticationBySessionId.computeIfPresent(sessionId, (id, current) -> {
+      if (now.isBefore(current.expiresAt())) {
+        return current;
+      }
+      // 이전 마감에 도달했을 때만 재방문 갱신을 읽는다. 여전히 만료된 인증은 제거한다.
+      try {
+        return findAuthenticationExpiration(current.guestId())
+            .filter(now::isBefore)
+            .map(expiresAt -> new SocketAuthentication(current.guestId(), expiresAt))
+            .orElse(null);
+      } catch (DataAccessException exception) {
+        log.warn("STOMP 인증 만료 시각 확인 실패. guestId={}", current.guestId(), exception);
+        return null;
+      }
+    }) != null;
+  }
+
+  private Optional<Instant> findAuthenticationExpiration(long guestId) {
+    return guestRepository.findExpiresAtByGuestId(guestId)
+        .map(expiresAt -> expiresAt.atZone(ZoneId.systemDefault()).toInstant());
   }
 
   public boolean isCurrentSessionRevoked() {
@@ -198,8 +252,9 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     if (type != SimpMessageType.DISCONNECT && isRevoked(headers)) {
       throw new AccessDeniedException("폐기된 STOMP 연결입니다.");
     }
-    if (type != SimpMessageType.HEARTBEAT && type != SimpMessageType.MESSAGE
-        && type != SimpMessageType.SUBSCRIBE && type != SimpMessageType.UNSUBSCRIBE) {
+    if (type != SimpMessageType.CONNECT && type != SimpMessageType.HEARTBEAT
+        && type != SimpMessageType.MESSAGE && type != SimpMessageType.SUBSCRIBE
+        && type != SimpMessageType.UNSUBSCRIBE) {
       return message;
     }
     Long guestId = authenticatedGuestId(SimpMessageHeaderAccessor.getUser(headers));
@@ -208,6 +263,13 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     }
     String sessionId = SimpMessageHeaderAccessor.getSessionId(headers);
     if (sessionId == null) {
+      return message;
+    }
+    // 만료된 인증의 프레임은 브로커에 넘기거나 정상 신호로 기록하기 전에 거부한다.
+    if (!hasValidSocketAuthentication(sessionId)) {
+      throw new AccessDeniedException("STOMP 게스트 인증이 만료되었습니다.");
+    }
+    if (type == SimpMessageType.CONNECT) {
       return message;
     }
 
@@ -232,9 +294,16 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
   @Override
   public Message<?> beforeHandle(Message<?> message, MessageChannel channel, MessageHandler handler) {
     MessageHeaders headers = message.getHeaders();
-    // 이미 수신 큐에 있던 프레임도 폐기 후에는 막고, 브로커의 종료 처리는 통과시킨다.
-    return SimpMessageHeaderAccessor.getMessageType(headers) != SimpMessageType.DISCONNECT
-        && isRevoked(headers) ? null : message;
+    SimpMessageType type = SimpMessageHeaderAccessor.getMessageType(headers);
+    if (type != SimpMessageType.DISCONNECT && isRevoked(headers)) {
+      return null;
+    }
+    // 수신 큐에서 기다리는 동안 만료 시각에 도달한 구독과 전송도 처리하지 않는다.
+    if ((type == SimpMessageType.SUBSCRIBE || type == SimpMessageType.MESSAGE)
+        && !hasValidSocketAuthentication(SimpMessageHeaderAccessor.getSessionId(headers))) {
+      return null;
+    }
+    return message;
   }
 
   @Scheduled(fixedDelay = 1_000, scheduler = "stompHeartbeatTaskScheduler")
@@ -321,5 +390,8 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
   }
 
   private record SessionActivity(SimpAttributes attributes, Instant lastSignalAt) {
+  }
+
+  private record SocketAuthentication(long guestId, Instant expiresAt) {
   }
 }

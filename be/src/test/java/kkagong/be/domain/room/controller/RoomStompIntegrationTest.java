@@ -31,6 +31,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -1743,18 +1744,8 @@ class RoomStompIntegrationTest {
 
     String otherTopic = roomTopic(otherRoom.getRoomId());
     CompletableFuture<AccessDeniedException> denied = new CompletableFuture<>();
-    ChannelInterceptor rejectionProbe = new ChannelInterceptor() {
-      @Override
-      public void afterSendCompletion(Message<?> message, MessageChannel channel, boolean sent,
-          Exception exception) {
-        var headers = message.getHeaders();
-        if (!sent && exception instanceof AccessDeniedException rejection
-            && SimpMessageHeaderAccessor.getMessageType(headers) == SimpMessageType.SUBSCRIBE
-            && otherTopic.equals(SimpMessageHeaderAccessor.getDestination(headers))) {
-          denied.complete(rejection);
-        }
-      }
-    };
+    ChannelInterceptor rejectionProbe =
+        inboundRejectionProbe(SimpMessageType.SUBSCRIBE, otherTopic, denied);
     inboundChannel.addInterceptor(0, rejectionProbe);
     try {
       openSession(member).subscribe(otherTopic, new JsonFrames());
@@ -1762,6 +1753,74 @@ class RoomStompIntegrationTest {
     } finally {
       inboundChannel.removeInterceptor(rejectionProbe);
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = SimpMessageType.class, names = {"SUBSCRIBE", "MESSAGE"})
+  void rejectsFramesAtGuestAuthenticationDeadline(SimpMessageType type) throws Exception {
+    boolean subscribe = type == SimpMessageType.SUBSCRIBE;
+    GuestSession guest = signUp(subscribe ? "만료구독" : "만료전송");
+    Instant expiresAt = setNearGuestExpiration(guest);
+    doReturn(expiresAt.minusSeconds(1)).when(roomTestClock).instant();
+    StompSession session = openSession(guest);
+    awaitSubscriptionProbe(session);
+
+    String destination = subscribe ? "/user/queue/timer" : JOIN_DESTINATION;
+    CompletableFuture<AccessDeniedException> denied = new CompletableFuture<>();
+    ChannelInterceptor rejectionProbe = inboundRejectionProbe(type, destination, denied);
+    inboundChannel.addInterceptor(0, rejectionProbe);
+    try {
+      doReturn(expiresAt).when(roomTestClock).instant();
+      assertThat(session.isConnected()).isTrue();
+      if (subscribe) {
+        session.subscribe(destination, new JsonFrames());
+      } else {
+        session.send(destination, new byte[0]);
+      }
+
+      assertThat(denied.get(5, SECONDS)).hasMessage("STOMP 게스트 인증이 만료되었습니다.");
+      assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+      assertThat(jdbcTemplate.queryForObject("select count(*) from guest where guest_id = ?",
+          Long.class, guest.guestId())).isEqualTo(1L);
+    } finally {
+      inboundChannel.removeInterceptor(rejectionProbe);
+    }
+  }
+
+  @Test
+  void suppressesNotificationsToAnExistingSubscriptionAtGuestAuthenticationDeadline() throws Exception {
+    GuestSession expiring = signUp("만료통지차단");
+    GuestSession active = signUp("만료통지관찰");
+    Instant expiresAt = setNearGuestExpiration(expiring);
+    doReturn(expiresAt.minusSeconds(1)).when(roomTestClock).instant();
+    StompSession expiringTab = joinRoom(expiring).session;
+    StompSession activeTab = joinRoom(active).session;
+    long roomId = roomManager.findParticipation(expiring.guestId()).orElseThrow().roomId();
+    JsonFrames expiringFrames = subscribeToRoom(expiringTab, roomId);
+    JsonFrames activeFrames = subscribeToRoom(activeTab, roomId);
+
+    publishRoomProbe(roomId, 1);
+    assertThat(expiringFrames.next("만료 전 방 통지").path("sequence").asInt()).isEqualTo(1);
+    assertThat(activeFrames.next("유효한 탭의 첫 통지").path("sequence").asInt()).isEqualTo(1);
+
+    doReturn(expiresAt).when(roomTestClock).instant();
+    publishRoomProbe(roomId, 2);
+    assertThat(activeFrames.next("유효한 탭의 다음 통지").path("sequence").asInt()).isEqualTo(2);
+    assertThat(expiringFrames.messages.poll(300, MILLISECONDS)).as("인증 만료 후 기존 구독").isNull();
+  }
+
+  @Test
+  void keepsExistingTabAuthorizedWhenRevisitRenewsAuthentication() throws Exception {
+    GuestSession guest = signUp("연장된탭인증");
+    Instant previousExpiresAt = setNearGuestExpiration(guest);
+    doReturn(previousExpiresAt.minusSeconds(1)).when(roomTestClock).instant();
+    StompSession session = openSession(guest);
+    awaitSubscriptionProbe(session);
+
+    assertThat(send("POST", "/api/v1/guests/me", null, guest).statusCode()).isEqualTo(200);
+    doReturn(previousExpiresAt).when(roomTestClock).instant();
+
+    awaitSubscriptionProbe(session);
   }
 
   @Test
@@ -1912,6 +1971,29 @@ class RoomStompIntegrationTest {
     session.subscribe(roomTopic(roomId), frames);
     awaitSubscriptionProbe(session);
     return frames;
+  }
+
+  private Instant setNearGuestExpiration(GuestSession guest) {
+    LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(5).withNano(0);
+    assertThat(jdbcTemplate.update("update guest set expires_at = ? where guest_id = ?",
+        expiresAt, guest.guestId())).isEqualTo(1);
+    return expiresAt.atZone(ZoneId.systemDefault()).toInstant();
+  }
+
+  private ChannelInterceptor inboundRejectionProbe(SimpMessageType type, String destination,
+      CompletableFuture<AccessDeniedException> denied) {
+    return new ChannelInterceptor() {
+      @Override
+      public void afterSendCompletion(Message<?> message, MessageChannel channel, boolean sent,
+          Exception exception) {
+        var headers = message.getHeaders();
+        if (!sent && exception instanceof AccessDeniedException rejection
+            && SimpMessageHeaderAccessor.getMessageType(headers) == type
+            && destination.equals(SimpMessageHeaderAccessor.getDestination(headers))) {
+          denied.complete(rejection);
+        }
+      }
+    };
   }
 
   private RoomUpdateSubscriptions subscribeToRoomUpdates(GuestSession owner, GuestSession viewer,
