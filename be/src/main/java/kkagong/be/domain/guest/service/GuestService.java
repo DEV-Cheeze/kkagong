@@ -61,29 +61,28 @@ public class GuestService {
   }
 
   @Transactional
-  public GuestMeResponse getMeAndRenewVisit(Long guestId){ //첫 입장, 새로고침 시 로딩에 필요한 데이터를 로드하는 기능
+  public GuestMeResponse getMeAndRenewVisit(Long guestId) {
+    // 갱신으로 게스트 행을 잠근 뒤 같은 트랜잭션에서 프로필과 설정을 읽는다.
+    renewGuestExpiration(guestId);
 
     Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(
-        ErrorCode.GUEST_NOT_FOUND)); //실제 출력에 비해 전체 데이터를 끌어오는 경향이 있음. 추후 문제 발생 시 구간 분석 및 개선 필요
+        ErrorCode.GUEST_NOT_FOUND));
 
     GuestSetting guestSetting = guest.getGuestSetting();
 
     GuestSettings guestSettings = GuestSettings.from(guestSetting);
     GuestProfile guestProfile = GuestProfile.from(guest);
 
-    LocalDateTime now = LocalDateTime.now();
-
-    guestRepository.renewGuestExpiration(guest.getGuestId(), now); //토큰 제한 갱신
-
     return new GuestMeResponse(guestProfile, guestSettings);
   }
 
   @Transactional
-  public void renewGuestExpiration(Long guestId){
-
+  public void renewGuestExpiration(Long guestId) {
     LocalDateTime now = LocalDateTime.now();
-    guestRepository.renewGuestExpiration(guestId, now);
-
+    int renewedCount = guestRepository.renewGuestExpiration(guestId, now, now.plusDays(30));
+    if (renewedCount == 0) {
+      throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
+    }
   }
 
   @Transactional

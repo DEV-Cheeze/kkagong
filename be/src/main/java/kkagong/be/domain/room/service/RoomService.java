@@ -19,6 +19,8 @@ import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
 import kkagong.be.domain.room.event.GuestProfileChanged;
 import kkagong.be.domain.room.repository.RoomStateRepository;
 import kkagong.be.domain.timer.entity.TimerState;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.Room;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
@@ -48,6 +50,10 @@ public class RoomService {
   public RoomInfoResponse joinRoom(long guestId) {
     // 배정 저장과 통지 발행을 같은 락으로 묶어 반납 통지와 순서가 뒤바뀌는 일을 막는다.
     synchronized (roomManager) {
+      // 폐기 전에 처리 큐에 들어온 입장 요청도 좌석 반납을 지나 다시 배정할 수 없다.
+      if (sessions.isCurrentSessionRevoked()) {
+        throw new ErrorException(ErrorCode.UNAUTHORIZED);
+      }
       // 같은 게스트의 재요청은 기존 배정을 반환하고, 새 배정 경로에서만 입장 통지를 발행한다.
       return roomManager.findRoomByGuestId(guestId)
           .map(this::getRoomInfo)

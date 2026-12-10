@@ -2,7 +2,6 @@ package kkagong.be.domain.guest.service;
 
 import jakarta.transaction.Transactional;
 import java.time.Clock;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
@@ -35,9 +34,11 @@ public class AuthService {
       throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
     }
 
-    // 인증에 성공한 첫 요청부터 방문 시각을 기록한다.
+    // 쿠키 조회 후 삭제가 커밋됐을 수 있으므로 방문을 기록할 때 게스트를 다시 확인한다.
     Long guestId = guest.getGuestId();
-    visitStore.startVisitIfAbsent(guestId, clock.instant());
+    if (!visitStore.startVisitIfGuestExists(guestId, clock.instant(), guestRepository::existsById)) {
+      throw new ErrorException(ErrorCode.UNAUTHORIZED);
+    }
     return guestId;
   }
 }

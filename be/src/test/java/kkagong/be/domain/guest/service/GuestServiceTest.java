@@ -3,8 +3,8 @@ package kkagong.be.domain.guest.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -12,7 +12,6 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
-import java.util.Optional;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.enums.CharacterType;
@@ -117,16 +116,18 @@ class GuestServiceTest {
   }
 
   @Test
-  @DisplayName("재방문할 게스트가 없으면 GUEST_NOT_FOUND를 반환하고 저장소를 변경하지 않는다")
-  void visitForMissingGuestDoesNotRenewExpiration() {
+  @DisplayName("재방문 갱신 대상이 없으면 EXPIRED_TOKEN을 반환하고 프로필을 조회하지 않는다")
+  void visitWithoutRenewalDoesNotLoadProfile() {
     long guestId = 42L;
-    when(guestRepository.findById(guestId)).thenReturn(Optional.empty());
+    when(guestRepository.renewGuestExpiration(eq(guestId), any(LocalDateTime.class),
+        any(LocalDateTime.class))).thenReturn(0);
 
     assertThatThrownBy(() -> guestService.getMeAndRenewVisit(guestId))
         .isInstanceOfSatisfying(ErrorException.class,
-            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.GUEST_NOT_FOUND));
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN));
 
-    verify(guestRepository).findById(guestId);
+    verify(guestRepository).renewGuestExpiration(eq(guestId), any(LocalDateTime.class),
+        any(LocalDateTime.class));
     verifyNoMoreInteractions(guestRepository);
     verifyNoInteractions(sessionTokenGenerator, guestSettingService);
   }
@@ -136,6 +137,8 @@ class GuestServiceTest {
   void renewalUsesServerTimeForTheSpecifiedGuest() {
     Long guestId = 42L;
     LocalDateTime now = LocalDateTime.of(2026, 11, 22, 12, 0);
+    LocalDateTime newExpiresAt = now.plusDays(30);
+    when(guestRepository.renewGuestExpiration(guestId, now, newExpiresAt)).thenReturn(1);
 
     try (MockedStatic<LocalDateTime> time = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
       time.when(LocalDateTime::now).thenReturn(now);
@@ -143,7 +146,7 @@ class GuestServiceTest {
       guestService.renewGuestExpiration(guestId);
     }
 
-    verify(guestRepository).renewGuestExpiration(guestId, now);
+    verify(guestRepository).renewGuestExpiration(guestId, now, newExpiresAt);
     verifyNoInteractions(sessionTokenGenerator);
   }
 
@@ -154,7 +157,7 @@ class GuestServiceTest {
     LocalDateTime now = LocalDateTime.of(2026, 11, 22, 12, 0);
     DataAccessResourceFailureException failure =
         new DataAccessResourceFailureException("기간 갱신 실패");
-    doThrow(failure).when(guestRepository).renewGuestExpiration(guestId, now);
+    when(guestRepository.renewGuestExpiration(guestId, now, now.plusDays(30))).thenThrow(failure);
 
     try (MockedStatic<LocalDateTime> time = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
       time.when(LocalDateTime::now).thenReturn(now);

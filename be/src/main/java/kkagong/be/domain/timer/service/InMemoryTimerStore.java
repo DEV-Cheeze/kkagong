@@ -43,28 +43,64 @@ public class InMemoryTimerStore {
     return Set.copyOf(runningFocusGuests);
   }
 
+  public void clearGuest(long guestId, Runnable clearRelatedState) {
+    withGuestTimer(guestId, timer -> {
+      // 기존 게스트 락을 공유하면서 실행·보관 상태를 없애 늦게 도착한 종료 작업을 무효화한다.
+      timer.state = null;
+      runningFocusGuests.remove(guestId);
+      recoveryDeadlineByGuestId.remove(guestId);
+      try {
+        clearRelatedState.run();
+      } finally {
+        timers.remove(guestId, timer);
+      }
+      return null;
+    });
+  }
+
   public TimerState update(Long guestId, Function<Optional<TimerState>, TimerState> change) { // 사용자 타이머 업데이트
     return update(guestId, change, state -> {});
   }
 
   public TimerState update(Long guestId, Function<Optional<TimerState>, TimerState> change,
       Consumer<TimerState> afterSave) {
-    // 게스트별 항목을 락으로 사용한다. 같은 게스트의 모든 변경 경로가 이 항목을 공유한다.
-    GuestTimer timer = timers.computeIfAbsent(guestId, id -> new GuestTimer());
-    synchronized (timer) {
+    return withGuestTimer(guestId, timer -> {
       // 정기 검사 전의 조작도 마감이 지난 구간을 재개할 수 없게 먼저 만료를 확인한다.
       discardExpiredRecovery(guestId, timer);
       TimerState next = change.apply(Optional.ofNullable(timer.state));
       return saveAndNotify(guestId, timer, next, afterSave);
-    }
+    });
   }
 
   public <T> T readLocked(Long guestId, Function<Optional<TimerState>, T> change) {
-    // 게스트별 항목을 락으로 사용한다. 같은 게스트의 모든 변경 경로가 이 항목을 공유한다.
-    GuestTimer timer = timers.computeIfAbsent(guestId, id -> new GuestTimer());
-    synchronized (timer) {
+    return withGuestTimer(guestId, timer -> {
       discardExpiredRecovery(guestId, timer);
       return change.apply(Optional.ofNullable(timer.state));
+    });
+  }
+
+  public void runWithExistingLock(long guestId, Runnable action) {
+    GuestTimer timer = timers.get(guestId);
+    if (timer == null) {
+      return;
+    }
+    synchronized (timer) {
+      // 이미 정리된 게스트의 늦은 저장 결과가 락 항목을 다시 만들지 않는다.
+      if (timers.get(guestId) == timer) {
+        action.run();
+      }
+    }
+  }
+
+  private <T> T withGuestTimer(Long guestId, Function<GuestTimer, T> action) {
+    // 락을 기다리는 동안 삭제가 끝났다면 현재 맵에 남아 있는 락을 찾아 다시 실행한다.
+    while (true) {
+      GuestTimer timer = timers.computeIfAbsent(guestId, id -> new GuestTimer());
+      synchronized (timer) {
+        if (timers.get(guestId) == timer) {
+          return action.apply(timer);
+        }
+      }
     }
   }
   
@@ -80,6 +116,9 @@ public class InMemoryTimerStore {
       return Optional.empty();
     }
     synchronized (timer) {
+      if (timers.get(guestId) != timer) {
+        return Optional.empty();
+      }
       discardExpiredRecovery(guestId, timer);
       return Optional.ofNullable(timer.state)
           .map(current -> saveAndNotify(guestId, timer, change.apply(current), afterSave));
@@ -98,8 +137,10 @@ public class InMemoryTimerStore {
     }
     synchronized (timer) {
       // 마감 전에는 남은 시간을 유지하고, 마감 시각부터는 이전 구간을 삭제한다.
-      discardExpiredRecovery(guestId, timer);
-      recoveryDeadlineByGuestId.remove(guestId);
+      if (timers.get(guestId) == timer) {
+        discardExpiredRecovery(guestId, timer);
+        recoveryDeadlineByGuestId.remove(guestId);
+      }
     }
   }
 
@@ -112,9 +153,11 @@ public class InMemoryTimerStore {
     recoveryDeadlineByGuestId.forEach((guestId, deadline) -> {
       if (!now.isBefore(deadline)) {
         GuestTimer timer = timers.get(guestId);
-        synchronized (timer) {
-          // 검사 도중 복구되거나 새 보관 기한이 생겼을 수 있으므로 현재 기한을 다시 읽는다.
-          discardExpiredRecovery(guestId, timer);
+        if (timer != null) {
+          synchronized (timer) {
+            // 검사 도중 복구되거나 새 보관 기한이 생겼을 수 있으므로 현재 기한을 다시 읽는다.
+            discardExpiredRecovery(guestId, timer);
+          }
         }
       }
     });
@@ -122,7 +165,7 @@ public class InMemoryTimerStore {
 
   private void discardExpiredRecovery(Long guestId, GuestTimer timer) {
     Instant deadline = recoveryDeadlineByGuestId.get(guestId);
-    if (deadline == null || clock.instant().isBefore(deadline)) {
+    if (deadline == null || timers.get(guestId) != timer || clock.instant().isBefore(deadline)) {
       return;
     }
 

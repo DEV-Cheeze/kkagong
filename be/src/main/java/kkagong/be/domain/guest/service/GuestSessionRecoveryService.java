@@ -85,6 +85,11 @@ public class GuestSessionRecoveryService {
     });
   }
 
+  void clearGrace(long guestId) {
+    // 자료 삭제에서는 기존 유예 시각에 관계없이 복구 정보를 제거한다.
+    graceByGuestId.remove(guestId);
+  }
+
   private void endGrace(long guestId, RecoveryGrace grace) {
     // 단절 전 방문의 누적만 지운다. 오늘 누적과 타이머의 일시정지 잔여시간은 별도 생명주기를 따른다.
     visits.endVisit(guestId);

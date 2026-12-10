@@ -38,6 +38,15 @@ public class TimerConfig {
   }
 
   @Bean
+  public TaskScheduler guestExpirationTaskScheduler() {
+    // 만료 삭제의 DB 대기를 타이머와 STOMP 스케줄러에서 분리한다.
+    ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+    scheduler.setPoolSize(1);
+    scheduler.setThreadNamePrefix("guest-expiration-");
+    return scheduler;
+  }
+
+  @Bean
   public Clock clock() {
     return Clock.systemUTC();
   }

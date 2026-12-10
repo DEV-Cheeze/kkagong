@@ -158,10 +158,10 @@ public class FocusSettlementScheduler {
         break;
       }
       //변경 대상 일괄 검색
-      timerStore.readLocked(id.getGuestId(), ignored -> {
+      timerStore.runWithExistingLock(id.getGuestId(), () -> {
         // 게스트 락을 기다리는 중에 마감이 지났다면 DB 조회를 시작하지 않는다.
         if (!hasTimeLeft.getAsBoolean()) {
-          return null;
+          return;
         }
         try {
           visitStore.selectPersistItems(id).ifPresentOrElse(snapshots::add, () -> visitStore.clearRetryableFailure(id));
@@ -169,7 +169,6 @@ public class FocusSettlementScheduler {
           log.warn("집중시간 DB 기준값 조회 실패 id={}", id, ex);
           recordPersistenceFailure(id, clock.instant(), OptionalLong.empty(), isRetryable(ex));
         }
-        return null;
       });
     }
 

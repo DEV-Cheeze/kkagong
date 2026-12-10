@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import kkagong.be.domain.guest.entity.Guest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -15,11 +16,48 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
 
   Optional<Guest> findByAuthTokenHash(String authTokenHash);
 
+  @Query("SELECT g.expiresAt FROM Guest g WHERE g.guestId = :guestId")
+  Optional<LocalDateTime> findExpiresAtByGuestId(@Param("guestId") Long guestId);
+
   @Modifying
   @Query("""
-  UPDATE Guest SET expiresAt = :now + 30 day, lastSeenAt = :now WHERE guestId = :id
-  """)
-  void renewGuestExpiration(@Param("id") Long guestId, @Param("now") LocalDateTime now);
+      UPDATE Guest
+      SET expiresAt = :newExpiresAt, lastSeenAt = :now
+      WHERE guestId = :id AND expiresAt > :now
+      """)
+  int renewGuestExpiration(@Param("id") Long guestId, @Param("now") LocalDateTime now,
+      @Param("newExpiresAt") LocalDateTime newExpiresAt);
+
+  // 만료 스캔에서 게스트 엔티티 대신 삭제 후보 ID만 읽는다.
+  @Query("""
+      SELECT g.guestId FROM Guest g
+      WHERE g.expiresAt <= :cutoff AND g.guestId > :lastGuestId
+      ORDER BY g.guestId
+      """)
+  List<Long> findExpiredGuestIds(@Param("cutoff") LocalDateTime cutoff,
+      @Param("lastGuestId") long lastGuestId, Pageable batch);
+
+  @Query(value = """
+      SELECT guest_id
+      FROM guest
+      WHERE guest_id = :guestId
+      FOR UPDATE
+      """, nativeQuery = true)
+  Optional<Long> lockGuestForDeletion(@Param("guestId") Long guestId);
+
+  @Modifying
+  @Query("""
+      DELETE FROM Guest
+      WHERE guestId = :guestId
+      """)
+  int deleteGuestRow(@Param("guestId") Long guestId);
+
+  @Modifying
+  @Query("""
+      DELETE FROM Guest
+      WHERE guestId = :guestId AND expiresAt <= :now
+      """)
+  int deleteExpiredGuestRow(@Param("guestId") Long guestId, @Param("now") LocalDateTime now);
 
   @Query(value = """
     SELECT guest_id

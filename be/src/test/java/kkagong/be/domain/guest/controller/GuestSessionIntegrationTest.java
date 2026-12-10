@@ -1,15 +1,18 @@
 package kkagong.be.domain.guest.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -20,9 +23,15 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
+import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.FocusSettlementScheduler;
+import kkagong.be.domain.guest.service.FocusSummaryService;
+import kkagong.be.domain.guest.service.GuestDeleted;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -42,7 +51,12 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.ApplicationEvent;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.PayloadApplicationEvent;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.TaskScheduler;
@@ -51,6 +65,11 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties = {
     "spring.jpa.hibernate.ddl-auto=create-drop",
@@ -65,6 +84,7 @@ class GuestSessionIntegrationTest {
   private static final String SIGNUP_URL = "/api/v1/guests/signup";
   private static final String ME_URL = "/api/v1/guests/me";
   private static final String FOCUS_SUMMARY_URL = ME_URL + "/focus-summary";
+  private static final String ROOM_MEMBERSHIP_URL = "/api/v1/rooms/me";
   private static final String TIMER_URL = "/api/v1/timer";
   private static final String TIMER_ACTIONS_URL = TIMER_URL + "/actions";
   private static final String PROFILE_URL = ME_URL + "/profile";
@@ -82,6 +102,9 @@ class GuestSessionIntegrationTest {
   private JdbcTemplate jdbcTemplate;
 
   @Autowired
+  private ConfigurableApplicationContext applicationContext;
+
+  @Autowired
   private InMemoryTimerStore timerStore;
 
   @Autowired
@@ -89,6 +112,15 @@ class GuestSessionIntegrationTest {
 
   @Autowired
   private FocusSettlementScheduler focusSettlementScheduler;
+
+  @Autowired
+  private FocusSummaryService focusSummaryService;
+
+  @Autowired
+  private GuestDeletionService guestDeletionService;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
 
   @MockitoBean(name = "focusSettlementTaskScheduler")
   private TaskScheduler focusSettlementTaskScheduler;
@@ -101,6 +133,9 @@ class GuestSessionIntegrationTest {
 
   @MockitoSpyBean
   private DailyFocusRepository dailyFocusRepository;
+
+  @MockitoSpyBean
+  private AuthService authService;
 
   @BeforeEach
   void clearGuests() {
@@ -774,13 +809,24 @@ class GuestSessionIntegrationTest {
     LocalDateTime previousVisit = LocalDateTime.now().minusDays(10).withNano(0);
     jdbcTemplate.update("update guest set last_seen_at = ?, expires_at = ? where guest_id = ?",
         previousVisit, previousVisit.plusDays(30), guestId);
-    jdbcTemplate.update("update guest_setting set focus_minutes = 45 where guest_id = ?", guestId);
+    jdbcTemplate.update("""
+        update guest_setting
+        set focus_minutes = 45, short_break_minutes = 8, long_break_minutes = 20,
+            auto_transition = true, share_current_task = false
+        where guest_id = ?
+        """, guestId);
     Visit otherGuestVisit = visitOf(otherGuestId);
 
     mockMvc.perform(post(ME_URL).secure(true).cookie(session))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("재방문게스트"))
+        .andExpect(jsonPath("$.data.guestProfile.characterType").value("Default_Male"))
+        .andExpect(jsonPath("$.data.guestProfile.drinkType").value("Americano_ICE"))
         .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(45))
+        .andExpect(jsonPath("$.data.guestSettings.shortBreakMinutes").value(8))
+        .andExpect(jsonPath("$.data.guestSettings.longBreakMinutes").value(20))
+        .andExpect(jsonPath("$.data.guestSettings.autoTransition").value(true))
+        .andExpect(jsonPath("$.data.guestSettings.shareCurrentTask").value(false))
         .andExpect(cookie().value(COOKIE_NAME, session.getValue()))
         .andExpect(cookie().maxAge(COOKIE_NAME, THIRTY_DAYS_IN_SECONDS));
 
@@ -800,8 +846,146 @@ class GuestSessionIntegrationTest {
   }
 
   @Test
+  void rejectsGuestThatExpiresAfterAuthenticationWithoutRefreshingCookie() throws Exception {
+    Cookie session = signUp("인증후만료");
+    Long guestId = guestIdOf("인증후만료");
+    Visit originalVisit = visitOf(guestId);
+    LocalDateTime expiredAt = LocalDateTime.now().minusSeconds(1).withNano(0);
+    changeGuestAfterAuthentication(session, authenticatedId -> assertThat(jdbcTemplate.update(
+        "update guest set expires_at = ? where guest_id = ?", expiredAt, authenticatedId))
+        .isEqualTo(1));
+
+    expectUnauthorized(post(ME_URL).secure(true).cookie(session), ErrorCode.EXPIRED_TOKEN);
+
+    assertThat(visitOf(guestId)).isEqualTo(new Visit(originalVisit.lastSeenAt(), expiredAt));
+  }
+
+  @Test
+  void rejectsGuestThatIsDeletedAfterAuthenticationWithoutRefreshingCookie() throws Exception {
+    Cookie session = signUp("인증후삭제");
+    Long guestId = guestIdOf("인증후삭제");
+    changeGuestAfterAuthentication(session, authenticatedId -> {
+      jdbcTemplate.update("delete from guest_setting where guest_id = ?", authenticatedId);
+      assertThat(jdbcTemplate.update("delete from guest where guest_id = ?", authenticatedId))
+          .isEqualTo(1);
+    });
+
+    expectUnauthorized(post(ME_URL).secure(true).cookie(session), ErrorCode.EXPIRED_TOKEN);
+
+    assertThat(jdbcTemplate.queryForObject("select count(*) from guest where guest_id = ?",
+        Long.class, guestId)).isZero();
+  }
+
+  @Test
+  void rejectsGuestDeletedDuringAuthenticationWithoutRecreatingVisit() throws Exception {
+    Cookie session = signUp("인증중삭제");
+    Long guestId = guestIdOf("인증중삭제");
+    mockMvc.perform(get(ROOM_MEMBERSHIP_URL).secure(true).cookie(session))
+        .andExpect(status().isOk());
+    assertThat(focusSummaryService.getVisitFocusSnapshot(guestId).visitStartedAt()).isNotNull();
+
+    TransactionTemplate deletion = new TransactionTemplate(transactionManager);
+    deletion.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    Thread requestThread = Thread.currentThread();
+    AtomicBoolean deleteAfterLookup = new AtomicBoolean(true);
+    doAnswer(invocation -> {
+      if (Thread.currentThread() == requestThread && deleteAfterLookup.getAndSet(false)) {
+        // 인증 조회가 끝나고 방문 시각을 기록하기 직전에 별도 트랜잭션으로 삭제를 커밋한다.
+        deletion.executeWithoutResult(status -> {
+          // Hibernate가 생성한 H2 FK에는 CASCADE가 없어 설정 행을 같은 트랜잭션에서 지운다.
+          jdbcTemplate.update("delete from guest_setting where guest_id = ?", guestId);
+          assertThat(guestDeletionService.deleteGuest(guestId)).isTrue();
+        });
+      }
+      return Instant.now();
+    }).when(timerClock).instant();
+
+    expectUnauthorized(get(ROOM_MEMBERSHIP_URL).secure(true).cookie(session), ErrorCode.UNAUTHORIZED);
+
+    assertThat(deleteAfterLookup).isFalse();
+    assertThat(focusSummaryService.getVisitFocusSnapshot(guestId).visitStartedAt()).isNull();
+  }
+
+  @Test
   void missingCookieReturnsUnauthorized() throws Exception {
     expectUnauthorized(post(ME_URL).secure(true), ErrorCode.UNAUTHORIZED);
+  }
+
+  @Test
+  void deletesOnlyAuthenticatedGuestAndExpiresCookieAfterCommit() throws Exception {
+    Cookie session = signUp("자료삭제요청");
+    Long guestId = guestIdOf("자료삭제요청");
+    Cookie otherSession = signUp("다른게스트");
+    Long otherGuestId = guestIdOf("다른게스트");
+
+    // Hibernate가 만든 H2 FK는 CASCADE를 적용하지 않으므로 본인 설정 행을 먼저 비운다.
+    assertThat(jdbcTemplate.update("delete from guest_setting where guest_id = ?", guestId))
+        .isEqualTo(1);
+
+    mockMvc.perform(delete(ME_URL).secure(true).cookie(session)
+            .param("guestId", otherGuestId.toString()))
+        .andExpect(status().isNoContent())
+        .andExpect(content().string(""))
+        .andExpect(cookie().value(COOKIE_NAME, ""))
+        .andExpect(cookie().maxAge(COOKIE_NAME, 0))
+        .andExpect(cookie().path(COOKIE_NAME, "/"))
+        .andExpect(cookie().httpOnly(COOKIE_NAME, true))
+        .andExpect(cookie().secure(COOKIE_NAME, true));
+
+    assertThat(jdbcTemplate.queryForList("select guest_id from guest", Long.class))
+        .containsExactly(otherGuestId);
+    mockMvc.perform(post(ME_URL).secure(true).cookie(otherSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestProfile.nickname").value("다른게스트"));
+    expectUnauthorized(delete(ME_URL).secure(true).cookie(session), ErrorCode.UNAUTHORIZED);
+    expectUnauthorized(post(ME_URL).secure(true).cookie(session), ErrorCode.UNAUTHORIZED);
+  }
+
+  @Test
+  void deleteGuestRequiresCookie() throws Exception {
+    signUp("쿠키없는삭제");
+    Long guestId = guestIdOf("쿠키없는삭제");
+
+    expectUnauthorized(delete(ME_URL).secure(true).param("guestId", guestId.toString()),
+        ErrorCode.UNAUTHORIZED);
+
+    assertThat(guestIdOf("쿠키없는삭제")).isEqualTo(guestId);
+  }
+
+  @Test
+  void deleteCommitFailureKeepsGuestAndDoesNotExpireCookie() throws Exception {
+    Cookie session = signUp("삭제커밋실패");
+    Long guestId = guestIdOf("삭제커밋실패");
+    jdbcTemplate.update("delete from guest_setting where guest_id = ?", guestId);
+
+    var commitFailure = new DataAccessResourceFailureException("삭제 커밋 실패");
+    ApplicationListener<ApplicationEvent> failDeleteCommit = event -> {
+      if (event instanceof PayloadApplicationEvent<?> payload
+          && payload.getPayload() instanceof GuestDeleted deleted && deleted.guestId() == guestId) {
+        // 실제 삭제문이 끝난 뒤 커밋 직전에 실패시켜 전체 삭제를 롤백한다.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+          @Override
+          public void beforeCommit(boolean readOnly) {
+            throw commitFailure;
+          }
+        });
+      }
+    };
+    applicationContext.addApplicationListener(failDeleteCommit);
+    try {
+      mockMvc.perform(delete(ME_URL).secure(true).cookie(session))
+          .andExpect(status().isInternalServerError())
+          .andExpect(jsonPath("$.code").value(500))
+          .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
+          .andExpect(result -> assertThat(result.getResolvedException()).isSameAs(commitFailure));
+    } finally {
+      applicationContext.removeApplicationListener(failDeleteCommit);
+    }
+
+    assertThat(guestIdOf("삭제커밋실패")).isEqualTo(guestId);
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todayFocusMs").value(0));
   }
 
   @Test
@@ -946,8 +1130,7 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.data.todayFocusMs").value(0))
         .andExpect(jsonPath("$.data.visitFocusMs").value(0));
 
-    verify(dailyFocusRepository).findById(
-        new DailyFocusId(guestId, FOCUS_SUMMARY_QUERY_TIME.toLocalDate()));
+    verify(dailyFocusRepository).findTotalMsForGuest(guestId, FOCUS_SUMMARY_QUERY_TIME.toLocalDate());
   }
 
   @Test
@@ -957,9 +1140,9 @@ class GuestSessionIntegrationTest {
     Long guestId = guestIdOf(nickname);
     when(timerClock.instant()).thenReturn(FOCUS_SUMMARY_QUERY_TIME.toInstant());
 
-    DailyFocusId dailyFocusId = new DailyFocusId(guestId, FOCUS_SUMMARY_QUERY_TIME.toLocalDate());
+    LocalDate focusDate = FOCUS_SUMMARY_QUERY_TIME.toLocalDate();
     doThrow(new DataAccessResourceFailureException("일별 집중시간 조회 실패"))
-        .when(dailyFocusRepository).findById(dailyFocusId);
+        .when(dailyFocusRepository).findTotalMsForGuest(guestId, focusDate);
 
     mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
         .andExpect(status().isInternalServerError())
@@ -967,7 +1150,7 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.message").value(ErrorCode.INTERNAL_SERVER_ERROR.getMessage()))
         .andExpect(jsonPath("$.data").doesNotExist());
 
-    verify(dailyFocusRepository).findById(dailyFocusId);
+    verify(dailyFocusRepository).findTotalMsForGuest(guestId, focusDate);
   }
 
   @Test
@@ -1114,6 +1297,15 @@ class GuestSessionIntegrationTest {
             """.formatted(nickname));
   }
 
+  private void changeGuestAfterAuthentication(Cookie session, Consumer<Long> change) {
+    doAnswer(invocation -> {
+      // 실제 쿠키 인증에 성공한 직후, 재방문 갱신이 시작되기 전에 DB 상태를 변경한다.
+      Long guestId = (Long) invocation.callRealMethod();
+      change.accept(guestId);
+      return guestId;
+    }).when(authService).validateToken(session.getValue());
+  }
+
   private void expectUnauthorized(MockHttpServletRequestBuilder request, ErrorCode errorCode)
       throws Exception {
     mockMvc.perform(request)
@@ -1121,6 +1313,7 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.code").value(401))
         .andExpect(jsonPath("$.message").value(errorCode.getMessage()))
         .andExpect(jsonPath("$.data").doesNotExist())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
         .andExpect(cookie().doesNotExist(COOKIE_NAME));
   }
 
