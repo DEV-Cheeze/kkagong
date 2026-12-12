@@ -73,13 +73,14 @@ class GuestSoundSettingsIntegrationTest {
 
     mockMvc.perform(get(SETTINGS_URL).secure(true).cookie(session.cookie()))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.length()").value(4))
+        .andExpect(jsonPath("$.data.length()").value(5))
         .andExpect(content().json("""
             {"code": 200, "data": [
               {"soundCodes": "KEYBOARD", "volume": 50, "enabled": false},
               {"soundCodes": "CAFE", "volume": 50, "enabled": false},
               {"soundCodes": "WRITING", "volume": 50, "enabled": false},
-              {"soundCodes": "OUTSIDE", "volume": 50, "enabled": false}
+              {"soundCodes": "RAIN", "volume": 50, "enabled": false},
+              {"soundCodes": "FIREPLACE", "volume": 50, "enabled": false}
             ]}
             """));
 
@@ -95,18 +96,57 @@ class GuestSoundSettingsIntegrationTest {
 
     mockMvc.perform(get(SETTINGS_URL).secure(true).cookie(session.cookie()))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.length()").value(4))
+        .andExpect(jsonPath("$.data.length()").value(5))
         .andExpect(content().json("""
             {"code": 200, "data": [
               {"soundCodes": "KEYBOARD", "volume": 70, "enabled": true},
               {"soundCodes": "CAFE", "volume": 50, "enabled": false},
               {"soundCodes": "WRITING", "volume": 50, "enabled": false},
-              {"soundCodes": "OUTSIDE", "volume": 50, "enabled": false}
+              {"soundCodes": "RAIN", "volume": 50, "enabled": false},
+              {"soundCodes": "FIREPLACE", "volume": 50, "enabled": false}
             ]}
             """));
 
     assertThat(storedSettings())
         .containsExactly(new StoredSetting(session.guestId(), KEYBOARD, 70, true));
+  }
+
+  @Test
+  void hidesRetiredSoundAndPreservesItsStoredSetting() throws Exception {
+    GuestSession session = signUp("기존환경음");
+    StoredSetting legacySetting = new StoredSetting(session.guestId(), "OUTSIDE", 65, true);
+    jdbcTemplate.update("""
+        insert into guest_sound_setting (guest_id, sound_code, volume, enabled)
+        values (?, ?, ?, ?)
+        """, legacySetting.guestId(), legacySetting.soundCode(), legacySetting.volume(),
+        legacySetting.enabled());
+
+    mockMvc.perform(get(SETTINGS_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.length()").value(5))
+        .andExpect(jsonPath("$.data[?(@.soundCodes == 'OUTSIDE')]").isEmpty());
+
+    mockMvc.perform(soundPatch(legacySetting.soundCode(), """
+            {"volume": 40, "enabled": false}
+            """).cookie(session.cookie()))
+        .andExpect(status().isBadRequest());
+
+    assertThat(storedSettings()).containsExactly(legacySetting);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"RAIN", "FIREPLACE"})
+  void savesNewSoundThroughExistingPatch(String soundCode) throws Exception {
+    GuestSession session = signUp("새환경음");
+
+    mockMvc.perform(soundPatch(soundCode, """
+            {"volume": 70, "enabled": true}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.soundName").value(soundCode));
+
+    assertThat(storedSettings())
+        .containsExactly(new StoredSetting(session.guestId(), soundCode, 70, true));
   }
 
   @Test

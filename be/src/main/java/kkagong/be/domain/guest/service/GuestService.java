@@ -2,7 +2,6 @@ package kkagong.be.domain.guest.service;
 
 import jakarta.transaction.Transactional;
 import java.time.LocalDateTime;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -87,7 +86,8 @@ public class GuestService {
 
   @Transactional
   public SoundSettingsResponse updateSoundSettings(Long guestId, SoundCodes code, SoundSettingsRequest request){
-    if (request.volume() == null && request.enabled() == null) {
+    if (!SoundCodes.availableCodes().contains(code)
+        || (request.volume() == null && request.enabled() == null)) {
       throw new ErrorException(ErrorCode.INVALID_REQUEST);
     }
 
@@ -110,17 +110,15 @@ public class GuestService {
 
   public List<SoundInfoResponse> getSoundInfo(Long guestId){
 
-    //db에 있는것만 조회하고 나머지는 default로 놓기
-    Map<SoundCodes, SoundInfoResponse> guestSoundMap = guestSoundSettingRepository.findAllByGuestId(guestId, List.of(SoundCodes.values()))
+    List<SoundCodes> availableCodes = SoundCodes.availableCodes();
+    Map<SoundCodes, SoundInfoResponse> guestSoundMap = guestSoundSettingRepository
+        .findAllByGuestId(guestId, availableCodes)
         .stream()
-        .collect(
-            Collectors.toMap(
-                SoundInfoResponse::soundCodes,
-                b -> b
-            )
-        );
+        .collect(Collectors.toMap(SoundInfoResponse::soundCodes, setting -> setting));
 
-    return Arrays.stream(SoundCodes.values()).map(a -> !guestSoundMap.containsKey(a) ? new SoundInfoResponse(a, 50, false) : guestSoundMap.get(a)).toList();
+    return availableCodes.stream()
+        .map(code -> guestSoundMap.getOrDefault(code, new SoundInfoResponse(code, 50, false)))
+        .toList();
   }
 
   public TimerSettingsResponse updateTimerSettings(Long guestId, TimerSettingsRequest request) {
