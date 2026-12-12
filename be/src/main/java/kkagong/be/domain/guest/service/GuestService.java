@@ -9,11 +9,13 @@ import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.GuestSettings;
 import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
+import kkagong.be.domain.guest.dto.request.MusicSettingsRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
 import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
+import kkagong.be.domain.guest.dto.response.MusicSettingsResponse;
 import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
 import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
 import kkagong.be.domain.guest.dto.response.TimerSettingsResponse;
@@ -119,6 +121,21 @@ public class GuestService {
     return availableCodes.stream()
         .map(code -> guestSoundMap.getOrDefault(code, new SoundInfoResponse(code, 50, false)))
         .toList();
+  }
+
+  public MusicSettingsResponse getMusicSettings(Long guestId) {
+    return MusicSettingsResponse.from(guestSettingService.getSettings(guestId));
+  }
+
+  public MusicSettingsResponse updateMusicSettings(Long guestId, MusicSettingsRequest request) {
+    if (request.volume() == null && request.shuffleEnabled() == null
+        && request.spatialAudioEnabled() == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    GuestSetting setting = guestSettingService.updateMusicSettings(guestId, request.volume(),
+        request.shuffleEnabled(), request.spatialAudioEnabled());
+    return MusicSettingsResponse.from(setting);
   }
 
   public TimerSettingsResponse updateTimerSettings(Long guestId, TimerSettingsRequest request) {
