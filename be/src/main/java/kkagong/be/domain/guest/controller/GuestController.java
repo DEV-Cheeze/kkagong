@@ -7,12 +7,14 @@ import java.util.List;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
+import kkagong.be.domain.guest.dto.request.MusicSettingsRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
 import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
 import kkagong.be.domain.guest.dto.response.FocusSummaryResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
+import kkagong.be.domain.guest.dto.response.MusicSettingsResponse;
 import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
 import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
 import kkagong.be.domain.guest.dto.response.TimerSettingsResponse;
@@ -120,6 +122,19 @@ public class GuestController {
     List<SoundInfoResponse> response = guestService.getSoundInfo(guestId);
 
     return ApiResponse.ok(response);
+  }
+
+  @GetMapping("/me/music-settings")
+  public ApiResponse<MusicSettingsResponse> getMusicSettings(
+      @AuthenticationPrincipal Long guestId) {
+    return ApiResponse.ok(guestService.getMusicSettings(guestId));
+  }
+
+  @PatchMapping("/me/music-settings")
+  public ApiResponse<MusicSettingsResponse> updateMusicSettings(
+      @AuthenticationPrincipal Long guestId,
+      @RequestBody @Valid MusicSettingsRequest request) {
+    return ApiResponse.ok(guestService.updateMusicSettings(guestId, request));
   }
 
   @PatchMapping("/me/timer-settings")

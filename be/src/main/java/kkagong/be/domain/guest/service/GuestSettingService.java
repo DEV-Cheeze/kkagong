@@ -27,6 +27,21 @@ public class GuestSettingService {
 
   }
 
+  public GuestSetting getSettings(Long guestId) {
+    return guestSettingRepository.findById(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+  }
+
+  @Transactional
+  public GuestSetting updateMusicSettings(Long guestId, Integer volume, Boolean shuffleEnabled,
+      Boolean spatialAudioEnabled) {
+    // 타이머·공개 설정과 같은 행을 잠근 뒤 전달받은 음악 설정만 반영한다.
+    GuestSetting setting = guestSettingRepository.findByGuestId(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+    setting.changeMusicSettings(volume, shuffleEnabled, spatialAudioEnabled);
+    return setting;
+  }
+
   @Transactional
   public GuestSetting updateTimerSettings(Long guestId, Integer focusMinutes,
       Integer shortBreakMinutes, Integer longBreakMinutes, Boolean autoTransition) {

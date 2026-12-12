@@ -4,6 +4,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
@@ -29,6 +30,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -48,6 +50,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class GuestSoundSettingsIntegrationTest {
 
   private static final String SETTINGS_URL = "/api/v1/guests/me/sound-settings";
+  private static final String MUSIC_SETTINGS_URL = "/api/v1/guests/me/music-settings";
   private static final String COOKIE_NAME = "guestId";
   private static final String KEYBOARD = "KEYBOARD";
 
@@ -73,13 +76,14 @@ class GuestSoundSettingsIntegrationTest {
 
     mockMvc.perform(get(SETTINGS_URL).secure(true).cookie(session.cookie()))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.length()").value(4))
+        .andExpect(jsonPath("$.data.length()").value(5))
         .andExpect(content().json("""
             {"code": 200, "data": [
               {"soundCodes": "KEYBOARD", "volume": 50, "enabled": false},
               {"soundCodes": "CAFE", "volume": 50, "enabled": false},
               {"soundCodes": "WRITING", "volume": 50, "enabled": false},
-              {"soundCodes": "OUTSIDE", "volume": 50, "enabled": false}
+              {"soundCodes": "RAIN", "volume": 50, "enabled": false},
+              {"soundCodes": "FIREPLACE", "volume": 50, "enabled": false}
             ]}
             """));
 
@@ -95,18 +99,137 @@ class GuestSoundSettingsIntegrationTest {
 
     mockMvc.perform(get(SETTINGS_URL).secure(true).cookie(session.cookie()))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.length()").value(4))
+        .andExpect(jsonPath("$.data.length()").value(5))
         .andExpect(content().json("""
             {"code": 200, "data": [
               {"soundCodes": "KEYBOARD", "volume": 70, "enabled": true},
               {"soundCodes": "CAFE", "volume": 50, "enabled": false},
               {"soundCodes": "WRITING", "volume": 50, "enabled": false},
-              {"soundCodes": "OUTSIDE", "volume": 50, "enabled": false}
+              {"soundCodes": "RAIN", "volume": 50, "enabled": false},
+              {"soundCodes": "FIREPLACE", "volume": 50, "enabled": false}
             ]}
             """));
 
     assertThat(storedSettings())
         .containsExactly(new StoredSetting(session.guestId(), KEYBOARD, 70, true));
+  }
+
+  @Test
+  void hidesRetiredSoundAndPreservesItsStoredSetting() throws Exception {
+    GuestSession session = signUp("기존환경음");
+    StoredSetting legacySetting = new StoredSetting(session.guestId(), "OUTSIDE", 65, true);
+    jdbcTemplate.update("""
+        insert into guest_sound_setting (guest_id, sound_code, volume, enabled)
+        values (?, ?, ?, ?)
+        """, legacySetting.guestId(), legacySetting.soundCode(), legacySetting.volume(),
+        legacySetting.enabled());
+
+    mockMvc.perform(get(SETTINGS_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.length()").value(5))
+        .andExpect(jsonPath("$.data[?(@.soundCodes == 'OUTSIDE')]").isEmpty());
+
+    mockMvc.perform(soundPatch(legacySetting.soundCode(), """
+            {"volume": 40, "enabled": false}
+            """).cookie(session.cookie()))
+        .andExpect(status().isBadRequest());
+
+    assertThat(storedSettings()).containsExactly(legacySetting);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"RAIN", "FIREPLACE"})
+  void savesNewSoundThroughExistingPatch(String soundCode) throws Exception {
+    GuestSession session = signUp("새환경음");
+
+    mockMvc.perform(soundPatch(soundCode, """
+            {"volume": 70, "enabled": true}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.soundName").value(soundCode));
+
+    assertThat(storedSettings())
+        .containsExactly(new StoredSetting(session.guestId(), soundCode, 70, true));
+  }
+
+  @Test
+  void readsDefaultMusicSettingsForNewGuest() throws Exception {
+    GuestSession session = signUp("기본음악설정");
+
+    mockMvc.perform(get(MUSIC_SETTINGS_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(musicSettingsResponse(50, false, false));
+    mockMvc.perform(head(MUSIC_SETTINGS_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 100})
+  void savesMusicSettingsAndPreservesOmittedValues(int volume) throws Exception {
+    GuestSession session = signUp("음악설정게스트");
+    GuestSession other = signUp("다른음악게스트");
+    patchKeyboard(session, """
+        {"volume": 35, "enabled": true}
+        """).andExpect(status().isOk());
+
+    mockMvc.perform(musicPatch("""
+            {"volume": 65, "shuffleEnabled": true, "spatialAudioEnabled": true}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(musicSettingsResponse(65, true, true));
+
+    mockMvc.perform(musicPatch("""
+            {"volume": %d}
+            """.formatted(volume)).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(musicSettingsResponse(volume, true, true));
+
+    mockMvc.perform(musicPatch("""
+            {"spatialAudioEnabled": false}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(musicSettingsResponse(volume, true, false));
+
+    mockMvc.perform(get(MUSIC_SETTINGS_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(musicSettingsResponse(volume, true, false));
+    mockMvc.perform(get(MUSIC_SETTINGS_URL).secure(true).cookie(other.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(musicSettingsResponse(50, false, false));
+    assertThat(storedSettings())
+        .containsExactly(new StoredSetting(session.guestId(), KEYBOARD, 35, true));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "{}",
+      "{\"volume\": -1}",
+      "{\"volume\": 101}",
+      "{\"volume\": 65.5}",
+      "{\"volume\": \"65\"}",
+      "{\"volume\": 65, \"shuffleEnabled\": \"true\"}",
+      "{\"volume\": 65, \"spatialAudioEnabled\": 1}"
+  })
+  void rejectsInvalidMusicSettingsWithoutChangingStoredValues(String body) throws Exception {
+    GuestSession session = signUp("음악입력검증");
+
+    mockMvc.perform(musicPatch(body).cookie(session.cookie()))
+        .andExpect(status().isBadRequest());
+    mockMvc.perform(get(MUSIC_SETTINGS_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(musicSettingsResponse(50, false, false));
+  }
+
+  @Test
+  void requiresGuestCookieForMusicSettings() throws Exception {
+    mockMvc.perform(get(MUSIC_SETTINGS_URL).secure(true))
+        .andExpect(status().isUnauthorized());
+    mockMvc.perform(head(MUSIC_SETTINGS_URL).secure(true))
+        .andExpect(status().isUnauthorized());
+    mockMvc.perform(musicPatch("""
+            {"volume": 65}
+            """))
+        .andExpect(status().isUnauthorized());
   }
 
   @Test
@@ -316,6 +439,23 @@ class GuestSoundSettingsIntegrationTest {
     return patch(SETTINGS_URL + "/{soundCode}", soundCode).secure(true)
         .contentType(MediaType.APPLICATION_JSON)
         .content(body);
+  }
+
+  private MockHttpServletRequestBuilder musicPatch(String body) {
+    return patch(MUSIC_SETTINGS_URL).secure(true)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body);
+  }
+
+  private ResultMatcher musicSettingsResponse(int volume, boolean shuffleEnabled,
+      boolean spatialAudioEnabled) {
+    return content().json("""
+        {"code": 200, "data": {
+          "volume": %d,
+          "shuffleEnabled": %b,
+          "spatialAudioEnabled": %b
+        }}
+        """.formatted(volume, shuffleEnabled, spatialAudioEnabled));
   }
 
   private List<StoredSetting> storedSettings() {

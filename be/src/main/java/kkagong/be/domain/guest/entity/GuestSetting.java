@@ -59,12 +59,33 @@ public class GuestSetting extends BaseEntity {
   @Column(name = "master_muted", nullable = false)
   private boolean masterMuted = false;
 
+  @Column(name = "music_volume", nullable = false)
+  private int musicVolume = 50;
+
+  @Column(name = "music_shuffle_enabled", nullable = false)
+  private boolean musicShuffleEnabled = false;
+
+  @Column(name = "music_spatial_audio_enabled", nullable = false)
+  private boolean musicSpatialAudioEnabled = false;
+
   public GuestSetting(Guest guest) {
     this.guest = guest;
   }
 
   public void changeTaskSharing(boolean shareCurrentTask) {
     this.shareCurrentTask = shareCurrentTask;
+  }
+
+  public void changeMusicSettings(Integer volume, Boolean shuffleEnabled,
+      Boolean spatialAudioEnabled) {
+    if (volume != null && (volume < 0 || volume > 100)) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    this.musicVolume = volume == null ? this.musicVolume : volume;
+    this.musicShuffleEnabled = shuffleEnabled == null ? this.musicShuffleEnabled : shuffleEnabled;
+    this.musicSpatialAudioEnabled =
+        spatialAudioEnabled == null ? this.musicSpatialAudioEnabled : spatialAudioEnabled;
   }
 
   public void changeTimerSettings(Integer focusMinutes, Integer shortBreakMinutes,
