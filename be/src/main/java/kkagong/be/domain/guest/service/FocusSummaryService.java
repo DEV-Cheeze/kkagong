@@ -1,10 +1,11 @@
 package kkagong.be.domain.guest.service;
 
+import static kkagong.be.domain.guest.service.FocusSettlementService.FOCUS_ZONE;
+
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.Objects;
 import kkagong.be.domain.guest.dto.response.FocusSummaryResponse;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
@@ -20,8 +21,6 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class FocusSummaryService {
 
-  private static final ZoneId FOCUS_ZONE = ZoneId.of("Asia/Seoul");
-
   private final InMemoryVisitStore visitStore;
   private final InMemoryTimerStore timerStore;
   private final Clock clock;
@@ -34,7 +33,8 @@ public class FocusSummaryService {
       TimerState runningFocus = current.filter(FocusSummaryService::isRunningFocus).orElse(null);
 
       LocalDate focusDate = LocalDate.ofInstant(now, FOCUS_ZONE);
-      long todayFocusMs = visitStore.findDailyFocusByKey(new DailyFocusId(guestId, focusDate));
+      DailyFocusId focusId = new DailyFocusId(guestId, focusDate);
+      long todayFocusMs = visitStore.findDailyFocusByKey(focusId);
       long visitFocusMs = calculateVisitFocusMs(guestId, runningFocus, now);
 
       if (runningFocus != null) {
@@ -45,7 +45,8 @@ public class FocusSummaryService {
         // 오늘 누적에는 서울 자정 이후의 미정산분을 더한다.
         todayFocusMs += elapsedMs(todayFrom, countedUntil(runningFocus, now));
       }
-      return new FocusSummaryResponse(focusDate, todayFocusMs, visitFocusMs);
+      return new FocusSummaryResponse(focusDate, todayFocusMs, visitFocusMs,
+          visitStore.hasDiscardedFocus(focusId));
     });
   }
 

@@ -5,6 +5,7 @@ import java.time.LocalDate;
 public record FocusSummaryResponse(
     LocalDate focusDate,
     long todayFocusMs,
-    long visitFocusMs
+    long visitFocusMs,
+    boolean todayFocusMayBeIncomplete
 ) {
 }

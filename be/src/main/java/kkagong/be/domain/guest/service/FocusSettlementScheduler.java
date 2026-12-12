@@ -95,6 +95,7 @@ public class FocusSettlementScheduler {
         persistChunks(snapshots, WITHOUT_DEADLINE);
         // 정기 저장 결과를 반영한 뒤에도 상한을 넘는 미저장분만 정리한다.
         visitStore.trimPendingWrites();
+        visitStore.clearExpiredFocusLossNotices();
       });
     } finally {
       persistenceLock.unlock();

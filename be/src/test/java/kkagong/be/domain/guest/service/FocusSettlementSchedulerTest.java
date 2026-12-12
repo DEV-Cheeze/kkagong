@@ -75,7 +75,7 @@ class FocusSettlementSchedulerTest {
   private final SimpleMeterRegistry meterRegistry =
       new SimpleMeterRegistry(SimpleConfig.DEFAULT, metricsClock);
   private final InMemoryVisitStore visitStore =
-      new InMemoryVisitStore(dailyFocusRepository, timerStore, meterRegistry);
+      new InMemoryVisitStore(dailyFocusRepository, timerStore, meterRegistry, clock);
   private final FocusSettlementService settlementService =
       new FocusSettlementService(timerStore, visitStore);
   private final GuestStompSessionRegistry sessionRegistry = mock(GuestStompSessionRegistry.class);
@@ -156,6 +156,7 @@ class FocusSettlementSchedulerTest {
 
     assertThat(visitStore.findAllRetryIds()).containsExactly(FOCUS_ID);
     assertThat(visitStore.pendingWritesGuestIds()).containsExactly(FOCUS_ID);
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isFalse();
 
     when(clock.instant()).thenReturn(START_AT.plusSeconds(59));
     scheduler.retryPendingFocus();
@@ -183,6 +184,7 @@ class FocusSettlementSchedulerTest {
     assertThat(visitStore.pendingWritesGuestIds()).isEmpty();
     assertThat(meterRegistry.get("focus.persistence.failure.non_retryable").counter().count())
         .isEqualTo(1.0);
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isTrue();
 
     when(clock.instant()).thenReturn(START_AT.plus(Duration.ofHours(1)));
     scheduler.retryPendingFocus();
@@ -194,6 +196,7 @@ class FocusSettlementSchedulerTest {
   @DisplayName("10번째 재시도까지 실패하면 두 대기 목록에서 키를 지운다")
   void tenthFailureClearsBothPendingLists() {
     Instant tenthRetryAt = failThroughNinthRetry();
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isFalse();
 
     when(clock.instant()).thenReturn(tenthRetryAt);
     scheduler.retryPendingFocus();
@@ -202,6 +205,7 @@ class FocusSettlementSchedulerTest {
     assertThat(visitStore.findAllRetryIds()).isEmpty();
     assertThat(visitStore.pendingWritesGuestIds()).isEmpty();
     assertThat(meterRegistry.get(EXHAUSTED_METRIC).counter().count()).isEqualTo(1.0);
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isTrue();
 
     when(clock.instant()).thenReturn(tenthRetryAt.plus(Duration.ofHours(1)));
     scheduler.retryPendingFocus();
@@ -225,6 +229,7 @@ class FocusSettlementSchedulerTest {
     assertThat(visitStore.findAllRetryIds()).isEmpty();
     assertThat(visitStore.pendingWritesGuestIds()).containsExactly(FOCUS_ID);
     assertThat(meterRegistry.get(EXHAUSTED_METRIC).counter().count()).isEqualTo(1.0);
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isFalse();
 
     doAnswer(invocation -> Optional.of(invocation.getArgument(0)))
         .when(chunkWriter).saveChunk(anyList());
@@ -255,6 +260,7 @@ class FocusSettlementSchedulerTest {
         .containsExactlyInAnyOrderElementsOf(retryIds);
     assertThat(visitStore.findAllRetryIds()).containsExactlyInAnyOrderElementsOf(retryIds);
     assertThat(meterRegistry.find(EVICTED_METRIC).counter()).isNull();
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isFalse();
   }
 
   @Test
@@ -281,15 +287,53 @@ class FocusSettlementSchedulerTest {
     assertThat(visitStore.findDueRetryIds(START_AT.plusSeconds(60)))
         .containsExactlyInAnyOrderElementsOf(retainedIds);
     assertThat(meterRegistry.get(EVICTED_METRIC).counter().count()).isEqualTo(3.0);
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isTrue();
+    assertThat(visitStore.hasDiscardedFocus(new DailyFocusId(GUEST_ID, FOCUS_DATE.minusDays(1))))
+        .isFalse();
 
     settleFocus(ADDITIONAL_MS);
 
     assertThat(visitStore.pendingWritesGuestIds()).contains(FOCUS_ID);
     assertThat(visitStore.findAllRetryIds()).doesNotContain(FOCUS_ID);
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isTrue();
     assertThat(visitStore.selectPersistItems(FOCUS_ID)).hasValueSatisfying(snapshot -> {
       assertThat(snapshot.oldUnpersistedMs()).isEqualTo(ADDITIONAL_MS);
       assertThat(snapshot.queryRow().totalMs()).isEqualTo(persistedMs + ADDITIONAL_MS);
     });
+  }
+
+  @Test
+  void discardingPreviousDayFocusDoesNotRecordNotice() {
+    when(clock.instant()).thenReturn(START_AT.plus(Duration.ofDays(1)));
+
+    visitStore.recordNonRetryableFailure(FOCUS_ID, OptionalLong.of(UNPERSISTED_MS));
+
+    assertThat(visitStore.pendingWritesGuestIds()).isEmpty();
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isFalse();
+    assertThat(visitStore.hasDiscardedFocus(new DailyFocusId(GUEST_ID, FOCUS_DATE.plusDays(1))))
+        .isFalse();
+  }
+
+  @Test
+  void regularBatchClearsPreviousDayFocusLossNotice() {
+    visitStore.recordNonRetryableFailure(FOCUS_ID, OptionalLong.of(UNPERSISTED_MS));
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isTrue();
+
+    when(clock.instant()).thenReturn(START_AT.plus(Duration.ofDays(1)));
+    scheduler.persistPendingFocus();
+
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isFalse();
+  }
+
+  @Test
+  void latePersistenceFailureDoesNotRestoreDeletedGuestNotice() {
+    visitStore.recordNonRetryableFailure(FOCUS_ID, OptionalLong.of(UNPERSISTED_MS));
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isTrue();
+
+    timerStore.clearGuest(GUEST_ID, () -> visitStore.clearGuestData(GUEST_ID));
+    visitStore.recordNonRetryableFailure(FOCUS_ID, OptionalLong.empty());
+
+    assertThat(visitStore.hasDiscardedFocus(FOCUS_ID)).isFalse();
   }
 
   @Test

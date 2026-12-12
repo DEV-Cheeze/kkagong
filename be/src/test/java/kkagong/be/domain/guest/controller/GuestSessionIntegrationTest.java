@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -33,6 +34,7 @@ import kkagong.be.domain.guest.service.FocusSettlementScheduler;
 import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.GuestDeleted;
 import kkagong.be.domain.guest.service.GuestDeletionService;
+import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -119,6 +121,9 @@ class GuestSessionIntegrationTest {
   private FocusSummaryService focusSummaryService;
 
   @Autowired
+  private InMemoryVisitStore visitStore;
+
+  @Autowired
   private GuestDeletionService guestDeletionService;
 
   @Autowired
@@ -130,7 +135,7 @@ class GuestSessionIntegrationTest {
   @MockitoBean
   private TimerStatePublisher publisher;
 
-  @MockitoBean
+  @MockitoSpyBean
   private Clock timerClock;
 
   @MockitoSpyBean
@@ -141,7 +146,6 @@ class GuestSessionIntegrationTest {
 
   @BeforeEach
   void clearGuests() {
-    when(timerClock.instant()).thenAnswer(invocation -> Instant.now());
     jdbcTemplate.update("delete from daily_focus");
     jdbcTemplate.update("delete from guest_setting");
     jdbcTemplate.update("delete from guest");
@@ -1105,6 +1109,48 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.data.visitFocusMs").value(25 * 60_000));
   }
 
+  @Test
+  void focusSummaryShowsDiscardedFocusOnlyForAffectedGuestUntilSeoulMidnight() throws Exception {
+    String nickname = "당일집중누락";
+    Cookie session = signUp(nickname);
+    Cookie otherSession = signUp("다른집중게스트");
+    Long guestId = guestIdOf(nickname);
+    var seoulOffset = FOCUS_SUMMARY_QUERY_TIME.getOffset();
+    LocalDate focusDate = LocalDate.now(seoulOffset).plusDays(1);
+    Instant midnight = focusDate.plusDays(1).atStartOfDay().toInstant(seoulOffset);
+    Instant discardedAt = midnight.minusSeconds(1);
+    TimerState running = startTimerAt(session, guestId, discardedAt.minusSeconds(45));
+
+    when(timerClock.instant()).thenReturn(discardedAt);
+    mockMvc.perform(focusActionRequest(TimerAction.PAUSE, running.intervalId()).cookie(session))
+        .andExpect(status().isOk());
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todayFocusMs").value(45_000))
+        .andExpect(jsonPath("$.data.todayFocusMayBeIncomplete").value(false));
+
+    visitStore.recordNonRetryableFailure(new DailyFocusId(guestId, focusDate),
+        OptionalLong.of(45_000L));
+
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.focusDate").value(focusDate.toString()))
+        .andExpect(jsonPath("$.data.todayFocusMs").value(0))
+        .andExpect(jsonPath("$.data.visitFocusMs").value(45_000))
+        .andExpect(jsonPath("$.data.todayFocusMayBeIncomplete").value(true));
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(otherSession))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.todayFocusMayBeIncomplete").value(false));
+    mockMvc.perform(focusActionRequest(TimerAction.RESUME, running.intervalId()).cookie(session))
+        .andExpect(status().isOk());
+
+    when(timerClock.instant()).thenReturn(midnight);
+    mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.focusDate").value(focusDate.plusDays(1).toString()))
+        .andExpect(jsonPath("$.data.todayFocusMayBeIncomplete").value(false));
+  }
+
   @ParameterizedTest
   @CsvSource({"SHORT_BREAK, RUNNING", "LONG_BREAK, RUNNING", "FOCUS, PAUSED", "FOCUS, READY"})
   void focusSummaryReturnsStoredTotalsOutsideRunningFocus(
@@ -1146,7 +1192,8 @@ class GuestSessionIntegrationTest {
     mockMvc.perform(get(FOCUS_SUMMARY_URL).secure(true).cookie(session))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.todayFocusMs").value(0))
-        .andExpect(jsonPath("$.data.visitFocusMs").value(0));
+        .andExpect(jsonPath("$.data.visitFocusMs").value(0))
+        .andExpect(jsonPath("$.data.todayFocusMayBeIncomplete").value(false));
 
     verify(dailyFocusRepository).findTotalMsForGuest(guestId, FOCUS_SUMMARY_QUERY_TIME.toLocalDate());
   }
