@@ -56,6 +56,7 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/sound-settings").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/sound-settings/{soundCode}").authenticated()
+            .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/audio-settings").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/music-settings").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/music-settings").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/music-settings").authenticated()

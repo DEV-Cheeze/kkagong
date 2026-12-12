@@ -5,12 +5,14 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import kkagong.be.domain.guest.dto.GuestProfile;
+import kkagong.be.domain.guest.dto.request.AudioSettingsRequest;
 import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.request.MusicSettingsRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
+import kkagong.be.domain.guest.dto.response.AudioSettingsResponse;
 import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
 import kkagong.be.domain.guest.dto.response.FocusSummaryResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
@@ -122,6 +124,13 @@ public class GuestController {
     List<SoundInfoResponse> response = guestService.getSoundInfo(guestId);
 
     return ApiResponse.ok(response);
+  }
+
+  @PatchMapping("/me/audio-settings")
+  public ApiResponse<AudioSettingsResponse> updateAudioSettings(
+      @AuthenticationPrincipal Long guestId,
+      @RequestBody AudioSettingsRequest request) {
+    return ApiResponse.ok(guestService.updateAudioSettings(guestId, request));
   }
 
   @GetMapping("/me/music-settings")

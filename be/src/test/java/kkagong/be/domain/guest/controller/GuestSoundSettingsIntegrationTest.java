@@ -49,8 +49,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ActiveProfiles("test")
 class GuestSoundSettingsIntegrationTest {
 
-  private static final String SETTINGS_URL = "/api/v1/guests/me/sound-settings";
-  private static final String MUSIC_SETTINGS_URL = "/api/v1/guests/me/music-settings";
+  private static final String ME_URL = "/api/v1/guests/me";
+  private static final String SETTINGS_URL = ME_URL + "/sound-settings";
+  private static final String MUSIC_SETTINGS_URL = ME_URL + "/music-settings";
+  private static final String AUDIO_SETTINGS_URL = ME_URL + "/audio-settings";
   private static final String COOKIE_NAME = "guestId";
   private static final String KEYBOARD = "KEYBOARD";
 
@@ -228,6 +230,67 @@ class GuestSoundSettingsIntegrationTest {
         .andExpect(status().isUnauthorized());
     mockMvc.perform(musicPatch("""
             {"volume": 65}
+            """))
+        .andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void savesAudioSettingsAndReturnsThemOnRevisit() throws Exception {
+    GuestSession session = signUp("오디오설정게스트");
+
+    mockMvc.perform(audioPatch("""
+            {"endSoundEnabled": false, "masterMuted": true}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.endSoundEnabled").value(false))
+        .andExpect(jsonPath("$.data.masterMuted").value(true));
+
+    mockMvc.perform(post(ME_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestSettings.endSoundEnabled").value(false))
+        .andExpect(jsonPath("$.data.guestSettings.masterMuted").value(true));
+  }
+
+  @Test
+  void preservesOmittedAudioSettings() throws Exception {
+    GuestSession session = signUp("부분오디오설정");
+
+    mockMvc.perform(audioPatch("""
+            {"masterMuted": true}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.endSoundEnabled").value(true))
+        .andExpect(jsonPath("$.data.masterMuted").value(true));
+
+    mockMvc.perform(audioPatch("""
+            {"endSoundEnabled": false}
+            """).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.endSoundEnabled").value(false))
+        .andExpect(jsonPath("$.data.masterMuted").value(true));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "{}",
+      "{\"endSoundEnabled\": \"false\", \"masterMuted\": true}",
+      "{\"endSoundEnabled\": false, \"masterMuted\": 1}"
+  })
+  void rejectsInvalidAudioSettingsWithoutChangingStoredValues(String body) throws Exception {
+    GuestSession session = signUp("오디오입력검증");
+
+    mockMvc.perform(audioPatch(body).cookie(session.cookie()))
+        .andExpect(status().isBadRequest());
+    mockMvc.perform(post(ME_URL).secure(true).cookie(session.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestSettings.endSoundEnabled").value(true))
+        .andExpect(jsonPath("$.data.guestSettings.masterMuted").value(false));
+  }
+
+  @Test
+  void requiresGuestCookieForAudioSettings() throws Exception {
+    mockMvc.perform(audioPatch("""
+            {"masterMuted": true}
             """))
         .andExpect(status().isUnauthorized());
   }
@@ -443,6 +506,12 @@ class GuestSoundSettingsIntegrationTest {
 
   private MockHttpServletRequestBuilder musicPatch(String body) {
     return patch(MUSIC_SETTINGS_URL).secure(true)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body);
+  }
+
+  private MockHttpServletRequestBuilder audioPatch(String body) {
+    return patch(AUDIO_SETTINGS_URL).secure(true)
         .contentType(MediaType.APPLICATION_JSON)
         .content(body);
   }
