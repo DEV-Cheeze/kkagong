@@ -24,6 +24,14 @@ public class RoomManager {
   // 게스트 ID로 참여 정보와 배정된 방을 찾는다.
   private final Map<Long, RoomParticipant> participantsByGuestId = new HashMap<>();
 
+  public synchronized int activeRoomCount() {
+    return roomsById.size();
+  }
+
+  public synchronized int occupiedSeatCount() {
+    return participantsByGuestId.size();
+  }
+
   public synchronized Optional<RoomParticipant> findParticipation(long guestId) {
     return Optional.ofNullable(participantsByGuestId.get(guestId));
   }

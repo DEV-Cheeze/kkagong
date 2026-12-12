@@ -20,6 +20,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -202,6 +203,9 @@ class RoomStompIntegrationTest {
   @Autowired
   private InMemoryTimerStore timerStore;
 
+  @Autowired
+  private MeterRegistry meterRegistry;
+
   @MockitoSpyBean(name = "taskScheduler")
   private TaskScheduler timerTaskScheduler;
 
@@ -243,6 +247,9 @@ class RoomStompIntegrationTest {
       focusSettlementService.settle(id.getGuestId(), NOW);
       visitStore.removePendingWritesById(id);
     });
+    // 서버 전체의 실행 수를 집계하므로 다음 테스트 전에 해당 타이머를 정리한다.
+    focusIdsWithFixtures.stream().map(DailyFocusId::getGuestId).distinct()
+        .forEach(guestId -> timerStore.clearGuest(guestId, () -> {}));
   }
 
   @Test
@@ -382,10 +389,15 @@ class RoomStompIntegrationTest {
 
   @Test
   void publishesLastDisconnectOnceWithGuestAndTimeDespiteDuplicateAndLateEvents() throws Exception {
+    var activeSessions = meterRegistry.get("stomp.sessions.active").gauge();
+    await("이전 STOMP 연결 정리").atMost(5, SECONDS)
+        .untilAsserted(() -> assertThat(activeSessions.value()).isZero());
     GuestSession guest = signUp("마지막탭확인");
     StompSession firstTab = openSession(guest);
     StompSession secondTab = openSession(guest);
     awaitConnectedTabs(guest, 2);
+    await("같은 게스트의 두 탭 집계").atMost(5, SECONDS)
+        .untilAsserted(() -> assertThat(activeSessions.value()).isEqualTo(2.0));
 
     BlockingQueue<SessionDisconnectEvent> handledDisconnects = observeHandledDisconnects(guest);
     BlockingQueue<LastGuestSessionDisconnected> lastDisconnects = new LinkedBlockingQueue<>();
@@ -395,6 +407,7 @@ class RoomStompIntegrationTest {
       SessionDisconnectEvent firstClosed = handledDisconnects.poll(5, SECONDS);
       assertThat(firstClosed).as("첫 탭 종료 처리").isNotNull();
       awaitConnectedTabs(guest, 1);
+      assertThat(activeSessions.value()).as("첫 탭 종료 후 연결 수").isEqualTo(1.0);
       awaitSubscriptionProbe(secondTab);
       assertThat(lastDisconnects).as("유효한 다른 탭이 남아 있는 경우").isEmpty();
 
@@ -416,6 +429,7 @@ class RoomStompIntegrationTest {
       secondTab.disconnect();
       SessionDisconnectEvent lastClosed = handledDisconnects.poll(5, SECONDS);
       assertThat(lastClosed).as("마지막 탭 종료 처리").isNotNull();
+      assertThat(activeSessions.value()).as("마지막 탭 종료 후 연결 수").isZero();
       assertThat(lastClosed.getSessionId()).isNotEqualTo(firstClosed.getSessionId());
       LastGuestSessionDisconnected expected = new LastGuestSessionDisconnected(guest.guestId(),
           lastClosedAt);
@@ -517,6 +531,7 @@ class RoomStompIntegrationTest {
   void restoresSeatAndVisitAtFiftyNineSecondsAndIgnoresDelayedExpiry() throws Exception {
     GuestSession guest = signUp("유예좌석복구");
     RoomConnection originalTab = joinRoom(guest);
+    assertRoomMetrics(1, 1);
     RoomParticipant originalSeat = roomManager.findParticipation(guest.guestId()).orElseThrow();
     assertRoomVisit(guest, originalSeat, NOW, 0L);
     holdInitialFocusEnd(new LinkedBlockingQueue<>());
@@ -527,6 +542,7 @@ class RoomStompIntegrationTest {
     doReturn(disconnectedAt).when(roomTestClock).instant();
     originalTab.session.disconnect();
     assertThat(closures.poll(5, SECONDS)).as("기존 탭 종료 처리").isNotNull();
+    assertRoomMetrics(1, 1);
 
     // 유예 중인 배정의 만료 검사가 이전 마감을 넘겨 늦게 실행되는 순서를 재현한다.
     Runnable delayedExpiry = () -> recoveryService.expireGraceIfDue(guest.guestId());
@@ -539,6 +555,7 @@ class RoomStompIntegrationTest {
     doReturn(disconnectedAt.plusSeconds(61)).when(roomTestClock).instant();
     delayedExpiry.run();
     assertThat(roomManager.findParticipation(guest.guestId())).contains(originalSeat);
+    assertRoomMetrics(1, 1);
     assertRoomVisit(guest, originalSeat, NOW, 45_000L);
     assertFocusTotals(guest, 45_000L);
   }
@@ -570,6 +587,7 @@ class RoomStompIntegrationTest {
         .satisfies(error -> assertThat(
             ((WebSocketHandshakeException) error.getCause()).getResponse().statusCode())
             .isEqualTo(401));
+    assertRoomMetrics(1, 1);
     assertRoomVisit(guest, originalSeat, NOW, 45_000L);
 
     doReturn(deadline).when(roomTestClock).instant();
@@ -577,6 +595,7 @@ class RoomStompIntegrationTest {
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
     assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
     assertThat(roomManager.findParticipantsByRoomId(originalSeat.roomId())).isEmpty();
+    assertRoomMetrics(0, 0);
     JsonNode summary = getData(FOCUS_SUMMARY_URL, guest);
     assertThat(summary.path("todayFocusMs").asLong()).isEqualTo(45_000L);
     assertThat(summary.path("visitFocusMs").asLong()).isZero();
@@ -586,6 +605,7 @@ class RoomStompIntegrationTest {
     assertThat(reconnectedTab.nextResult().path("code").asInt()).isEqualTo(200);
     RoomParticipant newSeat = roomManager.findParticipation(guest.guestId()).orElseThrow();
     assertThat(newSeat.participationId()).isNotEqualTo(originalSeat.participationId());
+    assertRoomMetrics(1, 1);
     assertRoomVisit(guest, newSeat, deadline, 0L);
   }
 
@@ -1569,10 +1589,13 @@ class RoomStompIntegrationTest {
     ownerTab.subscribe("/user/queue/timer", personalTimer);
     ownerTab.send("/app/timer/test", new byte[0]);
     assertThat(personalTimer.next("개인 타이머 구독 확인").path("type").asString()).isEqualTo("TIMER_TEST");
+    var runningTimers = meterRegistry.get("timers.running").gauge();
+    assertThat(runningTimers.value()).as("시작 전 실행 중 타이머 수").isZero();
 
     assertThat(send("POST", TIMER_URL + "/actions", """
         {"action":"START"}
         """, owner).statusCode()).isEqualTo(200);
+    assertThat(runningTimers.value()).as("시작 후 실행 중 타이머 수").isEqualTo(1.0);
     TimerState running = timerStore.find(owner.guestId()).orElseThrow();
     JsonNode runningUpdate = roomMemberUpdateData(roomEvents.next("방 실행 통지"), participant).path("timer");
     assertThat(runningUpdate.path("status").asString()).isEqualTo("RUNNING");
@@ -1596,6 +1619,14 @@ class RoomStompIntegrationTest {
     JsonNode pausedUpdate = roomMemberUpdateData(roomEvents.next("방 일시정지 통지"), participant).path("timer");
     assertThat(pausedUpdate.path("status").asString()).isEqualTo("PAUSED");
     assertThat(pausedUpdate.path("remainingMs").asLong()).isEqualTo(running.durationMs());
+    assertThat(runningTimers.value()).as("일시정지 후 실행 중 타이머 수").isZero();
+
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"RESUME","intervalId":"%s"}
+        """.formatted(running.intervalId()), owner).statusCode()).isEqualTo(200);
+    JsonNode resumedUpdate = roomMemberUpdateData(roomEvents.next("방 재개 통지"), participant).path("timer");
+    assertThat(resumedUpdate.path("status").asString()).isEqualTo("RUNNING");
+    assertThat(runningTimers.value()).as("재개 후 실행 중 타이머 수").isEqualTo(1.0);
 
     assertThat(send("POST", TIMER_URL + "/actions", """
         {"action":"STOP","intervalId":"%s"}
@@ -1603,6 +1634,7 @@ class RoomStompIntegrationTest {
     JsonNode readyUpdate = roomMemberUpdateData(roomEvents.next("방 대기 통지"), participant).path("timer");
     assertThat(readyUpdate.path("status").asString()).isEqualTo("READY");
     assertThat(readyUpdate.path("endsAt").isNull()).isTrue();
+    assertThat(runningTimers.value()).as("중지 후 실행 중 타이머 수").isZero();
     awaitSubscriptionProbe(subscriptions.sameRoomTab());
     awaitSubscriptionProbe(subscriptions.otherRoomTab());
     assertThat(roomEvents.messages).as("같은 방 중복 타이머 통지").isEmpty();
@@ -1676,18 +1708,22 @@ class RoomStompIntegrationTest {
     GuestSession other = signUp("방에남는게스트");
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
     StudyState soloStudy = prepareStudyState(guest);
+    assertRoomMetrics(0, 0);
 
     joinRoom(guest);
+    assertRoomMetrics(1, 1);
     assertThat(getData(ROOM_MEMBERSHIP_URL, guest).path("mode").asString()).isEqualTo("SHARED");
     assertThat(readStudyState(guest)).as("공동 입장 직후 공부 상태").isEqualTo(soloStudy);
 
     joinRoom(other);
+    assertRoomMetrics(1, 2);
     long roomId = roomManager.findParticipation(guest.guestId()).orElseThrow().roomId();
     assertThat(roomManager.findParticipantsByRoomId(roomId))
         .containsOnlyKeys(guest.guestId(), other.guestId());
     JsonNode otherMembership = getData(ROOM_MEMBERSHIP_URL, other);
 
     assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, guest));
+    assertRoomMetrics(1, 1);
 
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
     assertThat(readStudyState(guest)).as("개인 모드 복귀 직후 공부 상태").isEqualTo(soloStudy);
@@ -1698,6 +1734,7 @@ class RoomStompIntegrationTest {
     assertThat(getData(ROOM_MEMBERSHIP_URL, other)).isEqualTo(otherMembership);
 
     assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, other));
+    assertRoomMetrics(0, 0);
     assertThat(roomManager.findParticipantsByRoomId(roomId)).isEmpty();
     assertThat(roomManager.findAvailableRoom(ignored -> false)).isEmpty();
     assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, guest));
@@ -2328,6 +2365,13 @@ class RoomStompIntegrationTest {
   private void assertNoContent(HttpResponse<String> response) {
     assertThat(response.statusCode()).isEqualTo(204);
     assertThat(response.body()).isEmpty();
+  }
+
+  private void assertRoomMetrics(int activeRooms, int occupiedSeats) {
+    assertThat(meterRegistry.get("rooms.active").gauge().value()).as("활성 방 수")
+        .isEqualTo((double) activeRooms);
+    assertThat(meterRegistry.get("rooms.seats.occupied").gauge().value()).as("점유 좌석 수")
+        .isEqualTo((double) occupiedSeats);
   }
 
   private Room seedRoom(Set<Integer> freeSeats, GuestSession... connectedGuests) throws Exception {

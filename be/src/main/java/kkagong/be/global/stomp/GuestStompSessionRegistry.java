@@ -231,8 +231,15 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     // 방 배정은 방 락을 보유하므로 세션 compute에 재진입하지 않고 유효한 탭을 읽는다.
     Map<String, SessionActivity> sessions = sessionsByGuestId.get(guestId);
     return sessions != null && sessions.values().stream()
-        .anyMatch(activity -> activity.attributes().getAttribute(REVOKED_ATTRIBUTE) == null
-            && now.isBefore(activity.lastSignalAt().plus(INACTIVITY_TIMEOUT)));
+        .anyMatch(activity -> activity.isActiveAt(now));
+  }
+
+  public long activeSessionCount() {
+    Instant now = clock.instant();
+    return sessionsByGuestId.values().stream()
+        .flatMap(sessions -> sessions.values().stream())
+        .filter(activity -> activity.isActiveAt(now))
+        .count();
   }
 
   public void whileDisconnected(long guestId, Runnable action) {
@@ -390,6 +397,11 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
   }
 
   private record SessionActivity(SimpAttributes attributes, Instant lastSignalAt) {
+
+    boolean isActiveAt(Instant now) {
+      return attributes.getAttribute(REVOKED_ATTRIBUTE) == null
+          && now.isBefore(lastSignalAt.plus(INACTIVITY_TIMEOUT));
+    }
   }
 
   private record SocketAuthentication(long guestId, Instant expiresAt) {
