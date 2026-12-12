@@ -19,7 +19,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class FocusSettlementService {
 
-  private static final ZoneId FOCUS_ZONE = ZoneId.of("Asia/Seoul");
+  static final ZoneId FOCUS_ZONE = ZoneId.of("Asia/Seoul");
 
   private final InMemoryTimerStore timerStore;
   private final InMemoryVisitStore visitStore;

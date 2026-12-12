@@ -1,6 +1,9 @@
 package kkagong.be.domain.guest.service;
 
+import static kkagong.be.domain.guest.service.FocusSettlementService.FOCUS_ZONE;
+
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -42,12 +45,14 @@ public class InMemoryVisitStore {
   private final ConcurrentMap<Long, Instant> visitStartedAtByGuestId = new ConcurrentHashMap<>();
   private final ConcurrentMap<DailyFocusId, DailyFocusTotal> dailyFocusMsByKey =
       new ConcurrentHashMap<>();
+  private final ConcurrentMap<Long, LocalDate> focusLossDateByGuestId = new ConcurrentHashMap<>();
   private final LinkedHashMap<DailyFocusId, Instant> pendingWrites = new LinkedHashMap<>();
   private final ConcurrentHashMap<DailyFocusId, RetryState> retryFocusById = new ConcurrentHashMap<>();
 
   private final Object pendingWritesLock = new Object();
 
   private final MeterRegistry meterRegistry;
+  private final Clock clock;
 
   int pendingWriteCount() {
     synchronized (pendingWritesLock) {
@@ -99,10 +104,20 @@ public class InMemoryVisitStore {
     visitsByGuestId.remove(guestId);
     visitStartedAtByGuestId.remove(guestId);
     dailyFocusMsByKey.keySet().removeIf(id -> id.getGuestId() == guestId);
+    focusLossDateByGuestId.remove(guestId);
     retryFocusById.keySet().removeIf(id -> id.getGuestId() == guestId);
     synchronized (pendingWritesLock) {
       pendingWrites.keySet().removeIf(id -> id.getGuestId() == guestId);
     }
+  }
+
+  boolean hasDiscardedFocus(DailyFocusId id) {
+    return id.getFocusDate().equals(focusLossDateByGuestId.get(id.getGuestId()));
+  }
+
+  void clearExpiredFocusLossNotices() {
+    LocalDate today = currentFocusDate();
+    focusLossDateByGuestId.values().removeIf(date -> date.isBefore(today));
   }
 
   public Set<DailyFocusId> pendingWritesGuestIds() {
@@ -283,8 +298,7 @@ public class InMemoryVisitStore {
         }
         // 같은 게스트의 다음 정산은 정리가 끝난 뒤 새 대기 항목으로 등록된다.
         retryFocusById.remove(oldestId);
-        DailyFocusTotal discarded = dailyFocusMsByKey.remove(oldestId);
-        return discarded == null ? 0L : discarded.unpersistedMs();
+        return discardUnsavedFocus(oldestId);
       });
 
       if (discardedMs != null) {
@@ -303,10 +317,24 @@ public class InMemoryVisitStore {
       if (attemptedUnpersistedMs.isEmpty()
           || latestUnpersistedMs <= attemptedUnpersistedMs.getAsLong()) {
         removePendingWritesById(dailyFocusId);
-        dailyFocusMsByKey.remove(dailyFocusId);
+        discardUnsavedFocus(dailyFocusId);
       }
       retryFocusById.remove(dailyFocusId);
     });
+  }
+
+  private long discardUnsavedFocus(DailyFocusId id) {
+    DailyFocusTotal discarded = dailyFocusMsByKey.remove(id);
+    long discardedMs = discarded == null ? 0L : discarded.unpersistedMs();
+    // 게스트 락 안에서 실제로 제거된 오늘의 미저장분만 누락 표시로 남긴다.
+    if (discardedMs > 0L && id.getFocusDate().equals(currentFocusDate())) {
+      focusLossDateByGuestId.put(id.getGuestId(), id.getFocusDate());
+    }
+    return discardedMs;
+  }
+
+  private LocalDate currentFocusDate() {
+    return LocalDate.ofInstant(clock.instant(), FOCUS_ZONE);
   }
 
   private record DailyFocusTotal(long unpersistedMs, OptionalLong persistedMs) {
