@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
@@ -84,6 +85,7 @@ class GuestSessionIntegrationTest {
   private static final String SIGNUP_URL = "/api/v1/guests/signup";
   private static final String ME_URL = "/api/v1/guests/me";
   private static final String FOCUS_SUMMARY_URL = ME_URL + "/focus-summary";
+  private static final String SOUND_SETTINGS_URL = ME_URL + "/sound-settings";
   private static final String ROOM_MEMBERSHIP_URL = "/api/v1/rooms/me";
   private static final String TIMER_URL = "/api/v1/timer";
   private static final String TIMER_ACTIONS_URL = TIMER_URL + "/actions";
@@ -991,6 +993,22 @@ class GuestSessionIntegrationTest {
   @Test
   void focusSummaryRequiresGuestCookie() throws Exception {
     expectUnauthorized(get(FOCUS_SUMMARY_URL).secure(true), ErrorCode.UNAUTHORIZED);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {FOCUS_SUMMARY_URL, SOUND_SETTINGS_URL, TIMER_URL})
+  void protectedHeadRequiresGuestCookie(String url) throws Exception {
+    mockMvc.perform(head(url).secure(true))
+        .andExpect(status().isUnauthorized());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {FOCUS_SUMMARY_URL, SOUND_SETTINGS_URL, TIMER_URL})
+  void protectedHeadAcceptsValidGuestCookie(String url) throws Exception {
+    Cookie session = signUp("HEAD조회게스트");
+
+    mockMvc.perform(head(url).secure(true).cookie(session))
+        .andExpect(status().isOk());
   }
 
   @Test

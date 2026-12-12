@@ -52,13 +52,16 @@ public class SecurityConfig {
             // 전체 자료 삭제도 게스트 쿠키 인증을 통과한 요청만 허용한다.
             .requestMatchers(HttpMethod.DELETE, "/api/v1/guests/me").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/sound-settings").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/sound-settings/{soundCode}").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/profile").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/timer-settings").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/display-settings").authenticated()
             .requestMatchers(HttpMethod.POST, "/api/v1/timer/actions").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/timer").authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/timer").authenticated()
             // 할 일 조회·등록·수정은 쿠키로 인증된 게스트에게 허용한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/todos").authenticated()
