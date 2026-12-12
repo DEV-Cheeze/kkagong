@@ -7,12 +7,14 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.GuestSettings;
+import kkagong.be.domain.guest.dto.request.AudioSettingsRequest;
 import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.request.MusicSettingsRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
+import kkagong.be.domain.guest.dto.response.AudioSettingsResponse;
 import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.dto.response.MusicSettingsResponse;
@@ -121,6 +123,16 @@ public class GuestService {
     return availableCodes.stream()
         .map(code -> guestSoundMap.getOrDefault(code, new SoundInfoResponse(code, 50, false)))
         .toList();
+  }
+
+  public AudioSettingsResponse updateAudioSettings(Long guestId, AudioSettingsRequest request) {
+    if (request.endSoundEnabled() == null && request.masterMuted() == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    GuestSetting setting = guestSettingService.updateAudioSettings(guestId, request.endSoundEnabled(),
+        request.masterMuted());
+    return AudioSettingsResponse.from(setting);
   }
 
   public MusicSettingsResponse getMusicSettings(Long guestId) {

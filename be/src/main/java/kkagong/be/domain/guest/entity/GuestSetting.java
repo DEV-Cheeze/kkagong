@@ -76,6 +76,11 @@ public class GuestSetting extends BaseEntity {
     this.shareCurrentTask = shareCurrentTask;
   }
 
+  public void changeAudioSettings(Boolean endSoundEnabled, Boolean masterMuted) {
+    this.endSoundEnabled = endSoundEnabled == null ? this.endSoundEnabled : endSoundEnabled;
+    this.masterMuted = masterMuted == null ? this.masterMuted : masterMuted;
+  }
+
   public void changeMusicSettings(Integer volume, Boolean shuffleEnabled,
       Boolean spatialAudioEnabled) {
     if (volume != null && (volume < 0 || volume > 100)) {

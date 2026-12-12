@@ -33,6 +33,14 @@ public class GuestSettingService {
   }
 
   @Transactional
+  public GuestSetting updateAudioSettings(Long guestId, Boolean endSoundEnabled, Boolean masterMuted) {
+    GuestSetting setting = guestSettingRepository.findByGuestId(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+    setting.changeAudioSettings(endSoundEnabled, masterMuted);
+    return setting;
+  }
+
+  @Transactional
   public GuestSetting updateMusicSettings(Long guestId, Integer volume, Boolean shuffleEnabled,
       Boolean spatialAudioEnabled) {
     // 타이머·공개 설정과 같은 행을 잠근 뒤 전달받은 음악 설정만 반영한다.
