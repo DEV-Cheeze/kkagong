@@ -250,6 +250,17 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
         .count();
   }
 
+  public long connectedGuestCount(Instant now) {
+    // 유효한 탭이 하나라도 있는 게스트를 세고, 인증 만료 시각은 메모리에서 읽는다.
+    return sessionsByGuestId.values().stream()
+        .filter(sessions -> sessions.entrySet().stream().anyMatch(session -> {
+          SocketAuthentication authentication = authenticationBySessionId.get(session.getKey());
+          return session.getValue().isActiveAt(now) && authentication != null
+              && now.isBefore(authentication.expiresAt());
+        }))
+        .count();
+  }
+
   public void whileDisconnected(long guestId, Runnable action) {
     // 유예 만료와 재접속을 같은 게스트 compute로 직렬화한다.
     sessionsByGuestId.compute(guestId, (id, sessions) -> {
