@@ -26,7 +26,7 @@ public class GuestDeletionService {
 
   private boolean deleteGuestWithLock(Long guestId, boolean expiredOnly) {
     // 집중시간 저장의 FOR KEY SHARE와 같은 게스트 행에 FOR UPDATE를 잡는다.
-    if (guestRepository.lockGuestForDeletion(guestId).isEmpty()) {
+    if (guestRepository.lockGuestForUpdate(guestId).isEmpty()) {
       return false;
     }
 

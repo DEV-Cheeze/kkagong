@@ -1,5 +1,7 @@
 package kkagong.be.global.security;
 
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.response.ApiResponse;
@@ -11,11 +13,12 @@ import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
 import org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import tools.jackson.databind.ObjectMapper;
@@ -25,7 +28,14 @@ import tools.jackson.databind.ObjectMapper;
 @RequiredArgsConstructor
 public class SecurityConfig {
 
+  private static final String MANAGER_ACTIVATION_PATH = "/api/v1/guests/me/manager-activation";
+
   private final AuthService authService;
+
+  @Bean
+  public PasswordEncoder passwordEncoder() {
+    return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+  }
 
   @Bean
   public RoleHierarchy roleHierarchy(){
@@ -39,16 +49,20 @@ public class SecurityConfig {
   @Bean
   SecurityFilterChain filterChain(HttpSecurity http, ObjectMapper objectMapper, AuthService authService)
       throws Exception {
-
+    RequestMatcher managerActivationRequest = PathPatternRequestMatcher.withDefaults()
+        .matcher(HttpMethod.POST, MANAGER_ACTIVATION_PATH);
     http
         .cors(cors -> {})
-        .csrf(AbstractHttpConfigurer::disable)
+        // 게스트 체인에서 운영 자격 증명을 등록하는 요청에만 CSRF 검증을 적용한다.
+        .csrf(csrf -> csrf.requireCsrfProtectionMatcher(managerActivationRequest)
+            .csrfTokenRepository(managerActivationCsrfTokens()))
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .addFilterBefore(new GuestAuthenticationFilter(authService), UsernamePasswordAuthenticationFilter.class)
         .addFilterBefore(new ExceptionHandlerFilter(objectMapper), GuestAuthenticationFilter.class)
 
         .authorizeHttpRequests(auth -> auth
             .requestMatchers(HttpMethod.POST, "/api/v1/guests/me").authenticated()
+            .requestMatchers(MANAGER_ACTIVATION_PATH, MANAGER_ACTIVATION_PATH + "/csrf").authenticated()
             // 전체 자료 삭제도 게스트 쿠키 인증을 통과한 요청만 허용한다.
             .requestMatchers(HttpMethod.DELETE, "/api/v1/guests/me").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
@@ -91,20 +105,27 @@ public class SecurityConfig {
         )
 
         .exceptionHandling(handling -> handling
-            .authenticationEntryPoint((request, response, ex) -> {
-              ErrorCode errorCode = ErrorCode.UNAUTHORIZED;
-              response.setContentType("application/json;charset=UTF-8");
-              response.setStatus(errorCode.getHttpStatus().value());
-              objectMapper.writeValue(
-                  response.getOutputStream(),
-                  ApiResponse.error(errorCode)
-              );
-            })
-        );
+            .authenticationEntryPoint((request, response, ex) ->
+                writeError(response, ErrorCode.UNAUTHORIZED, objectMapper))
+            .accessDeniedHandler((request, response, ex) ->
+                writeError(response, ErrorCode.FORBIDDEN, objectMapper)));
 
     return http.build();
   }
 
+  private CookieCsrfTokenRepository managerActivationCsrfTokens() {
+    // 호스트에 한정된 쿠키를 쓰고 헤더에 넣을 토큰은 인증된 조회 응답으로 제공한다.
+    var tokens = new CookieCsrfTokenRepository();
+    tokens.setCookieName("__Host-MANAGER_ACTIVATION_CSRF");
+    tokens.setHeaderName("X-CSRF-TOKEN");
+    tokens.setCookieCustomizer(cookie -> cookie.path("/").secure(true).httpOnly(true).sameSite("Lax"));
+    return tokens;
+  }
 
-
+  private void writeError(HttpServletResponse response, ErrorCode errorCode, ObjectMapper objectMapper)
+      throws IOException {
+    response.setContentType("application/json;charset=UTF-8");
+    response.setStatus(errorCode.getHttpStatus().value());
+    objectMapper.writeValue(response.getOutputStream(), ApiResponse.error(errorCode));
+  }
 }

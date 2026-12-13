@@ -1,0 +1,151 @@
+package kkagong.be.global.security;
+
+import jakarta.servlet.SessionCookieConfig;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.util.List;
+import kkagong.be.domain.admin.entity.OperatorAccount;
+import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.response.ApiResponse;
+import org.springframework.boot.web.server.Cookie.SameSite;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseCookie;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
+import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.session.ChangeSessionIdAuthenticationStrategy;
+import org.springframework.security.web.authentication.session.CompositeSessionAuthenticationStrategy;
+import org.springframework.security.web.authentication.session.RegisterSessionAuthenticationStrategy;
+import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
+import org.springframework.security.web.csrf.CsrfFilter;
+import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
+import org.springframework.security.web.session.HttpSessionEventPublisher;
+import tools.jackson.databind.ObjectMapper;
+
+@Configuration(proxyBeanMethods = false)
+public class AdminSecurityConfig {
+
+  @Bean
+  @Order(1)
+  SecurityFilterChain adminFilterChain(HttpSecurity http, ObjectMapper objectMapper,
+      HttpSessionSecurityContextRepository operatorSecurityContextRepository,
+      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository, ServerProperties serverProperties,
+      OperatorAccountRepository operatorAccounts, OperatorSessionRegistry operatorSessions) throws Exception {
+    SameSite sameSite = serverProperties.getServlet().getSession().getCookie().getSameSite();
+    AuthenticationEntryPoint unauthorized = (request, response, exception) ->
+        writeError(response, ErrorCode.UNAUTHORIZED, objectMapper);
+    // 운영 API에는 게스트 체인보다 먼저 운영 세션과 CSRF 검증을 적용한다.
+    return http
+        .securityMatcher("/api/v1/admin/**")
+        .cors(Customizer.withDefaults())
+        .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+        .securityContext(context -> context.securityContextRepository(operatorSecurityContextRepository))
+        .csrf(csrf -> csrf.csrfTokenRepository(operatorCsrfTokenRepository))
+        .addFilterBefore(new OperatorSessionFilter(operatorAccounts, operatorSessions,
+            operatorSecurityContextRepository, unauthorized), CsrfFilter.class)
+        .requestCache(AbstractHttpConfigurer::disable)
+        .logout(logout -> logout
+            // CSRF 검증을 통과한 POST에서 세션과 인증 정보를 폐기한다.
+            .logoutUrl("/api/v1/admin/auth/logout")
+            .logoutSuccessHandler((request, response, authentication) ->
+                completeLogout(request, response, sameSite)))
+        .authorizeHttpRequests(auth -> auth
+            // CSRF 조회와 로그인은 인증 전에 접근할 수 있으며, 로그인 POST도 CSRF 검증을 거친다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/csrf").permitAll()
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/auth/login").permitAll()
+            // 본인 정보 조회에는 인증된 관리자 또는 매니저 세션이 필요하다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
+            // 매니저 권한을 부여하거나 회수하는 요청은 관리자만 처리한다.
+            .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role").hasRole("ADMIN")
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/manager-invitations")
+            .hasRole("ADMIN")
+            .anyRequest().denyAll())
+        .exceptionHandling(handling -> handling
+            .authenticationEntryPoint(unauthorized)
+            .accessDeniedHandler((request, response, exception) ->
+                writeError(response, ErrorCode.FORBIDDEN, objectMapper)))
+        .build();
+  }
+
+  @Bean
+  AuthenticationManager operatorAuthenticationManager(OperatorAccountRepository operatorAccounts,
+      PasswordEncoder passwordEncoder) {
+    // 운영자 테이블에서 로그인 ID를 찾고 기존 PasswordEncoder로 해시를 검증한다.
+    var provider = new DaoAuthenticationProvider(loginId -> operatorAccounts.findByLoginId(loginId)
+        .filter(OperatorAccount::isEnabled)
+        .map(OperatorPrincipal::new)
+        .orElseThrow(() -> new UsernameNotFoundException("운영자 인증 정보가 일치하지 않습니다.")));
+    provider.setPasswordEncoder(passwordEncoder);
+    return new ProviderManager(provider);
+  }
+
+  @Bean
+  HttpSessionSecurityContextRepository operatorSecurityContextRepository() {
+    return new HttpSessionSecurityContextRepository();
+  }
+
+  @Bean
+  HttpSessionCsrfTokenRepository operatorCsrfTokenRepository() {
+    return new HttpSessionCsrfTokenRepository();
+  }
+
+  @Bean
+  SessionAuthenticationStrategy operatorSessionAuthenticationStrategy(
+      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository, OperatorSessionRegistry operatorSessions) {
+    // 로그인 성공 후 세션 ID를 교체하고 CSRF 토큰을 폐기한 뒤 새 세션을 기록한다.
+    return new CompositeSessionAuthenticationStrategy(List.of(
+        new ChangeSessionIdAuthenticationStrategy(),
+        new CsrfAuthenticationStrategy(operatorCsrfTokenRepository),
+        new RegisterSessionAuthenticationStrategy(operatorSessions)));
+  }
+
+  @Bean
+  HttpSessionEventPublisher operatorSessionEventPublisher() {
+    // 로그아웃과 유휴 만료가 발생하면 서블릿의 세션 종료를 등록부에 전달한다.
+    return new HttpSessionEventPublisher();
+  }
+
+  private void completeLogout(HttpServletRequest request, HttpServletResponse response,
+      SameSite sameSite) {
+    // 세션을 폐기한 뒤 발급 때와 같은 이름·경로·도메인으로 쿠키를 만료시킨다.
+    SessionCookieConfig sessionCookie = request.getServletContext().getSessionCookieConfig();
+    ResponseCookie expiredCookie = ResponseCookie.from(sessionCookie.getName(), "")
+        .path(sessionCookie.getPath())
+        .domain(sessionCookie.getDomain())
+        .httpOnly(sessionCookie.isHttpOnly())
+        .secure(sessionCookie.isSecure() || request.isSecure())
+        .sameSite(sameSite == null ? null : sameSite.attributeValue())
+        .maxAge(0)
+        .build();
+    // 만료 응답에 Max-Age=0이 명시되도록 헤더로 내보낸다.
+    response.addHeader(HttpHeaders.SET_COOKIE, expiredCookie.toString());
+
+    // 브라우저 이동 없이 상태 코드로 로그아웃 완료를 알린다.
+    response.setStatus(HttpServletResponse.SC_NO_CONTENT);
+  }
+
+  private void writeError(HttpServletResponse response, ErrorCode errorCode, ObjectMapper objectMapper)
+      throws IOException {
+    response.setStatus(errorCode.getHttpStatus().value());
+    response.setContentType("application/json;charset=UTF-8");
+    objectMapper.writeValue(response.getOutputStream(), ApiResponse.error(errorCode));
+  }
+}

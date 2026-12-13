@@ -1,0 +1,662 @@
+package kkagong.be.domain.admin.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import kkagong.be.domain.admin.entity.OperatorAccount;
+import kkagong.be.domain.admin.entity.OperatorRoleAudit;
+import kkagong.be.domain.admin.enums.GuestRole;
+import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.admin.repository.OperatorRoleAuditRepository;
+import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.service.SessionTokenGenerator;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestInstance.Lifecycle;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.domain.Sort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
+import tools.jackson.databind.ObjectMapper;
+
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
+    "server.address=127.0.0.1",
+    "spring.jpa.hibernate.ddl-auto=create-drop",
+    "spring.jpa.show-sql=false",
+    "spring.flyway.enabled=false",
+    "kkagong.admin.bootstrap.login-id=",
+    "kkagong.admin.bootstrap.password="
+})
+@AutoConfigureTestDatabase(replace = Replace.ANY)
+@ActiveProfiles("test")
+@TestInstance(Lifecycle.PER_CLASS)
+class AdminAuthIntegrationTest {
+
+  private static final String AUTH_PATH = "/api/v1/admin/auth";
+  private static final String ACTIVATION_PATH = "/api/v1/guests/me/manager-activation";
+  private static final String LOGIN_ID = "test-admin";
+  private static final String PASSWORD = "operator-test-password";
+  private static final String ACTIVATION_PASSWORD = "activated-manager-test-password";
+  private static final String COOKIE_NAME = "ADMIN_SESSION";
+  private static final String CSRF_HEADER = "X-CSRF-TOKEN";
+
+  private final HttpClient http = HttpClient.newHttpClient();
+  private long operatorId;
+
+  @LocalServerPort
+  private int port;
+
+  @Autowired
+  private OperatorAccountRepository operatorAccounts;
+
+  @Autowired
+  private OperatorRoleAuditRepository roleAudits;
+
+  @Autowired
+  private GuestRepository guestRepository;
+
+  @Autowired
+  private JdbcTemplate jdbcTemplate;
+
+  @Autowired
+  private PasswordEncoder passwordEncoder;
+
+  @Autowired
+  private SessionTokenGenerator guestTokens;
+
+  @Autowired
+  private ObjectMapper objectMapper;
+
+  @BeforeAll
+  void createOperator() {
+    operatorId = operatorAccounts.saveAndFlush(
+        OperatorAccount.createInitialAdmin(LOGIN_ID, passwordEncoder.encode(PASSWORD))).getOperatorId();
+  }
+
+  @AfterAll
+  void closeHttpClient() {
+    http.close();
+  }
+
+  @Test
+  @DisplayName("로그인하면 204와 새 운영 세션 쿠키를 반환한다")
+  void successfulLoginRotatesAdminSessionCookie() throws Exception {
+    var session = newCsrfSession();
+
+    var response = login(session.cookie(), session.token(), PASSWORD);
+
+    assertThat(response.statusCode()).isEqualTo(204);
+    assertThat(response.body()).isEmpty();
+    String setCookie = adminSetCookie(response);
+    assertThat(setCookie).contains("Path=/api/v1/admin", "Secure", "HttpOnly", "SameSite=Lax");
+    String authenticatedCookie = cookieValue(setCookie);
+    assertThat(authenticatedCookie).isNotEqualTo(session.cookie());
+
+    // 허용되지 않은 운영 경로에서 새 쿠키는 인증된 세션, 이전 쿠키는 비인증 요청으로 판정된다.
+    assertError(send(request("/api/v1/admin/unmapped").header("Cookie", authenticatedCookie)), 403);
+    assertError(send(request("/api/v1/admin/unmapped").header("Cookie", session.cookie())), 401);
+  }
+
+  @Test
+  @DisplayName("유효한 CSRF 토큰을 보내도 비밀번호가 틀리면 401을 반환한다")
+  void invalidPasswordReturnsUnauthorized() throws Exception {
+    var session = newCsrfSession();
+
+    var response = login(session.cookie(), session.token(), "incorrect-password");
+
+    assertError(response, 401);
+    assertThat(response.headers().allValues("Set-Cookie"))
+        .noneMatch(header -> header.startsWith(COOKIE_NAME + "="));
+  }
+
+  @Test
+  @DisplayName("세션 쿠키와 함께 CSRF 헤더를 보내지 않으면 403을 반환한다")
+  void missingCsrfTokenReturnsForbidden() throws Exception {
+    var session = newCsrfSession();
+
+    assertError(login(session.cookie(), null, PASSWORD), 403);
+  }
+
+  @Test
+  @DisplayName("다른 세션에서 받은 CSRF 토큰을 보내면 403을 반환한다")
+  void csrfTokenFromAnotherSessionReturnsForbidden() throws Exception {
+    var first = newCsrfSession();
+    var second = newCsrfSession();
+    assertThat(first.cookie()).isNotEqualTo(second.cookie());
+
+    assertError(login(first.cookie(), second.token(), PASSWORD), 403);
+  }
+
+  @Test
+  @DisplayName("로그인한 세션에서 로그인 전 토큰을 다시 쓰면 403을 반환한다")
+  void preLoginCsrfTokenCannotBeReused() throws Exception {
+    var session = newCsrfSession();
+    var response = login(session.cookie(), session.token(), PASSWORD);
+    assertThat(response.statusCode()).isEqualTo(204);
+    String authenticatedCookie = cookieValue(adminSetCookie(response));
+
+    // 로그인한 세션에서 새 토큰을 발급한 뒤에도 이전 토큰의 재사용은 거부한다.
+    String freshToken = csrfTokenFor(authenticatedCookie);
+    assertError(login(authenticatedCookie, session.token(), PASSWORD), 403);
+    assertThat(login(authenticatedCookie, freshToken, PASSWORD).statusCode()).isEqualTo(204);
+  }
+
+  @Test
+  @DisplayName("로그인한 운영자의 ID와 역할을 반환한다")
+  void authenticatedOperatorCanReadOwnIdAndRole() throws Exception {
+    String cookie = loginAsOperator();
+
+    assertOperator(getMe(cookie), operatorId, OperatorRole.ADMIN);
+  }
+
+  @Test
+  @DisplayName("운영 세션 쿠키 없이 본인 정보를 요청하면 401을 반환한다")
+  void meWithoutAdminSessionReturnsUnauthorized() throws Exception {
+    assertError(send(request(AUTH_PATH + "/me")), 401);
+  }
+
+  @Test
+  @DisplayName("로그아웃 요청에 CSRF 헤더가 없으면 403을 반환하고 세션을 보존한다")
+  void logoutWithoutCsrfTokenReturnsForbidden() throws Exception {
+    String cookie = loginAsOperator();
+    // 세션에 토큰을 발급해 두고 로그아웃 요청의 헤더만 생략한다.
+    csrfTokenFor(cookie);
+
+    assertError(logout(cookie, null), 403);
+    assertThat(getMe(cookie).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("다른 세션의 토큰으로 로그아웃을 요청하면 403을 반환하고 세션을 보존한다")
+  void logoutWithWrongCsrfTokenReturnsForbidden() throws Exception {
+    String cookie = loginAsOperator();
+    csrfTokenFor(cookie);
+    var otherSession = newCsrfSession();
+
+    assertError(logout(cookie, otherSession.token()), 403);
+    assertThat(getMe(cookie).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("로그아웃은 빈 204와 만료 쿠키를 반환하고 이전 세션을 폐기한다")
+  void logoutExpiresCookieAndInvalidatesAdminSession() throws Exception {
+    String cookie = loginAsOperator();
+    String token = csrfTokenFor(cookie);
+
+    var response = logout(cookie, token);
+
+    assertThat(response.statusCode()).isEqualTo(204);
+    assertThat(response.body()).isEmpty();
+    assertThat(adminSetCookie(response))
+        .contains("Max-Age=0", "Path=/api/v1/admin", "Secure", "HttpOnly", "SameSite=Lax");
+
+    // 만료 응답을 적용하지 않고 로그인 때 받은 쿠키를 다시 보내 서버의 세션 폐기를 확인한다.
+    assertError(getMe(cookie), 401);
+  }
+
+  @Test
+  @DisplayName("관리자는 매니저 권한 변경 사유를 남기고 회수 시 대상의 기존 세션을 폐기한다")
+  void adminCanGrantAndRevokeManagerRoleWithAudit() throws Exception {
+    long guestId = createGuest();
+    var admin = loginWithCsrf(LOGIN_ID);
+
+    assertRoleChange(changeRole(admin, guestId, GuestRole.MANAGER, "업무 배정"), guestId,
+        GuestRole.MANAGER);
+    var manager = operatorAccounts.findByGuestId(guestId).orElseThrow();
+    assertThat(manager.getRole()).isEqualTo(OperatorRole.MANAGER);
+    assertThat(manager.isEnabled()).isTrue();
+    String managerLoginId = provisionManagerCredentials(guestId);
+    String firstCookie = loginAsOperator(managerLoginId);
+    String secondCookie = loginAsOperator(managerLoginId);
+    assertThat(secondCookie).isNotEqualTo(firstCookie);
+    assertOperator(getMe(firstCookie), manager.getOperatorId(), OperatorRole.MANAGER);
+    assertOperator(getMe(secondCookie), manager.getOperatorId(), OperatorRole.MANAGER);
+
+    assertRoleChange(changeRole(admin, guestId, GuestRole.USER, "업무 종료"), guestId,
+        GuestRole.USER);
+
+    assertThat(operatorAccounts.findByGuestId(guestId).orElseThrow().isEnabled()).isFalse();
+    assertThat(auditsFor(guestId))
+        .extracting(OperatorRoleAudit::getActorOperatorId, OperatorRoleAudit::getActorRole,
+            OperatorRoleAudit::getPreviousRole, OperatorRoleAudit::getNewRole,
+            OperatorRoleAudit::getReason)
+        .containsExactly(
+            tuple(operatorId, OperatorRole.ADMIN, GuestRole.USER, GuestRole.MANAGER, "업무 배정"),
+            tuple(operatorId, OperatorRole.ADMIN, GuestRole.MANAGER, GuestRole.USER, "업무 종료"));
+    assertError(getMe(firstCookie), 401);
+    assertError(getMe(secondCookie), 401);
+    assertOperator(getMe(admin.cookie()), operatorId, OperatorRole.ADMIN);
+  }
+
+  @Test
+  @DisplayName("매니저는 유효한 CSRF 토큰으로도 권한을 부여하거나 회수할 수 없다")
+  void managerCannotGrantOrRevokeManagerRole() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerGuestId = createGuest();
+    assertRoleChange(changeRole(admin, managerGuestId, GuestRole.MANAGER, "운영 지원"),
+        managerGuestId, GuestRole.MANAGER);
+    var manager = loginWithCsrf(provisionManagerCredentials(managerGuestId));
+    long targetGuestId = createGuest();
+
+    assertError(changeRole(manager, targetGuestId, GuestRole.MANAGER, "권한 부여 시도"), 403);
+    assertThat(operatorAccounts.findByGuestId(targetGuestId)).isEmpty();
+    assertThat(auditsFor(targetGuestId)).isEmpty();
+
+    assertRoleChange(changeRole(admin, targetGuestId, GuestRole.MANAGER, "업무 배정"),
+        targetGuestId, GuestRole.MANAGER);
+    assertError(changeRole(manager, targetGuestId, GuestRole.USER, "권한 회수 시도"), 403);
+    assertThat(operatorAccounts.findByGuestId(targetGuestId).orElseThrow().isEnabled()).isTrue();
+    assertThat(auditsFor(targetGuestId)).extracting(OperatorRoleAudit::getReason)
+        .containsExactly("업무 배정");
+  }
+
+  @Test
+  @DisplayName("감사 이력 저장이 실패하면 매니저 권한 변경을 롤백하고 기존 세션을 보존한다")
+  void failedAuditInsertPreservesManagerRoleAndSession() throws Exception {
+    long guestId = createGuest();
+    var admin = loginWithCsrf(LOGIN_ID);
+    assertRoleChange(changeRole(admin, guestId, GuestRole.MANAGER, "업무 배정"), guestId,
+        GuestRole.MANAGER);
+    String managerCookie = loginAsOperator(provisionManagerCredentials(guestId));
+    var before = operatorAccounts.findByGuestId(guestId).orElseThrow();
+    assertOperator(getMe(managerCookie), before.getOperatorId(), OperatorRole.MANAGER);
+
+    // 이 게스트의 회수 감사 이력만 거부해 실제 INSERT 실패를 발생시킨다.
+    jdbcTemplate.execute("""
+        ALTER TABLE operator_role_audit
+        ADD CONSTRAINT test_reject_role_revocation
+        CHECK (guest_id <> %d OR new_role <> 'USER')
+        """.formatted(guestId));
+    try {
+      assertError(changeRole(admin, guestId, GuestRole.USER, "업무 종료"), 500);
+
+      var after = operatorAccounts.findByGuestId(guestId).orElseThrow();
+      assertThat(after.isEnabled()).isTrue();
+      assertThat(after.getSessionVersion()).isEqualTo(before.getSessionVersion());
+      assertThat(auditsFor(guestId)).extracting(OperatorRoleAudit::getReason)
+          .containsExactly("업무 배정");
+      assertOperator(getMe(managerCookie), before.getOperatorId(), OperatorRole.MANAGER);
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE operator_role_audit DROP CONSTRAINT test_reject_role_revocation");
+    }
+  }
+
+  @Test
+  @DisplayName("관리자만 매니저 초대를 발급할 수 있고 DB에는 코드 해시가 저장된다")
+  void onlyAdminCanIssueInvitationAndStoresCodeHash() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var target = createPendingManager(admin);
+    var manager = createPendingManager(admin);
+    var managerSession = loginWithCsrf(provisionManagerCredentials(manager.guestId()));
+    long targetOperatorId = operatorAccounts.findByGuestId(target.guestId()).orElseThrow()
+        .getOperatorId();
+
+    assertError(requestInvitation(newCsrfSession(), target.guestId()), 401);
+    assertError(requestInvitation(managerSession, target.guestId()), 403);
+    assertThat(jdbcTemplate.queryForObject("""
+        SELECT count(*) FROM manager_invitation WHERE operator_id = ?
+        """, Long.class, targetOperatorId)).isZero();
+
+    String code = issueInvitation(admin, target.guestId());
+
+    var stored = storedInvitation(target.guestId());
+    assertThat(stored.issuerId()).isEqualTo(operatorId);
+    assertThat(stored.codeHash()).isEqualTo(guestTokens.hashForLookup(code)).isNotEqualTo(code);
+    assertThat(stored.consumedAt()).isNull();
+  }
+
+  @Test
+  @DisplayName("유효한 게스트 쿠키와 CSRF 토큰으로도 다른 매니저의 초대를 수락할 수 없다")
+  void otherGuestCannotAcceptInvitation() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var target = createPendingManager(admin);
+    var other = createPendingManager(admin);
+    String targetCode = issueInvitation(admin, target.guestId());
+    issueInvitation(admin, other.guestId());
+    var otherCsrf = activationCsrfFor(other);
+
+    assertError(acceptInvitation(otherCsrf, targetCode, "wrong-guest-" + other.guestId()), 403);
+
+    assertInvitationPending(target.guestId());
+    assertInvitationPending(other.guestId());
+  }
+
+  @Test
+  @DisplayName("수락 요청에 CSRF 헤더가 없거나 쿠키와 일치하지 않으면 코드가 사용되지 않는다")
+  void activationRequiresMatchingCsrfToken() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var target = createPendingManager(admin);
+    String code = issueInvitation(admin, target.guestId());
+    var first = activationCsrfFor(target);
+    var second = activationCsrfFor(target);
+    assertThat(second.cookie()).isNotEqualTo(first.cookie());
+    String loginId = "csrf-manager-" + target.guestId();
+
+    assertError(acceptInvitation(new CsrfSession(first.cookie(), null), code, loginId), 403);
+    assertError(acceptInvitation(new CsrfSession(first.cookie(), second.token()), code, loginId), 403);
+    assertError(acceptInvitation(new CsrfSession(target.cookie(), first.token()), code, loginId), 403);
+
+    assertInvitationPending(target.guestId());
+  }
+
+  @Test
+  @DisplayName("만료된 매니저 초대는 수락해도 코드와 로그인 정보가 변경되지 않는다")
+  void expiredInvitationCannotBeAccepted() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var target = createPendingManager(admin);
+    String code = issueInvitation(admin, target.guestId());
+    long targetOperatorId = operatorAccounts.findByGuestId(target.guestId()).orElseThrow()
+        .getOperatorId();
+    // 기다리지 않고 해당 초대의 만료 시각을 발급 시각으로 앞당긴다.
+    assertThat(jdbcTemplate.update("""
+        UPDATE manager_invitation SET expires_at = issued_at WHERE operator_id = ?
+        """, targetOperatorId)).isEqualTo(1);
+
+    assertError(acceptInvitation(activationCsrfFor(target), code, "expired-" + target.guestId()), 403);
+
+    assertInvitationPending(target.guestId());
+  }
+
+  @Test
+  @DisplayName("권한을 회수하거나 이후 다시 부여해도 이전 초대를 수락할 수 없다")
+  void revokedManagerCannotAcceptPreviouslyIssuedInvitation() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var target = createPendingManager(admin);
+    String code = issueInvitation(admin, target.guestId());
+    var guestCsrf = activationCsrfFor(target);
+    String loginId = "revoked-manager-" + target.guestId();
+
+    assertRoleChange(changeRole(admin, target.guestId(), GuestRole.USER, "업무 종료"),
+        target.guestId(), GuestRole.USER);
+    assertError(acceptInvitation(guestCsrf, code, loginId), 403);
+
+    assertRoleChange(changeRole(admin, target.guestId(), GuestRole.MANAGER, "업무 재배정"),
+        target.guestId(), GuestRole.MANAGER);
+    assertError(acceptInvitation(guestCsrf, code, loginId), 403);
+    assertInvitationPending(target.guestId());
+  }
+
+  @Test
+  @DisplayName("초대를 수락하면 매니저로 로그인할 수 있고 사용한 코드는 재사용할 수 없다")
+  void acceptedInvitationEnablesManagerLoginAndCannotBeReused() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var target = createPendingManager(admin);
+    String code = issueInvitation(admin, target.guestId());
+    var guestCsrf = activationCsrfFor(target);
+    String loginId = "activated-manager-" + target.guestId();
+
+    var response = acceptInvitation(guestCsrf, code, loginId);
+
+    assertThat(response.statusCode()).isEqualTo(204);
+    assertThat(response.body()).isEmpty();
+    var activated = operatorAccounts.findByGuestId(target.guestId()).orElseThrow();
+    assertThat(activated.getLoginId()).isEqualTo(loginId);
+    assertThat(activated.getPasswordHash()).isNotEqualTo(ACTIVATION_PASSWORD);
+    assertThat(passwordEncoder.matches(ACTIVATION_PASSWORD, activated.getPasswordHash())).isTrue();
+    var consumedAt = storedInvitation(target.guestId()).consumedAt();
+    assertThat(consumedAt).isNotNull();
+    String managerCookie = loginAsOperator(loginId, ACTIVATION_PASSWORD);
+    assertOperator(getMe(managerCookie), activated.getOperatorId(), OperatorRole.MANAGER);
+
+    assertError(acceptInvitation(guestCsrf, code, "replayed-" + loginId), 403);
+    assertThat(storedInvitation(target.guestId()).consumedAt()).isEqualTo(consumedAt);
+    assertThat(operatorAccounts.findByGuestId(target.guestId()).orElseThrow().getLoginId())
+        .isEqualTo(loginId);
+  }
+
+  @Test
+  @DisplayName("로그인 ID 저장이 실패해도 코드는 미사용 상태로 남아 다시 수락할 수 있다")
+  void failedCredentialSaveLeavesInvitationUnused() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var target = createPendingManager(admin);
+    String code = issueInvitation(admin, target.guestId());
+    var guestCsrf = activationCsrfFor(target);
+
+    // 최초 관리자가 이미 쓰는 로그인 ID로 DB의 UNIQUE 제약 위반을 발생시킨다.
+    assertError(acceptInvitation(guestCsrf, code, LOGIN_ID), 409);
+    assertInvitationPending(target.guestId());
+
+    var retried = acceptInvitation(guestCsrf, code, "retried-manager-" + target.guestId());
+    assertThat(retried.statusCode()).isEqualTo(204);
+    assertThat(storedInvitation(target.guestId()).consumedAt()).isNotNull();
+  }
+
+  private long createGuest() {
+    return createGuestSession().guestId();
+  }
+
+  private GuestSession createGuestSession() {
+    String token = guestTokens.generate();
+    Guest guest = Guest.create(null, null, null);
+    guest.assignToken(guestTokens.hashForLookup(token));
+    long guestId = guestRepository.saveAndFlush(guest).getGuestId();
+    return new GuestSession(guestId, "guestId=" + token);
+  }
+
+  private GuestSession createPendingManager(CsrfSession admin) throws Exception {
+    var guest = createGuestSession();
+    assertRoleChange(changeRole(admin, guest.guestId(), GuestRole.MANAGER, "업무 배정"),
+        guest.guestId(), GuestRole.MANAGER);
+    return guest;
+  }
+
+  private String provisionManagerCredentials(long guestId) {
+    // 매니저 권한 부여와 별도로 발급된 운영 로그인 정보를 테스트에서 준비한다.
+    String loginId = "test-manager-" + guestId;
+    assertThat(jdbcTemplate.update("""
+        UPDATE operator_account SET login_id = ?, password_hash = ? WHERE guest_id = ?
+        """, loginId, passwordEncoder.encode(PASSWORD), guestId)).isEqualTo(1);
+    return loginId;
+  }
+
+  private List<OperatorRoleAudit> auditsFor(long guestId) {
+    return roleAudits.findAll(Sort.by("id")).stream()
+        .filter(audit -> audit.getGuestId().equals(guestId))
+        .toList();
+  }
+
+  private CsrfSession loginWithCsrf(String loginId) throws Exception {
+    String cookie = loginAsOperator(loginId);
+    return new CsrfSession(cookie, csrfTokenFor(cookie));
+  }
+
+  private String loginAsOperator() throws Exception {
+    return loginAsOperator(LOGIN_ID);
+  }
+
+  private String loginAsOperator(String loginId) throws Exception {
+    return loginAsOperator(loginId, PASSWORD);
+  }
+
+  private String loginAsOperator(String loginId, String password) throws Exception {
+    var session = newCsrfSession();
+    var response = login(session.cookie(), session.token(), loginId, password);
+    assertThat(response.statusCode()).isEqualTo(204);
+    return cookieValue(adminSetCookie(response));
+  }
+
+  private CsrfSession newCsrfSession() throws Exception {
+    var response = send(request(AUTH_PATH + "/csrf"));
+    return new CsrfSession(cookieValue(adminSetCookie(response)), readCsrfToken(response));
+  }
+
+  private String csrfTokenFor(String cookie) throws Exception {
+    return readCsrfToken(send(request(AUTH_PATH + "/csrf").header("Cookie", cookie)));
+  }
+
+  private String readCsrfToken(HttpResponse<String> response) {
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("headerName").asString()).isEqualTo(CSRF_HEADER);
+    String token = data.path("token").asString();
+    assertThat(token).isNotBlank();
+    return token;
+  }
+
+  private HttpResponse<String> login(String cookie, String token, String password) throws Exception {
+    return login(cookie, token, LOGIN_ID, password);
+  }
+
+  private HttpResponse<String> login(String cookie, String token, String loginId, String password)
+      throws Exception {
+    String body = objectMapper.writeValueAsString(Map.of("loginId", loginId, "password", password));
+    var request = request(AUTH_PATH + "/login")
+        .header("Content-Type", "application/json")
+        .header("Cookie", cookie)
+        .POST(HttpRequest.BodyPublishers.ofString(body));
+    if (token != null) {
+      request.header(CSRF_HEADER, token);
+    }
+    return send(request);
+  }
+
+  private HttpResponse<String> getMe(String cookie) throws Exception {
+    return send(request(AUTH_PATH + "/me").header("Cookie", cookie));
+  }
+
+  private HttpResponse<String> changeRole(CsrfSession session, long guestId, GuestRole role,
+      String reason) throws Exception {
+    String body = objectMapper.writeValueAsString(Map.of("role", role.name(), "reason", reason));
+    return send(request("/api/v1/admin/guests/" + guestId + "/role")
+        .header("Content-Type", "application/json")
+        .header("Cookie", session.cookie())
+        .header(CSRF_HEADER, session.token())
+        .method("PATCH", HttpRequest.BodyPublishers.ofString(body)));
+  }
+
+  private HttpResponse<String> requestInvitation(CsrfSession session, long guestId) throws Exception {
+    return send(request("/api/v1/admin/guests/" + guestId + "/manager-invitations")
+        .header("Cookie", session.cookie())
+        .header(CSRF_HEADER, session.token())
+        .POST(HttpRequest.BodyPublishers.noBody()));
+  }
+
+  private String issueInvitation(CsrfSession admin, long guestId) throws Exception {
+    var response = requestInvitation(admin, guestId);
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    String code = data.path("code").asString();
+    assertThat(code).hasSize(64);
+    assertThat(data.path("expiresAt").asString()).isNotBlank();
+    return code;
+  }
+
+  private CsrfSession activationCsrfFor(GuestSession guest) throws Exception {
+    var response = send(request(ACTIVATION_PATH + "/csrf").header("Cookie", guest.cookie()));
+    String token = readCsrfToken(response);
+    String csrfCookie = cookieValue(setCookie(response, "__Host-MANAGER_ACTIVATION_CSRF"));
+    return new CsrfSession(guest.cookie() + "; " + csrfCookie, token);
+  }
+
+  private HttpResponse<String> acceptInvitation(CsrfSession session, String code, String loginId)
+      throws Exception {
+    String body = objectMapper.writeValueAsString(
+        Map.of("code", code, "loginId", loginId, "password", ACTIVATION_PASSWORD));
+    var activation = request(ACTIVATION_PATH)
+        .header("Content-Type", "application/json")
+        .header("Cookie", session.cookie())
+        .POST(HttpRequest.BodyPublishers.ofString(body));
+    if (session.token() != null) {
+      activation.header(CSRF_HEADER, session.token());
+    }
+    return send(activation);
+  }
+
+  private StoredInvitation storedInvitation(long guestId) {
+    return jdbcTemplate.queryForObject("""
+        SELECT i.code_hash, i.issued_by_operator_id, i.consumed_at
+        FROM manager_invitation i JOIN operator_account a ON a.id = i.operator_id
+        WHERE a.guest_id = ?
+        """, (row, index) -> new StoredInvitation(row.getString("code_hash"),
+        row.getLong("issued_by_operator_id"), row.getObject("consumed_at", OffsetDateTime.class)),
+        guestId);
+  }
+
+  private void assertInvitationPending(long guestId) {
+    assertThat(storedInvitation(guestId).consumedAt()).isNull();
+    var account = operatorAccounts.findByGuestId(guestId).orElseThrow();
+    assertThat(account.getLoginId()).isNull();
+    assertThat(account.getPasswordHash()).isNull();
+  }
+
+  private HttpResponse<String> logout(String cookie, String token) throws Exception {
+    var request = request(AUTH_PATH + "/logout")
+        .header("Cookie", cookie)
+        .POST(HttpRequest.BodyPublishers.noBody());
+    if (token != null) {
+      request.header(CSRF_HEADER, token);
+    }
+    return send(request);
+  }
+
+  private HttpRequest.Builder request(String path) {
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+        .timeout(Duration.ofSeconds(10));
+  }
+
+  private HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
+    return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private String adminSetCookie(HttpResponse<String> response) {
+    return setCookie(response, COOKIE_NAME);
+  }
+
+  private String setCookie(HttpResponse<String> response, String cookieName) {
+    return response.headers().allValues("Set-Cookie").stream()
+        .filter(header -> header.startsWith(cookieName + "="))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  private String cookieValue(String setCookie) {
+    return setCookie.split(";", 2)[0];
+  }
+
+  private void assertError(HttpResponse<String> response, int status) {
+    assertThat(response.statusCode()).isEqualTo(status);
+    assertThat(objectMapper.readTree(response.body()).path("code").asInt()).isEqualTo(status);
+  }
+
+  private void assertOperator(HttpResponse<String> response, long id, OperatorRole role) {
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("operatorId").asLong()).isEqualTo(id);
+    assertThat(data.path("role").asString()).isEqualTo(role.name());
+  }
+
+  private void assertRoleChange(HttpResponse<String> response, long guestId, GuestRole role) {
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("guestId").asLong()).isEqualTo(guestId);
+    assertThat(data.path("role").asString()).isEqualTo(role.name());
+  }
+
+  private record CsrfSession(String cookie, String token) {
+  }
+
+  private record GuestSession(long guestId, String cookie) {
+  }
+
+  private record StoredInvitation(String codeHash, long issuerId, OffsetDateTime consumedAt) {
+  }
+}
