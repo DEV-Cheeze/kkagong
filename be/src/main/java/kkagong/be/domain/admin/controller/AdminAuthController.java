@@ -7,10 +7,10 @@ import java.nio.charset.StandardCharsets;
 import kkagong.be.domain.admin.dto.request.AdminLoginRequest;
 import kkagong.be.domain.admin.dto.response.AdminCsrfResponse;
 import kkagong.be.domain.admin.dto.response.AdminMeResponse;
-import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.response.ApiResponse;
+import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -20,7 +20,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -40,7 +39,6 @@ public class AdminAuthController {
   private final AuthenticationManager operatorAuthenticationManager;
   private final SessionAuthenticationStrategy operatorSessionAuthenticationStrategy;
   private final HttpSessionSecurityContextRepository operatorSecurityContextRepository;
-  private final OperatorAccountRepository operatorAccounts;
 
   @GetMapping("/csrf")
   public ApiResponse<AdminCsrfResponse> getCsrfToken(CsrfToken csrfToken) {
@@ -80,12 +78,8 @@ public class AdminAuthController {
   }
 
   @GetMapping("/me")
-  public ApiResponse<AdminMeResponse> getMe(@AuthenticationPrincipal UserDetails operator) {
-    // 인증된 세션의 로그인 ID로 현재 운영자 계정을 조회한다.
-    var account = operatorAccounts.findByLoginId(operator.getUsername())
-        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
-
-    // 콘솔에서 세션을 복원할 때 필요한 계정 식별자와 역할을 반환한다.
-    return ApiResponse.ok(new AdminMeResponse(account.getOperatorId(), account.getRole()));
+  public ApiResponse<AdminMeResponse> getMe(@AuthenticationPrincipal OperatorPrincipal operator) {
+    // 운영 체인에서 현재 권한을 확인한 세션의 식별자와 역할을 반환한다.
+    return ApiResponse.ok(new AdminMeResponse(operator.getOperatorId(), operator.getRole()));
   }
 }

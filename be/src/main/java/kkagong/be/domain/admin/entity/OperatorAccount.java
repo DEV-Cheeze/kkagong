@@ -25,24 +25,45 @@ public class OperatorAccount extends BaseEntity {
   @Column(name = "id")
   private Long operatorId;
 
-  @Column(name = "login_id", nullable = false, unique = true, columnDefinition = "text")
+  @Column(name = "guest_id", unique = true)
+  private Long guestId;
+
+  @Column(name = "login_id", unique = true, columnDefinition = "text")
   private String loginId;
 
-  // 배포 시 받은 비밀번호는 인코딩한 결과만 계정에 보관한다.
-  @Column(name = "password_hash", nullable = false, columnDefinition = "text")
+  // 운영 자격 증명이 발급된 계정에는 인코딩한 비밀번호만 보관한다.
+  @Column(name = "password_hash", columnDefinition = "text")
   private String passwordHash;
 
   @Enumerated(EnumType.STRING)
   @Column(name = "role", nullable = false, length = 16)
   private OperatorRole role;
 
-  private OperatorAccount(String loginId, String passwordHash, OperatorRole role) {
+  @Column(name = "enabled", nullable = false)
+  private boolean enabled = true;
+
+  @Column(name = "session_version", nullable = false)
+  private long sessionVersion;
+
+  private OperatorAccount(Long guestId, String loginId, String passwordHash, OperatorRole role) {
+    this.guestId = guestId;
     this.loginId = loginId;
     this.passwordHash = passwordHash;
     this.role = role;
   }
 
   public static OperatorAccount createInitialAdmin(String loginId, String passwordHash) {
-    return new OperatorAccount(loginId, passwordHash, OperatorRole.ADMIN);
+    return new OperatorAccount(null, loginId, passwordHash, OperatorRole.ADMIN);
+  }
+
+  public static OperatorAccount createManager(Long guestId) {
+    // 권한을 부여한 뒤 운영 콘솔 로그인 정보는 별도 발급 단계에서 채운다.
+    return new OperatorAccount(guestId, null, null, OperatorRole.MANAGER);
+  }
+
+  public void changeManagerAccess(boolean enabled) {
+    // 다시 승격하더라도 회수하기 전에 발급한 세션은 사용할 수 없도록 버전을 올린다.
+    this.enabled = enabled;
+    sessionVersion++;
   }
 }

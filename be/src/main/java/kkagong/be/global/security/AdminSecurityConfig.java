@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
+import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.response.ApiResponse;
@@ -23,16 +24,19 @@ import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.session.ChangeSessionIdAuthenticationStrategy;
 import org.springframework.security.web.authentication.session.CompositeSessionAuthenticationStrategy;
+import org.springframework.security.web.authentication.session.RegisterSessionAuthenticationStrategy;
 import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
+import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
+import org.springframework.security.web.session.HttpSessionEventPublisher;
 import tools.jackson.databind.ObjectMapper;
 
 @Configuration(proxyBeanMethods = false)
@@ -42,9 +46,11 @@ public class AdminSecurityConfig {
   @Order(1)
   SecurityFilterChain adminFilterChain(HttpSecurity http, ObjectMapper objectMapper,
       HttpSessionSecurityContextRepository operatorSecurityContextRepository,
-      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository, ServerProperties serverProperties)
-      throws Exception {
+      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository, ServerProperties serverProperties,
+      OperatorAccountRepository operatorAccounts, OperatorSessionRegistry operatorSessions) throws Exception {
     SameSite sameSite = serverProperties.getServlet().getSession().getCookie().getSameSite();
+    AuthenticationEntryPoint unauthorized = (request, response, exception) ->
+        writeError(response, ErrorCode.UNAUTHORIZED, objectMapper);
     // 운영 API에는 게스트 체인보다 먼저 운영 세션과 CSRF 검증을 적용한다.
     return http
         .securityMatcher("/api/v1/admin/**")
@@ -52,6 +58,8 @@ public class AdminSecurityConfig {
         .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
         .securityContext(context -> context.securityContextRepository(operatorSecurityContextRepository))
         .csrf(csrf -> csrf.csrfTokenRepository(operatorCsrfTokenRepository))
+        .addFilterBefore(new OperatorSessionFilter(operatorAccounts, operatorSessions,
+            operatorSecurityContextRepository, unauthorized), CsrfFilter.class)
         .requestCache(AbstractHttpConfigurer::disable)
         .logout(logout -> logout
             // CSRF 검증을 통과한 POST에서 세션과 인증 정보를 폐기한다.
@@ -65,10 +73,11 @@ public class AdminSecurityConfig {
             // 본인 정보 조회에는 인증된 관리자 또는 매니저 세션이 필요하다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
+            // 매니저 권한을 부여하거나 회수하는 요청은 관리자만 처리한다.
+            .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role").hasRole("ADMIN")
             .anyRequest().denyAll())
         .exceptionHandling(handling -> handling
-            .authenticationEntryPoint((request, response, exception) ->
-                writeError(response, ErrorCode.UNAUTHORIZED, objectMapper))
+            .authenticationEntryPoint(unauthorized)
             .accessDeniedHandler((request, response, exception) ->
                 writeError(response, ErrorCode.FORBIDDEN, objectMapper)))
         .build();
@@ -79,10 +88,8 @@ public class AdminSecurityConfig {
       PasswordEncoder passwordEncoder) {
     // 운영자 테이블에서 로그인 ID를 찾고 기존 PasswordEncoder로 해시를 검증한다.
     var provider = new DaoAuthenticationProvider(loginId -> operatorAccounts.findByLoginId(loginId)
-        .map(account -> User.withUsername(account.getLoginId())
-            .password(account.getPasswordHash())
-            .roles(account.getRole().name())
-            .build())
+        .filter(OperatorAccount::isEnabled)
+        .map(OperatorPrincipal::new)
         .orElseThrow(() -> new UsernameNotFoundException("운영자 인증 정보가 일치하지 않습니다.")));
     provider.setPasswordEncoder(passwordEncoder);
     return new ProviderManager(provider);
@@ -100,11 +107,18 @@ public class AdminSecurityConfig {
 
   @Bean
   SessionAuthenticationStrategy operatorSessionAuthenticationStrategy(
-      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository) {
-    // 컨트롤러에서 인증하므로 세션 ID 교체와 CSRF 갱신 전략을 로그인 성공 시 호출한다.
+      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository, OperatorSessionRegistry operatorSessions) {
+    // 로그인 성공 후 세션 ID를 교체하고 CSRF 토큰을 폐기한 뒤 새 세션을 기록한다.
     return new CompositeSessionAuthenticationStrategy(List.of(
         new ChangeSessionIdAuthenticationStrategy(),
-        new CsrfAuthenticationStrategy(operatorCsrfTokenRepository)));
+        new CsrfAuthenticationStrategy(operatorCsrfTokenRepository),
+        new RegisterSessionAuthenticationStrategy(operatorSessions)));
+  }
+
+  @Bean
+  HttpSessionEventPublisher operatorSessionEventPublisher() {
+    // 로그아웃과 유휴 만료가 발생하면 서블릿의 세션 종료를 등록부에 전달한다.
+    return new HttpSessionEventPublisher();
   }
 
   private void completeLogout(HttpServletRequest request, HttpServletResponse response,

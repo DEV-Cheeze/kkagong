@@ -43,7 +43,7 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
       WHERE guest_id = :guestId
       FOR UPDATE
       """, nativeQuery = true)
-  Optional<Long> lockGuestForDeletion(@Param("guestId") Long guestId);
+  Optional<Long> lockGuestForUpdate(@Param("guestId") Long guestId);
 
   @Modifying
   @Query("""
