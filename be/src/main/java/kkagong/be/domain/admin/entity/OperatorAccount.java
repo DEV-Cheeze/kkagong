@@ -10,6 +10,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.global.entity.BaseEntity;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -59,6 +61,19 @@ public class OperatorAccount extends BaseEntity {
   public static OperatorAccount createManager(Long guestId) {
     // 권한을 부여한 뒤 운영 콘솔 로그인 정보는 별도 발급 단계에서 채운다.
     return new OperatorAccount(guestId, null, null, OperatorRole.MANAGER);
+  }
+
+  public boolean canRegisterManagerCredentials() {
+    return role == OperatorRole.MANAGER && enabled && loginId == null && passwordHash == null;
+  }
+
+  public void registerManagerCredentials(String loginId, String passwordHash) {
+    if (!canRegisterManagerCredentials()) {
+      throw new ErrorException(ErrorCode.MANAGER_INVITATION_INVALID);
+    }
+    // 운영 로그인 ID와 비밀번호 해시를 최초 등록 시 함께 채운다.
+    this.loginId = loginId;
+    this.passwordHash = passwordHash;
   }
 
   public void changeManagerAccess(boolean enabled) {

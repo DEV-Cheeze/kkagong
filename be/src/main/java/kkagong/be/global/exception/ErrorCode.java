@@ -20,6 +20,9 @@ public enum ErrorCode {
 
   //Business Error
   ADMIN_TARGET_GUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 게스트를 찾을 수 없습니다."),
+  MANAGER_INVITATION_UNAVAILABLE(HttpStatus.CONFLICT, "현재 상태에서는 매니저 초대를 발급할 수 없습니다."),
+  MANAGER_INVITATION_INVALID(HttpStatus.FORBIDDEN, "사용할 수 없는 매니저 초대입니다."),
+  OPERATOR_LOGIN_ID_IN_USE(HttpStatus.CONFLICT, "이미 사용 중인 운영자 로그인 ID입니다."),
   GUEST_NOT_FOUND(HttpStatus.BAD_REQUEST, "사용자를 찾을 수 없습니다."),
   GUEST_ALREADY_EXISTS(HttpStatus.BAD_REQUEST, "이미 존재하는 사용자입니다."),
   SOUND_VOLUME_OUT_OF_RANGE(HttpStatus.BAD_REQUEST, "음량은 0부터 100까지 입력할 수 있습니다."),

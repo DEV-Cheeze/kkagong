@@ -75,6 +75,8 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
             // 매니저 권한을 부여하거나 회수하는 요청은 관리자만 처리한다.
             .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role").hasRole("ADMIN")
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/manager-invitations")
+            .hasRole("ADMIN")
             .anyRequest().denyAll())
         .exceptionHandling(handling -> handling
             .authenticationEntryPoint(unauthorized)
