@@ -43,6 +43,13 @@ public class InMemoryTimerStore {
     return Set.copyOf(runningFocusGuests);
   }
 
+  public long runningTimerCount() {
+    return timers.values().stream()
+        .map(timer -> timer.state)
+        .filter(state -> state != null && state.status() == Status.RUNNING)
+        .count();
+  }
+
   public void clearGuest(long guestId, Runnable clearRelatedState) {
     withGuestTimer(guestId, timer -> {
       // 기존 게스트 락을 공유하면서 실행·보관 상태를 없애 늦게 도착한 종료 작업을 무효화한다.

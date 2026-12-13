@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import io.micrometer.core.instrument.MockClock;
 import io.micrometer.core.instrument.simple.SimpleConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.lang.management.ManagementFactory;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.time.Clock;
@@ -61,6 +62,7 @@ class FocusSettlementSchedulerTest {
   private static final Long GUEST_ID = 42L;
   private static final LocalDate FOCUS_DATE = LocalDate.of(2026, 12, 2);
   private static final DailyFocusId FOCUS_ID = new DailyFocusId(GUEST_ID, FOCUS_DATE);
+  private static final Instant SEOUL_MIDNIGHT = Instant.parse("2026-12-01T15:00:00Z");
   private static final Instant START_AT = Instant.parse("2026-12-02T00:00:00Z");
   private static final long UNPERSISTED_MS = 180_000L;
   private static final long ADDITIONAL_MS = 10_000L;
@@ -303,6 +305,87 @@ class FocusSettlementSchedulerTest {
   }
 
   @Test
+  @DisplayName("정기 배치 후 서울 기준 이전 날짜의 저장 완료 캐시만 정리한다")
+  void regularBatchClearsOnlyPersistedPriorDays() {
+    addPendingFocusDays(3);
+    LocalDate savedDate = FOCUS_DATE.minusDays(1);
+    LocalDate pendingDate = FOCUS_DATE.minusDays(2);
+    LocalDate retryDate = FOCUS_DATE.minusDays(3);
+    DailyFocusId savedId = new DailyFocusId(GUEST_ID, savedDate);
+    DailyFocusId pendingId = new DailyFocusId(GUEST_ID, pendingDate);
+    DailyFocusId retryId = new DailyFocusId(GUEST_ID, retryDate);
+    when(dailyFocusRepository.findTotalMsForGuest(GUEST_ID, savedDate))
+        .thenReturn(Optional.of(0L), Optional.of(UNPERSISTED_MS));
+
+    assertThat(visitStore.findDailyFocusByKey(retryId)).isEqualTo(UNPERSISTED_MS);
+    visitStore.recordRetryableFailure(retryId, SEOUL_MIDNIGHT.minusSeconds(1),
+        OptionalLong.of(UNPERSISTED_MS));
+    when(chunkWriter.saveChunk(anyList())).thenAnswer(invocation -> {
+      // 스냅샷 수집 이후 정산된 시간은 이 청크의 저장 범위에 포함되지 않는다.
+      settleFocus(pendingDate, ADDITIONAL_MS);
+      return Optional.of(invocation.getArgument(0));
+    });
+
+    when(clock.instant()).thenReturn(SEOUL_MIDNIGHT);
+    scheduler.persistPendingFocus();
+
+    assertThat(visitStore.pendingWritesGuestIds()).containsExactlyInAnyOrder(pendingId, retryId);
+    assertThat(visitStore.findAllRetryIds()).containsExactly(retryId);
+    assertThat(visitStore.findDailyFocusByKey(savedId)).isEqualTo(UNPERSISTED_MS);
+    verify(dailyFocusRepository, times(2)).findTotalMsForGuest(GUEST_ID, savedDate);
+    assertThat(visitStore.findDailyFocusByKey(FOCUS_ID)).isEqualTo(UNPERSISTED_MS);
+    verify(dailyFocusRepository).findTotalMsForGuest(GUEST_ID, FOCUS_DATE);
+    assertThat(visitStore.selectPersistItems(pendingId)).hasValueSatisfying(snapshot -> {
+      assertThat(snapshot.oldUnpersistedMs()).isEqualTo(ADDITIONAL_MS);
+      assertThat(snapshot.queryRow().totalMs()).isEqualTo(UNPERSISTED_MS + ADDITIONAL_MS);
+    });
+    verify(dailyFocusRepository).findTotalMsForGuest(GUEST_ID, pendingDate);
+    assertThat(visitStore.findDailyFocusByKey(retryId)).isEqualTo(UNPERSISTED_MS);
+    verify(dailyFocusRepository).findTotalMsForGuest(GUEST_ID, retryDate);
+  }
+
+  @Test
+  @DisplayName("지난 날짜 캐시 정리가 게스트 락을 기다리는 동안 새 정산분을 보존한다")
+  void retainsFocusSettledWhileWaitingForCacheCleanupLock() throws Exception {
+    when(chunkWriter.saveChunk(anyList()))
+        .thenAnswer(invocation -> Optional.of(invocation.getArgument(0)));
+    scheduler.persistPendingFocus();
+    assertThat(visitStore.pendingWritesGuestIds()).isEmpty();
+
+    when(clock.instant()).thenReturn(SEOUL_MIDNIGHT.plus(Duration.ofDays(1)));
+    AtomicReference<Thread> cleanupThread = new AtomicReference<>();
+    long guestLockOwnerId = Thread.currentThread().threadId();
+    var threadMonitor = ManagementFactory.getThreadMXBean();
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      var cleanupResult = timerStore.readLocked(GUEST_ID, ignored -> {
+        var batch = executor.submit(() -> {
+          cleanupThread.set(Thread.currentThread());
+          scheduler.persistPendingFocus();
+        });
+        await("지난 날짜 캐시 정리의 게스트 락 대기").atMost(Duration.ofSeconds(5)).until(() -> {
+          Thread thread = cleanupThread.get();
+          var info = thread == null ? null : threadMonitor.getThreadInfo(thread.threadId());
+          return info != null && info.getThreadState() == Thread.State.BLOCKED
+              && info.getLockOwnerId() == guestLockOwnerId;
+        });
+
+        // 정리 후보가 선택된 다음, 먼저 락을 잡은 정산 경로에서 시간을 추가한다.
+        visitStore.addSettledFocus(GUEST_ID, Map.of(FOCUS_DATE, ADDITIONAL_MS));
+        return batch;
+      });
+      cleanupResult.get(5, TimeUnit.SECONDS);
+    }
+
+    verify(chunkWriter).saveChunk(List.of(snapshot(UNPERSISTED_MS)));
+    assertThat(visitStore.pendingWritesGuestIds()).containsExactly(FOCUS_ID);
+    assertThat(visitStore.selectPersistItems(FOCUS_ID)).hasValueSatisfying(snapshot -> {
+      assertThat(snapshot.oldUnpersistedMs()).isEqualTo(ADDITIONAL_MS);
+      assertThat(snapshot.queryRow().totalMs()).isEqualTo(UNPERSISTED_MS + ADDITIONAL_MS);
+    });
+    verify(dailyFocusRepository).findTotalMsForGuest(GUEST_ID, FOCUS_DATE);
+  }
+
+  @Test
   void discardingPreviousDayFocusDoesNotRecordNotice() {
     when(clock.instant()).thenReturn(START_AT.plus(Duration.ofDays(1)));
 
@@ -523,8 +606,12 @@ class FocusSettlementSchedulerTest {
   }
 
   private void settleFocus(long focusMs) {
+    settleFocus(FOCUS_DATE, focusMs);
+  }
+
+  private void settleFocus(LocalDate focusDate, long focusMs) {
     timerStore.readLocked(GUEST_ID, ignored -> {
-      visitStore.addSettledFocus(GUEST_ID, Map.of(FOCUS_DATE, focusMs));
+      visitStore.addSettledFocus(GUEST_ID, Map.of(focusDate, focusMs));
       return null;
     });
   }

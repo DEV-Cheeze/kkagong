@@ -115,6 +115,28 @@ public class InMemoryVisitStore {
     return id.getFocusDate().equals(focusLossDateByGuestId.get(id.getGuestId()));
   }
 
+  void clearPersistedFocusBeforeToday() {
+    LocalDate today = currentFocusDate();
+    dailyFocusMsByKey.forEach((id, total) -> {
+      if (!id.getFocusDate().isBefore(today) || total.unpersistedMs() != 0L
+          || total.persistedMs().isEmpty()) {
+        return;
+      }
+
+      timerStore.runWithExistingLock(id.getGuestId(), () -> {
+        synchronized (pendingWritesLock) {
+          if (pendingWrites.containsKey(id)) {
+            return;
+          }
+        }
+        if (!retryFocusById.containsKey(id)) {
+          // 후보로 읽은 저장 완료 값과 현재 값이 같은 경우에만 제거한다.
+          dailyFocusMsByKey.remove(id, total);
+        }
+      });
+    });
+  }
+
   void clearExpiredFocusLossNotices() {
     LocalDate today = currentFocusDate();
     focusLossDateByGuestId.values().removeIf(date -> date.isBefore(today));

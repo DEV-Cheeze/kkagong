@@ -93,6 +93,7 @@ public class FocusSettlementScheduler {
             .filter(v -> !retryIds.contains(v))
             .toList(), WITHOUT_DEADLINE);
         persistChunks(snapshots, WITHOUT_DEADLINE);
+        visitStore.clearPersistedFocusBeforeToday();
         // 정기 저장 결과를 반영한 뒤에도 상한을 넘는 미저장분만 정리한다.
         visitStore.trimPendingWrites();
         visitStore.clearExpiredFocusLossNotices();
