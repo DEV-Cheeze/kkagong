@@ -77,6 +77,9 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role").hasRole("ADMIN")
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/manager-invitations")
             .hasRole("ADMIN")
+            // 운영 통계 조회는 관리자 세션에 허용한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/statistics/realtime").hasRole("ADMIN")
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/statistics/realtime").hasRole("ADMIN")
             .anyRequest().denyAll())
         .exceptionHandling(handling -> handling
             .authenticationEntryPoint(unauthorized)
