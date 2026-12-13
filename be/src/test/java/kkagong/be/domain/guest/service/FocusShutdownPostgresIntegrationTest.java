@@ -1,22 +1,30 @@
 package kkagong.be.domain.guest.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -40,6 +48,7 @@ import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.entity.TimerState.Phase;
 import kkagong.be.domain.timer.entity.TimerState.Status;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.domain.timer.service.TaskService;
 import kkagong.be.domain.timer.service.TimerService;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.service.TodoCommandService;
@@ -56,6 +65,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "FOCUS_SHUTDOWN_POSTGRES_URL", matches = ".+")
 class FocusShutdownPostgresIntegrationTest {
@@ -65,6 +77,9 @@ class FocusShutdownPostgresIntegrationTest {
   private static final LocalDate FOCUS_DATE = LocalDate.of(2026, 12, 2);
   private static final TimerSettings SAVED_SETTINGS = new TimerSettings(40, 7, 20, true);
   private static final String SAVED_TODO_TITLE = "재시작 뒤 복원할 할 일";
+  private static final String POSTGRES_URL = System.getenv("FOCUS_SHUTDOWN_POSTGRES_URL");
+  private static final String POSTGRES_USER = System.getenv("FOCUS_SHUTDOWN_POSTGRES_USER");
+  private static final String POSTGRES_PASSWORD = System.getenv("FOCUS_SHUTDOWN_POSTGRES_PASSWORD");
 
   @Test
   @DisplayName("Spring 컨텍스트 정상 종료 시 미정산 20초까지 PostgreSQL에 저장한다")
@@ -133,6 +148,74 @@ class FocusShutdownPostgresIntegrationTest {
       assertThat(database.readDailyTotal(guestId, successDate)).isEqualTo(60_000L);
       assertThat(visitStore.pendingWritesGuestIds()).containsExactly(successId);
       assertThat(visitStore.findAllRetryIds()).isEmpty();
+    }
+  }
+
+  @Test
+  @DisplayName("집중 종료 중 PostgreSQL 연결이 끊겨도 복구 후 25분을 한 번만 반영한다")
+  void recoversTimerAndFocusSummaryAfterPostgresDisconnectAtDeadline() throws Exception {
+    try (var interruptedDatabase = new InterruptiblePostgresDatabase();
+         var database = new TestDatabase(newSchema(), interruptedDatabase.jdbcUrl);
+         var context = database.startApplication("--spring.datasource.hikari.connection-timeout=1000",
+             "--spring.datasource.hikari.validation-timeout=500");
+         var client = HttpClient.newHttpClient()) {
+      var clock = context.getBean(TestClock.class);
+      clock.set(STARTED_AT);
+      context.getBean("taskScheduler", ThreadPoolTaskScheduler.class).setClock(clock);
+      String token = context.getBean(GuestService.class)
+          .guestSignUp(new GuestSignUpRequest("DB 복구 테스트", null, null));
+      Long guestId = context.getBean(AuthService.class).validateToken(token);
+      context.getBean(GuestSettingService.class).updateTimerSettings(guestId, 25, 5, 15, true);
+      int port = context.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+      var json = context.getBean(ObjectMapper.class);
+
+      HttpRequest start = guestRequest(port, "/api/v1/timer/actions", token)
+          .header("Content-Type", "application/json")
+          .POST(HttpRequest.BodyPublishers.ofString("""
+              {"action":"START"}
+              """))
+          .build();
+      assertThat(client.send(start, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
+      var timerStore = context.getBean(InMemoryTimerStore.class);
+      TimerState focus = timerStore.find(guestId).orElseThrow();
+      assertThat(focus.status()).isEqualTo(Status.RUNNING);
+      assertThat(focus.phase()).isEqualTo(Phase.FOCUS);
+      assertThat(focus.endsAt()).isEqualTo(STARTED_AT.plus(Duration.ofMinutes(25)));
+      HttpRequest timerRequest = guestRequest(port, "/api/v1/timer", token).GET().build();
+
+      clock.set(focus.endsAt().minusSeconds(1));
+      try {
+        interruptedDatabase.disconnect();
+        assertThat(client.send(timerRequest, HttpResponse.BodyHandlers.discarding()).statusCode())
+            .isEqualTo(500);
+
+        // 종료 예약과 같은 작업을 예정 종료 시각에 실행해 설정 조회 실패를 재현한다.
+        clock.set(focus.endsAt());
+        assertThatThrownBy(() -> context.getBean(TaskService.class)
+            .finishIfDue(guestId, focus.intervalId(), focus.endsAt()))
+            .hasRootCauseInstanceOf(SQLException.class);
+      } finally {
+        clock.set(focus.endsAt().plusSeconds(1));
+        interruptedDatabase.reconnect();
+      }
+
+      JsonNode recovered = readData(client, timerRequest, json);
+      assertThat(recovered.path("phase").asString()).isEqualTo("SHORT_BREAK");
+      assertThat(recovered.path("status").asString()).isEqualTo("RUNNING");
+      assertThat(recovered.path("intervalId").asString()).isNotEqualTo(focus.intervalId().toString());
+      assertThat(Instant.parse(recovered.path("endsAt").asString()))
+          .isEqualTo(focus.endsAt().plus(Duration.ofMinutes(5)));
+
+      long expectedFocusMs = Duration.ofMinutes(25).toMillis();
+      HttpRequest summaryRequest = guestRequest(port, "/api/v1/guests/me/focus-summary", token).GET().build();
+      for (int secondsAfterEnd = 1; secondsAfterEnd <= 3; secondsAfterEnd++) {
+        clock.set(focus.endsAt().plusSeconds(secondsAfterEnd));
+        JsonNode summary = readData(client, summaryRequest, json);
+        assertThat(summary.path("todayFocusMs").asLong()).isEqualTo(expectedFocusMs);
+        assertThat(summary.path("visitFocusMs").asLong()).isEqualTo(expectedFocusMs);
+      }
+      context.getBean(FocusSettlementScheduler.class).persistPendingFocus();
+      assertThat(database.readDailyTotal(guestId, FOCUS_DATE)).isEqualTo(expectedFocusMs);
     }
   }
 
@@ -228,6 +311,19 @@ class FocusShutdownPostgresIntegrationTest {
     return context.getBean(GuestRepository.class).saveAndFlush(guest).getGuestId();
   }
 
+  private static HttpRequest.Builder guestRequest(int port, String path, String token) {
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+        .timeout(Duration.ofSeconds(5))
+        .header("Cookie", "guestId=" + token);
+  }
+
+  private static JsonNode readData(HttpClient client, HttpRequest request, ObjectMapper json)
+      throws IOException, InterruptedException {
+    HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+    assertThat(response.statusCode()).as("GET %s", request.uri().getPath()).isEqualTo(200);
+    return json.readTree(response.body()).path("data");
+  }
+
   private static void startFocusAndSettleFirstMinute(
       ConfigurableApplicationContext context, Long guestId) {
     TimerDurations durations = new TimerDurations(25, 5, 15);
@@ -271,29 +367,67 @@ class FocusShutdownPostgresIntegrationTest {
     }
   }
 
+  private static final class InterruptiblePostgresDatabase implements AutoCloseable {
+
+    private final String name = "focus_recovery_" + UUID.randomUUID().toString().replace("-", "");
+    private final JdbcTemplate maintenance = new JdbcTemplate(
+        new DriverManagerDataSource(POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD));
+    private final String jdbcUrl;
+
+    InterruptiblePostgresDatabase() {
+      URI base = URI.create(POSTGRES_URL.substring("jdbc:".length()));
+      jdbcUrl = "jdbc:postgresql://" + base.getRawAuthority() + "/" + name
+          + (base.getRawQuery() == null ? "" : "?" + base.getRawQuery());
+      maintenance.execute("CREATE DATABASE " + name);
+    }
+
+    void disconnect() {
+      // 전용 DB의 신규 연결을 막고 애플리케이션 풀이 열어 둔 실제 연결을 종료한다.
+      maintenance.execute("ALTER DATABASE " + name + " ALLOW_CONNECTIONS false");
+      assertThat(maintenance.queryForList("""
+          SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ?
+          """, Boolean.class, name)).isNotEmpty().containsOnly(true);
+      await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+          assertThat(maintenance.queryForObject(
+              "SELECT count(*) FROM pg_stat_activity WHERE datname = ?", Long.class, name)).isZero());
+    }
+
+    void reconnect() {
+      maintenance.execute("ALTER DATABASE " + name + " ALLOW_CONNECTIONS true");
+    }
+
+    @Override
+    public void close() {
+      maintenance.execute("DROP DATABASE " + name + " WITH (FORCE)");
+    }
+  }
+
   private static final class TestDatabase implements AutoCloseable {
 
     private final String schema;
     private final String jdbcUrl;
-    private final String username = System.getenv("FOCUS_SHUTDOWN_POSTGRES_USER");
-    private final String password = System.getenv("FOCUS_SHUTDOWN_POSTGRES_PASSWORD");
     private final JdbcTemplate jdbc;
 
     TestDatabase(String schema) {
-      this.schema = schema;
-      String baseUrl = System.getenv("FOCUS_SHUTDOWN_POSTGRES_URL");
-      jdbcUrl = baseUrl + (baseUrl.contains("?") ? "&" : "?") + "currentSchema=" + schema;
-      jdbc = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl, username, password));
+      this(schema, POSTGRES_URL);
     }
 
-    ConfigurableApplicationContext startApplication() {
+    TestDatabase(String schema, String baseUrl) {
+      this.schema = schema;
+      jdbcUrl = baseUrl + (baseUrl.contains("?") ? "&" : "?") + "currentSchema=" + schema;
+      jdbc = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl, POSTGRES_USER, POSTGRES_PASSWORD));
+    }
+
+    ConfigurableApplicationContext startApplication(String... extraArguments) {
+      var arguments = new ArrayList<>(List.of("--server.address=127.0.0.1", "--server.port=0",
+          "--spring.datasource.url=" + jdbcUrl,
+          "--spring.datasource.username=" + POSTGRES_USER,
+          "--spring.datasource.password=" + POSTGRES_PASSWORD,
+          "--spring.flyway.enabled=true", "--spring.flyway.schemas=" + schema,
+          "--spring.jpa.hibernate.ddl-auto=validate", "--spring.jpa.show-sql=false"));
+      arguments.addAll(List.of(extraArguments));
       return new SpringApplicationBuilder(BeApplication.class, TestClockConfig.class)
-          .run("--server.address=127.0.0.1", "--server.port=0",
-              "--spring.datasource.url=" + jdbcUrl,
-              "--spring.datasource.username=" + username,
-              "--spring.datasource.password=" + password,
-              "--spring.flyway.enabled=true", "--spring.flyway.schemas=" + schema,
-              "--spring.jpa.hibernate.ddl-auto=validate", "--spring.jpa.show-sql=false");
+          .run(arguments.toArray(String[]::new));
     }
 
     long readDailyTotal(Long guestId, LocalDate date) {
