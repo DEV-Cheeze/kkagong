@@ -3,7 +3,10 @@ package kkagong.be.domain.admin.service;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import kkagong.be.domain.admin.repository.DailyGuestRevisitRepository;
 import kkagong.be.domain.admin.repository.ServiceActivitySampleRepository;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
@@ -21,6 +24,7 @@ public class AdminStatisticsSamplingScheduler {
   private final RoomManager roomManager;
   private final GuestStompSessionRegistry guestSessions;
   private final ServiceActivitySampleRepository samples;
+  private final DailyGuestRevisitRepository revisits;
   private final Clock clock;
 
   @Scheduled(cron = "0 * * * * *", zone = "Asia/Seoul", scheduler = "adminStatisticsTaskScheduler")
@@ -37,5 +41,13 @@ public class AdminStatisticsSamplingScheduler {
 
     // 표본을 저장한 뒤 정확히 7일이 지난 행까지 정리한다.
     samples.deleteExpiredSamples(now.minus(SAMPLE_RETENTION));
+  }
+
+  @Scheduled(cron = "0 0 0 * * *", zone = "Asia/Seoul", scheduler = "adminStatisticsTaskScheduler")
+  @Transactional
+  public void deleteExpiredRevisits() {
+    // 서울 날짜가 바뀌면 보관 기간이 지난 재방문 합계를 정리한다.
+    LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul"));
+    revisits.deleteThrough(today.minusDays(90));
   }
 }

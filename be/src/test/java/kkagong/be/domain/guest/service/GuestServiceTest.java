@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
+import java.util.Optional;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.enums.CharacterType;
@@ -28,6 +29,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 
@@ -45,6 +47,9 @@ class GuestServiceTest {
 
   @Mock
   private GuestSettingService guestSettingService;
+
+  @Mock
+  private ApplicationEventPublisher events;
 
   @InjectMocks
   private GuestService guestService;
@@ -119,6 +124,7 @@ class GuestServiceTest {
   @DisplayName("재방문 갱신 대상이 없으면 EXPIRED_TOKEN을 반환하고 프로필을 조회하지 않는다")
   void visitWithoutRenewalDoesNotLoadProfile() {
     long guestId = 42L;
+    when(guestRepository.findLastSeenAtForUpdate(guestId)).thenReturn(Optional.of(LocalDateTime.now()));
     when(guestRepository.renewGuestExpiration(eq(guestId), any(LocalDateTime.class),
         any(LocalDateTime.class))).thenReturn(0);
 
@@ -126,6 +132,7 @@ class GuestServiceTest {
         .isInstanceOfSatisfying(ErrorException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN));
 
+    verify(guestRepository).findLastSeenAtForUpdate(guestId);
     verify(guestRepository).renewGuestExpiration(eq(guestId), any(LocalDateTime.class),
         any(LocalDateTime.class));
     verifyNoMoreInteractions(guestRepository);

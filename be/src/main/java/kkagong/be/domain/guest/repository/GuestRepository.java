@@ -1,5 +1,6 @@
 package kkagong.be.domain.guest.repository;
 
+import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -7,6 +8,7 @@ import java.util.Set;
 import kkagong.be.domain.guest.entity.Guest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -18,6 +20,11 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
 
   @Query("SELECT g.expiresAt FROM Guest g WHERE g.guestId = :guestId")
   Optional<LocalDateTime> findExpiresAtByGuestId(@Param("guestId") Long guestId);
+
+  // 직전 접속일 조회와 접속 갱신을 같은 게스트 행에서 직렬화한다.
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT g.lastSeenAt FROM Guest g WHERE g.guestId = :guestId")
+  Optional<LocalDateTime> findLastSeenAtForUpdate(@Param("guestId") Long guestId);
 
   @Modifying
   @Query("""
