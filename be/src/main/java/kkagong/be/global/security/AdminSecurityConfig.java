@@ -1,15 +1,21 @@
 package kkagong.be.global.security;
 
+import jakarta.servlet.SessionCookieConfig;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.response.ApiResponse;
+import org.springframework.boot.web.server.Cookie.SameSite;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
@@ -36,7 +42,9 @@ public class AdminSecurityConfig {
   @Order(1)
   SecurityFilterChain adminFilterChain(HttpSecurity http, ObjectMapper objectMapper,
       HttpSessionSecurityContextRepository operatorSecurityContextRepository,
-      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository) throws Exception {
+      HttpSessionCsrfTokenRepository operatorCsrfTokenRepository, ServerProperties serverProperties)
+      throws Exception {
+    SameSite sameSite = serverProperties.getServlet().getSession().getCookie().getSameSite();
     // 운영 API에는 게스트 체인보다 먼저 운영 세션과 CSRF 검증을 적용한다.
     return http
         .securityMatcher("/api/v1/admin/**")
@@ -45,10 +53,18 @@ public class AdminSecurityConfig {
         .securityContext(context -> context.securityContextRepository(operatorSecurityContextRepository))
         .csrf(csrf -> csrf.csrfTokenRepository(operatorCsrfTokenRepository))
         .requestCache(AbstractHttpConfigurer::disable)
+        .logout(logout -> logout
+            // CSRF 검증을 통과한 POST에서 세션과 인증 정보를 폐기한다.
+            .logoutUrl("/api/v1/admin/auth/logout")
+            .logoutSuccessHandler((request, response, authentication) ->
+                completeLogout(request, response, sameSite)))
         .authorizeHttpRequests(auth -> auth
             // CSRF 조회와 로그인은 인증 전에 접근할 수 있으며, 로그인 POST도 CSRF 검증을 거친다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/csrf").permitAll()
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/auth/login").permitAll()
+            // 본인 정보 조회에는 인증된 관리자 또는 매니저 세션이 필요하다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
             .anyRequest().denyAll())
         .exceptionHandling(handling -> handling
             .authenticationEntryPoint((request, response, exception) ->
@@ -89,6 +105,25 @@ public class AdminSecurityConfig {
     return new CompositeSessionAuthenticationStrategy(List.of(
         new ChangeSessionIdAuthenticationStrategy(),
         new CsrfAuthenticationStrategy(operatorCsrfTokenRepository)));
+  }
+
+  private void completeLogout(HttpServletRequest request, HttpServletResponse response,
+      SameSite sameSite) {
+    // 세션을 폐기한 뒤 발급 때와 같은 이름·경로·도메인으로 쿠키를 만료시킨다.
+    SessionCookieConfig sessionCookie = request.getServletContext().getSessionCookieConfig();
+    ResponseCookie expiredCookie = ResponseCookie.from(sessionCookie.getName(), "")
+        .path(sessionCookie.getPath())
+        .domain(sessionCookie.getDomain())
+        .httpOnly(sessionCookie.isHttpOnly())
+        .secure(sessionCookie.isSecure() || request.isSecure())
+        .sameSite(sameSite == null ? null : sameSite.attributeValue())
+        .maxAge(0)
+        .build();
+    // 만료 응답에 Max-Age=0이 명시되도록 헤더로 내보낸다.
+    response.addHeader(HttpHeaders.SET_COOKIE, expiredCookie.toString());
+
+    // 브라우저 이동 없이 상태 코드로 로그아웃 완료를 알린다.
+    response.setStatus(HttpServletResponse.SC_NO_CONTENT);
   }
 
   private void writeError(HttpServletResponse response, ErrorCode errorCode, ObjectMapper objectMapper)

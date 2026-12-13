@@ -46,6 +46,7 @@ class AdminAuthIntegrationTest {
   private static final String CSRF_HEADER = "X-CSRF-TOKEN";
 
   private final HttpClient http = HttpClient.newHttpClient();
+  private long operatorId;
 
   @LocalServerPort
   private int port;
@@ -61,8 +62,8 @@ class AdminAuthIntegrationTest {
 
   @BeforeAll
   void createOperator() {
-    operatorAccounts.saveAndFlush(
-        OperatorAccount.createInitialAdmin(LOGIN_ID, passwordEncoder.encode(PASSWORD)));
+    operatorId = operatorAccounts.saveAndFlush(
+        OperatorAccount.createInitialAdmin(LOGIN_ID, passwordEncoder.encode(PASSWORD))).getOperatorId();
   }
 
   @AfterAll
@@ -128,15 +129,83 @@ class AdminAuthIntegrationTest {
     String authenticatedCookie = cookieValue(adminSetCookie(response));
 
     // 로그인한 세션에서 새 토큰을 발급한 뒤에도 이전 토큰의 재사용은 거부한다.
-    String freshToken = readCsrfToken(
-        send(request(AUTH_PATH + "/csrf").header("Cookie", authenticatedCookie)));
+    String freshToken = csrfTokenFor(authenticatedCookie);
     assertError(login(authenticatedCookie, session.token(), PASSWORD), 403);
     assertThat(login(authenticatedCookie, freshToken, PASSWORD).statusCode()).isEqualTo(204);
+  }
+
+  @Test
+  @DisplayName("로그인한 운영자의 ID와 역할을 반환한다")
+  void authenticatedOperatorCanReadOwnIdAndRole() throws Exception {
+    String cookie = loginAsOperator();
+
+    var response = getMe(cookie);
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("operatorId").asLong()).isEqualTo(operatorId);
+    assertThat(data.path("role").asString()).isEqualTo("ADMIN");
+  }
+
+  @Test
+  @DisplayName("운영 세션 쿠키 없이 본인 정보를 요청하면 401을 반환한다")
+  void meWithoutAdminSessionReturnsUnauthorized() throws Exception {
+    assertError(send(request(AUTH_PATH + "/me")), 401);
+  }
+
+  @Test
+  @DisplayName("로그아웃 요청에 CSRF 헤더가 없으면 403을 반환하고 세션을 보존한다")
+  void logoutWithoutCsrfTokenReturnsForbidden() throws Exception {
+    String cookie = loginAsOperator();
+    // 세션에 토큰을 발급해 두고 로그아웃 요청의 헤더만 생략한다.
+    csrfTokenFor(cookie);
+
+    assertError(logout(cookie, null), 403);
+    assertThat(getMe(cookie).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("다른 세션의 토큰으로 로그아웃을 요청하면 403을 반환하고 세션을 보존한다")
+  void logoutWithWrongCsrfTokenReturnsForbidden() throws Exception {
+    String cookie = loginAsOperator();
+    csrfTokenFor(cookie);
+    var otherSession = newCsrfSession();
+
+    assertError(logout(cookie, otherSession.token()), 403);
+    assertThat(getMe(cookie).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("로그아웃은 빈 204와 만료 쿠키를 반환하고 이전 세션을 폐기한다")
+  void logoutExpiresCookieAndInvalidatesAdminSession() throws Exception {
+    String cookie = loginAsOperator();
+    String token = csrfTokenFor(cookie);
+
+    var response = logout(cookie, token);
+
+    assertThat(response.statusCode()).isEqualTo(204);
+    assertThat(response.body()).isEmpty();
+    assertThat(adminSetCookie(response))
+        .contains("Max-Age=0", "Path=/api/v1/admin", "Secure", "HttpOnly", "SameSite=Lax");
+
+    // 만료 응답을 적용하지 않고 로그인 때 받은 쿠키를 다시 보내 서버의 세션 폐기를 확인한다.
+    assertError(getMe(cookie), 401);
+  }
+
+  private String loginAsOperator() throws Exception {
+    var session = newCsrfSession();
+    var response = login(session.cookie(), session.token(), PASSWORD);
+    assertThat(response.statusCode()).isEqualTo(204);
+    return cookieValue(adminSetCookie(response));
   }
 
   private CsrfSession newCsrfSession() throws Exception {
     var response = send(request(AUTH_PATH + "/csrf"));
     return new CsrfSession(cookieValue(adminSetCookie(response)), readCsrfToken(response));
+  }
+
+  private String csrfTokenFor(String cookie) throws Exception {
+    return readCsrfToken(send(request(AUTH_PATH + "/csrf").header("Cookie", cookie)));
   }
 
   private String readCsrfToken(HttpResponse<String> response) {
@@ -154,6 +223,20 @@ class AdminAuthIntegrationTest {
         .header("Content-Type", "application/json")
         .header("Cookie", cookie)
         .POST(HttpRequest.BodyPublishers.ofString(body));
+    if (token != null) {
+      request.header(CSRF_HEADER, token);
+    }
+    return send(request);
+  }
+
+  private HttpResponse<String> getMe(String cookie) throws Exception {
+    return send(request(AUTH_PATH + "/me").header("Cookie", cookie));
+  }
+
+  private HttpResponse<String> logout(String cookie, String token) throws Exception {
+    var request = request(AUTH_PATH + "/logout")
+        .header("Cookie", cookie)
+        .POST(HttpRequest.BodyPublishers.noBody());
     if (token != null) {
       request.header(CSRF_HEADER, token);
     }
