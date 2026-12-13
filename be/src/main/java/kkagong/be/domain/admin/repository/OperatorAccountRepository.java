@@ -1,5 +1,6 @@
 package kkagong.be.domain.admin.repository;
 
+import java.util.Optional;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -7,6 +8,8 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 public interface OperatorAccountRepository extends JpaRepository<OperatorAccount, Long> {
+
+  Optional<OperatorAccount> findByLoginId(String loginId);
 
   boolean existsByRole(OperatorRole role);
 
