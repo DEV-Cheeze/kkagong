@@ -16,3 +16,10 @@ spring:
     hibernate:
       ddl-auto: validate
     show-sql: true
+
+kkagong:
+  admin:
+    bootstrap:
+      # 최초 관리자 등록에 사용할 값은 배포 환경에서 주입한다.
+      login-id: "${KKAGONG_ADMIN_BOOTSTRAP_LOGIN_ID:}"
+      password: "${KKAGONG_ADMIN_BOOTSTRAP_PASSWORD:}"

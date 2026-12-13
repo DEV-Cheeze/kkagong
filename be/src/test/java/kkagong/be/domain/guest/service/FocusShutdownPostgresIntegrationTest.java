@@ -5,11 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import io.micrometer.core.instrument.MeterRegistry;
-import java.io.File;
 import java.io.IOException;
 import java.net.URI;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -23,17 +20,12 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.jar.Attributes;
-import java.util.jar.JarOutputStream;
-import java.util.jar.Manifest;
 import kkagong.be.BeApplication;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.entity.Guest;
@@ -53,6 +45,7 @@ import kkagong.be.domain.timer.service.TimerService;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.service.TodoCommandService;
 import kkagong.be.domain.todo.service.TodoQueryService;
+import kkagong.be.support.TestJvmClasspath;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -227,7 +220,8 @@ class FocusShutdownPostgresIntegrationTest {
       Path readyFile = files.resolve("ready");
       Path childLog = files.resolve("application.log");
       String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-      Process worker = new ProcessBuilder(java, "-cp", writeClasspathJar(files).toString(),
+      Path classpath = TestJvmClasspath.writeJar(files.resolve("classpath.jar"), getClass());
+      Process worker = new ProcessBuilder(java, "-cp", classpath.toString(),
           CrashFixture.class.getName(), database.schema, readyFile.toString())
           .redirectErrorStream(true)
           .redirectOutput(childLog.toFile())
@@ -272,33 +266,6 @@ class FocusShutdownPostgresIntegrationTest {
         assertThat(todos.todos()).isEmpty();
       }
     }
-  }
-
-  private static Path writeClasspathJar(Path files) throws IOException {
-    // Gradle 테스트 클래스 로더의 긴 클래스패스를 Windows 명령행에 직접 넘기지 않는다.
-    Set<String> classpath = new LinkedHashSet<>();
-    for (String entry : System.getProperty("java.class.path").split(File.pathSeparator)) {
-      if (!entry.isBlank()) {
-        classpath.add(Path.of(entry).toUri().toASCIIString());
-      }
-    }
-    for (ClassLoader loader = FocusShutdownPostgresIntegrationTest.class.getClassLoader();
-         loader != null; loader = loader.getParent()) {
-      if (loader instanceof URLClassLoader urls) {
-        for (URL url : urls.getURLs()) {
-          classpath.add(url.toExternalForm());
-        }
-      }
-    }
-    assertThat(classpath).isNotEmpty();
-    var manifest = new Manifest();
-    manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
-    manifest.getMainAttributes().put(Attributes.Name.CLASS_PATH, String.join(" ", classpath));
-    Path jar = files.resolve("classpath.jar");
-    try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
-      out.finish();
-    }
-    return jar;
   }
 
   private static String newSchema() {
