@@ -13,6 +13,9 @@ import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -21,8 +24,11 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import kkagong.be.domain.admin.entity.ServiceActivitySample;
+import kkagong.be.domain.admin.repository.DailyServiceActivityPeakRepository;
 import kkagong.be.domain.admin.repository.ServiceActivitySampleRepository;
+import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,6 +81,7 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
       System.getenv().getOrDefault("ADMIN_STATISTICS_POSTGRES_PASSWORD", "");
   private static final String SCHEMA =
       "admin_statistics_" + UUID.randomUUID().toString().replace("-", "");
+  private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
 
   private final HttpClient http = HttpClient.newHttpClient();
   private final WebSocketStompClient stomp = new WebSocketStompClient(new StandardWebSocketClient());
@@ -90,7 +97,7 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
   private ServiceActivitySampleRepository samples;
 
   @Autowired
-  private GuestStompSessionRegistry sessionRegistry;
+  private DailyServiceActivityPeakRepository peaks;
 
   @Autowired
   private JdbcTemplate jdbc;
@@ -105,10 +112,15 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
   @MockitoSpyBean(name = "samplingTestClock")
   private Clock clock;
 
+  @MockitoSpyBean
+  private RoomManager roomManager;
+
+  @MockitoSpyBean
+  private GuestStompSessionRegistry sessionRegistry;
+
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
-    registry.add("spring.datasource.url", () -> POSTGRES_URL
-        + (POSTGRES_URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA);
+    registry.add("spring.datasource.url", () -> jdbcUrl(SCHEMA));
     registry.add("spring.datasource.username", () -> POSTGRES_USER);
     registry.add("spring.datasource.password", () -> POSTGRES_PASSWORD);
     registry.add("spring.flyway.schemas", () -> SCHEMA);
@@ -117,6 +129,7 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
   @BeforeEach
   void prepareSampling() {
     samples.deleteAllInBatch();
+    peaks.deleteAllInBatch();
     stomp.setDefaultHeartbeat(new long[]{0, 0});
   }
 
@@ -129,9 +142,17 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
 
   @AfterAll
   static void dropTestSchema() {
+    dropSchema(SCHEMA);
+  }
+
+  private static String jdbcUrl(String schema) {
+    return POSTGRES_URL + (POSTGRES_URL.contains("?") ? "&" : "?") + "currentSchema=" + schema;
+  }
+
+  private static void dropSchema(String schema) {
     var cleanup = new JdbcTemplate(
         new DriverManagerDataSource(POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD));
-    cleanup.execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
+    cleanup.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
   }
 
   @Test
@@ -197,6 +218,118 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
     assertThat(samples.existsById(sampledAt)).isFalse();
     assertThat(samples.existsById(newerSample)).isTrue();
     assertThat(samples.existsById(cutoff)).isTrue();
+  }
+
+  @Test
+  @DisplayName("V13은 기존 표본을 서울 날짜로 나누고 지표별 최고값의 최초 관측 시각을 채운다")
+  void backfillsDailyPeaksWhenUpgradingFromV12() {
+    String backfillSchema = SCHEMA + "_backfill";
+    var dataSource = new DriverManagerDataSource(
+        jdbcUrl(backfillSchema) + "&options=-c%20TimeZone%3DUTC", POSTGRES_USER, POSTGRES_PASSWORD);
+    var backfillJdbc = new JdbcTemplate(dataSource);
+    var migrations = Flyway.configure().dataSource(dataSource).schemas(backfillSchema);
+    LocalDate date = LocalDate.of(2026, 12, 15);
+    Instant midnight = date.atStartOfDay(SEOUL_ZONE).toInstant();
+    Instant roomPeakAt = midnight.minus(2, ChronoUnit.MINUTES);
+    Instant guestPeakAt = midnight.minus(1, ChronoUnit.MINUTES);
+
+    try {
+      // V12까지 적용하고 표본을 넣은 뒤, V13의 초기 집계만 따로 검증한다.
+      migrations.target("12").load().migrate();
+      backfillJdbc.update("""
+          INSERT INTO service_activity_sample (sampled_at, open_room_count, connected_guest_count)
+          VALUES (?, 5, 21), (?, 5, 20), (?, 0, 0)
+          """, guestPeakAt.atOffset(ZoneOffset.UTC), roomPeakAt.atOffset(ZoneOffset.UTC),
+          midnight.atOffset(ZoneOffset.UTC));
+
+      migrations.target("13").load().migrate();
+      assertThat(backfillJdbc.queryForObject("""
+          SELECT success FROM flyway_schema_history WHERE version = '13'
+          """, Boolean.class)).isTrue();
+      assertThat(backfillJdbc.query("""
+          SELECT stat_date, peak_open_room_count, peak_open_room_at,
+                 peak_connected_guest_count, peak_connected_guest_at
+          FROM daily_service_activity_peak ORDER BY stat_date
+          """, (row, index) -> tuple(row.getObject("stat_date", LocalDate.class),
+          row.getInt("peak_open_room_count"),
+          row.getObject("peak_open_room_at", OffsetDateTime.class).toInstant(),
+          row.getLong("peak_connected_guest_count"),
+          row.getObject("peak_connected_guest_at", OffsetDateTime.class).toInstant())))
+          .containsExactly(tuple(date.minusDays(1), 5, roomPeakAt, 21L, guestPeakAt),
+              tuple(date, 0, midnight, 0L, midnight));
+    } finally {
+      dropSchema(backfillSchema);
+    }
+  }
+
+  @Test
+  @DisplayName("방과 동접 최고값을 각각 갱신하고 동률과 같은 분 재실행에는 최초 표본을 유지한다")
+  void updatesPeaksIndependentlyAndKeepsFirstObservations() {
+    LocalDate date = LocalDate.ofInstant(clock.instant(), SEOUL_ZONE);
+    Instant firstSample = date.atStartOfDay(SEOUL_ZONE).toInstant();
+    collectAt(firstSample, 4, 20);
+    assertPeak(date, 4, firstSample, 20, firstSample);
+
+    // 같은 분에 관측값이 더 커져도 저장된 표본과 최고값을 유지한다.
+    collectAt(firstSample.plusSeconds(30), 8, 40);
+    assertThat(samples.findAll()).singleElement().satisfies(sample -> {
+      assertThat(sample.getSampledAt()).isEqualTo(firstSample);
+      assertThat(sample.getOpenRoomCount()).isEqualTo(4);
+      assertThat(sample.getConnectedGuestCount()).isEqualTo(20);
+    });
+    assertPeak(date, 4, firstSample, 20, firstSample);
+
+    Instant roomPeakAt = firstSample.plus(1, ChronoUnit.MINUTES);
+    collectAt(roomPeakAt, 5, 18);
+    assertPeak(date, 5, roomPeakAt, 20, firstSample);
+
+    Instant guestPeakAt = firstSample.plus(2, ChronoUnit.MINUTES);
+    collectAt(guestPeakAt, 3, 22);
+    assertPeak(date, 5, roomPeakAt, 22, guestPeakAt);
+
+    collectAt(firstSample.plus(3, ChronoUnit.MINUTES), 5, 22);
+    assertPeak(date, 5, roomPeakAt, 22, guestPeakAt);
+  }
+
+  @Test
+  @DisplayName("서울 자정부터 새 날짜에 집계하고 정확히 90일 된 일별 최고값만 정리한다")
+  void splitsDaysAtSeoulMidnightAndDeletesPeaksAtNinetyDays() {
+    LocalDate date = LocalDate.ofInstant(clock.instant(), SEOUL_ZONE).minusDays(90);
+    LocalDate nextDate = date.plusDays(1);
+    Instant midnight = nextDate.atStartOfDay(SEOUL_ZONE).toInstant();
+    Instant previousSample = midnight.minus(1, ChronoUnit.MINUTES);
+    collectAt(midnight.minusMillis(1), 7, 30);
+    collectAt(midnight, 2, 4);
+
+    assertPeak(date, 7, previousSample, 30, previousSample);
+    assertPeak(nextDate, 2, midnight, 4, midnight);
+
+    Instant cutoff = date.plusDays(90).atStartOfDay(SEOUL_ZONE).toInstant();
+    collectAt(cutoff.minusMillis(1), 0, 0);
+    // 분 표본은 7일이 지나 정리됐어도 일별 최고값은 90일 경계 직전까지 남는다.
+    assertThat(samples.existsById(previousSample)).isFalse();
+    samplingScheduler.deleteExpiredDailyStatistics();
+    assertPeak(date, 7, previousSample, 30, previousSample);
+
+    doReturn(cutoff).when(clock).instant();
+    samplingScheduler.deleteExpiredDailyStatistics();
+    assertThat(peaks.existsById(date)).isFalse();
+    assertPeak(nextDate, 2, midnight, 4, midnight);
+  }
+
+  private void assertPeak(LocalDate date, int rooms, Instant roomAt, long guests, Instant guestAt) {
+    assertThat(peaks.findById(date)).hasValueSatisfying(peak -> {
+      assertThat(peak.getPeakOpenRoomCount()).isEqualTo(rooms);
+      assertThat(peak.getPeakOpenRoomAt()).isEqualTo(roomAt);
+      assertThat(peak.getPeakConnectedGuestCount()).isEqualTo(guests);
+      assertThat(peak.getPeakConnectedGuestAt()).isEqualTo(guestAt);
+    });
+  }
+
+  private void collectAt(Instant now, int openRoomCount, long connectedGuestCount) {
+    doReturn(openRoomCount).when(roomManager).activeRoomCount();
+    doReturn(connectedGuestCount).when(sessionRegistry).connectedGuestCount(now);
+    collectAt(now);
   }
 
   private void collectAt(Instant now) {
