@@ -36,6 +36,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
@@ -52,6 +53,7 @@ import tools.jackson.databind.ObjectMapper;
 class AdminAuthIntegrationTest {
 
   private static final String AUTH_PATH = "/api/v1/admin/auth";
+  private static final String GUESTS_PATH = "/api/v1/admin/guests";
   private static final String ACTIVATION_PATH = "/api/v1/guests/me/manager-activation";
   private static final String LOGIN_ID = "test-admin";
   private static final String PASSWORD = "operator-test-password";
@@ -211,6 +213,60 @@ class AdminAuthIntegrationTest {
 
     // 만료 응답을 적용하지 않고 로그인 때 받은 쿠키를 다시 보내 서버의 세션 폐기를 확인한다.
     assertError(getMe(cookie), 401);
+  }
+
+  @Test
+  @DisplayName("이용자 목록은 관리자만 조회할 수 있다")
+  void guestListRequiresAdministrator() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    String managerCookie = loginAsOperator(provisionManagerCredentials(managerId));
+
+    assertThat(send(request(GUESTS_PATH).header("Cookie", admin.cookie())).statusCode())
+        .isEqualTo(200);
+    assertError(send(request(GUESTS_PATH).header("Cookie", managerCookie)), 403);
+    assertError(send(request(GUESTS_PATH)), 401);
+  }
+
+  @Test
+  @DisplayName("닉네임의 일부를 대소문자 구분 없이 검색한다")
+  void findsGuestsByPartialNickname() throws Exception {
+    long firstGuestId = createGuest("myLatteOne");
+    createGuest("icedCoffee");
+    long secondGuestId = createGuest("newLATTE");
+    String adminCookie = loginAsOperator();
+
+    var page = readGuestPage(adminCookie, "?nickname=lAtTe");
+
+    assertGuestPage(page, 0, 20, 2, 1, secondGuestId, firstGuestId);
+  }
+
+  @Test
+  @DisplayName("게스트 ID가 일치하고 닉네임 조건도 충족하는 이용자만 반환한다")
+  void findsGuestsByIdAndCombinesSearchFilters() throws Exception {
+    long guestId = createGuest("findMochaA");
+    createGuest("findMochaB");
+    String adminCookie = loginAsOperator();
+    String byId = "?guestId=" + guestId;
+
+    assertGuestPage(readGuestPage(adminCookie, byId), 0, 20, 1, 1, guestId);
+    assertGuestPage(readGuestPage(adminCookie, byId + "&nickname=Mocha"), 0, 20, 1, 1, guestId);
+    assertGuestPage(readGuestPage(adminCookie, byId + "&nickname=MochaB"), 0, 20, 0, 0);
+  }
+
+  @Test
+  @DisplayName("게스트 ID 내림차순으로 페이지를 나누고 검색 전체 건수를 반환한다")
+  void paginatesGuestsByDescendingId() throws Exception {
+    long oldestGuestId = createGuest("mugPageZ");
+    long middleGuestId = createGuest("mugPageA");
+    createGuest("mugOutside");
+    long newestGuestId = createGuest("mugPageB");
+    String adminCookie = loginAsOperator();
+    String query = "?nickname=mugPage&size=2&page=";
+
+    assertGuestPage(readGuestPage(adminCookie, query + 0), 0, 2, 3, 2, newestGuestId, middleGuestId);
+    assertGuestPage(readGuestPage(adminCookie, query + 1), 1, 2, 3, 2, oldestGuestId);
+    assertGuestPage(readGuestPage(adminCookie, query + 2), 2, 2, 3, 2);
   }
 
   @Test
@@ -441,12 +497,20 @@ class AdminAuthIntegrationTest {
   }
 
   private long createGuest() {
-    return createGuestSession().guestId();
+    return createGuest(null);
+  }
+
+  private long createGuest(String nickname) {
+    return createGuestSession(nickname).guestId();
   }
 
   private GuestSession createGuestSession() {
+    return createGuestSession(null);
+  }
+
+  private GuestSession createGuestSession(String nickname) {
     String token = guestTokens.generate();
-    Guest guest = Guest.create(null, null, null);
+    Guest guest = Guest.create(null, nickname, null);
     guest.assignToken(guestTokens.hashForLookup(token));
     long guestId = guestRepository.saveAndFlush(guest).getGuestId();
     return new GuestSession(guestId, "guestId=" + token);
@@ -531,6 +595,12 @@ class AdminAuthIntegrationTest {
 
   private HttpResponse<String> getMe(String cookie) throws Exception {
     return send(request(AUTH_PATH + "/me").header("Cookie", cookie));
+  }
+
+  private JsonNode readGuestPage(String cookie, String query) throws Exception {
+    var response = send(request(GUESTS_PATH + query).header("Cookie", cookie));
+    assertThat(response.statusCode()).isEqualTo(200);
+    return objectMapper.readTree(response.body()).path("data");
   }
 
   private HttpResponse<String> changeRole(CsrfSession session, long guestId, GuestRole role,
@@ -635,6 +705,19 @@ class AdminAuthIntegrationTest {
   private void assertError(HttpResponse<String> response, int status) {
     assertThat(response.statusCode()).isEqualTo(status);
     assertThat(objectMapper.readTree(response.body()).path("code").asInt()).isEqualTo(status);
+  }
+
+  private void assertGuestPage(JsonNode data, int page, int size, long totalElements, int totalPages,
+      Long... guestIds) {
+    assertThat(data.path("page").asInt(-1)).isEqualTo(page);
+    assertThat(data.path("size").asInt(-1)).isEqualTo(size);
+    assertThat(data.path("totalElements").asLong(-1)).isEqualTo(totalElements);
+    assertThat(data.path("totalPages").asInt(-1)).isEqualTo(totalPages);
+
+    var rows = data.path("guests");
+    assertThat(rows.isArray()).isTrue();
+    assertThat(rows.valueStream().map(row -> row.path("guestId").asLong()).toList())
+        .containsExactly(guestIds);
   }
 
   private void assertOperator(HttpResponse<String> response, long id, OperatorRole role) {
