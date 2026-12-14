@@ -7,8 +7,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import kkagong.be.domain.admin.dto.response.AdminDailyFocusStatisticsResponse;
 import kkagong.be.domain.admin.dto.response.AdminDailyFocusStatisticsResponse.Status;
@@ -33,26 +35,44 @@ public class DailyFocusStatisticsService {
   public AdminDailyFocusStatisticsResponse getDailyFocus(LocalDate requestedDate) {
     LocalDate today = LocalDate.ofInstant(clock.instant(), SEOUL_ZONE);
     LocalDate date = requestedDate == null ? today : requestedDate;
-    if (date.isBefore(firstRetainedDate(today)) || date.isAfter(today)) {
-      return emptyResponse(date, Status.NO_DATA);
+    return getDailyFocusByDate(List.of(date), today).get(date);
+  }
+
+  Map<LocalDate, AdminDailyFocusStatisticsResponse> getDailyFocusByDate(
+      List<LocalDate> dates, LocalDate today) {
+    // 보관 범위에 있는 날짜만 조회 대상으로 잡는다.
+    LocalDate firstDate = firstRetainedDate(today);
+    List<LocalDate> retainedDates = dates.stream()
+        .filter(date -> !date.isBefore(firstDate) && !date.isAfter(today))
+        .toList();
+
+    // 마감된 과거 날짜는 일별 집계 테이블의 확정값을 사용한다.
+    var focusByDate = new HashMap<LocalDate, AdminDailyFocusStatisticsResponse>();
+    List<LocalDate> pastDates = retainedDates.stream().filter(today::isAfter).toList();
+    for (var total : statistics.findAllById(pastDates)) {
+      LocalDate date = total.getStatDate();
+      focusByDate.put(date, response(date, total.getQualifiedGuestCount(), total.getTotalFocusMs(),
+          total.getAsOf(), Status.FINALIZED));
     }
 
-    // 지난 날짜에 확정값이 있으면 게스트 원본과 독립된 일별 결과를 읽는다.
-    if (date.isBefore(today)) {
-      var finalized = statistics.findById(date);
-      if (finalized.isPresent()) {
-        var total = finalized.get();
-        return response(date, total.getQualifiedGuestCount(), total.getTotalFocusMs(),
-            total.getAsOf(), Status.FINALIZED);
+    // 오늘과 미마감 날짜는 daily_focus의 DB 반영분을 한 번에 집계한다.
+    List<LocalDate> openDates = retainedDates.stream()
+        .filter(date -> !focusByDate.containsKey(date))
+        .toList();
+    if (!openDates.isEmpty()) {
+      for (var total : committedFocus.summarizeDates(openDates, MINIMUM_FOCUS_MS)) {
+        LocalDate date = total.statDate();
+        focusByDate.put(date, response(date, total.qualifiedGuestCount(), total.totalFocusMs(),
+            total.asOf(), Status.IN_PROGRESS));
       }
     }
 
-    // 오늘과 마감 대기 중인 날짜에는 마지막 DB 반영 시각을 기준으로 잠정 집계를 반환한다.
-    return committedFocus.summarizeDates(List.of(date), MINIMUM_FOCUS_MS).stream()
-        .findFirst()
-        .map(total -> response(date, total.qualifiedGuestCount(), total.totalFocusMs(),
-            total.asOf(), Status.IN_PROGRESS))
-        .orElseGet(() -> emptyResponse(date, date.equals(today) ? Status.IN_PROGRESS : Status.NO_DATA));
+    // 미수집 날짜는 지표를 null로 두고, 오늘은 아직 집계 중인 상태를 반환한다.
+    for (LocalDate date : dates) {
+      focusByDate.computeIfAbsent(date,
+          key -> emptyResponse(key, key.equals(today) ? Status.IN_PROGRESS : Status.NO_DATA));
+    }
+    return focusByDate;
   }
 
   @Transactional

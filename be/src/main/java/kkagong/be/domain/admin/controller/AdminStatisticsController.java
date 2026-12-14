@@ -44,7 +44,7 @@ public class AdminStatisticsController {
       @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
       LocalDate to,
       @RequestParam(name = "unit", defaultValue = "DAY") StatisticsUnit unit) {
-    // 날짜 형식과 집계 단위를 바인딩한 뒤 조회·비교 기간을 계산한다.
+    // 날짜와 집계 단위를 바인딩해 조회·비교 기간의 일별 통계를 반환한다.
     return ApiResponse.ok(statistics.getPeriod(from, to, unit));
   }
 }
