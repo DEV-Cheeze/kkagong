@@ -89,6 +89,7 @@ public class AdminStatisticsService {
 
     // 비교 기간의 첫날부터 조회 기간의 마지막 날까지 날짜를 순서대로 만든다.
     LocalDate previousStart = start.minusDays(dayCount);
+    LocalDate previousEnd = start.minusDays(1);
     List<LocalDate> dates = LongStream.range(0, dayCount * 2)
         .mapToObj(previousStart::plusDays)
         .toList();
@@ -98,10 +99,13 @@ public class AdminStatisticsService {
     int periodLength = Math.toIntExact(dayCount);
     var currentDays = days.subList(periodLength, days.size());
     var previousDays = days.subList(0, periodLength);
+
+    // 누적 발급은 두 기간의 시작일보다 앞선 기록까지 각 종료일 기준으로 합산한다.
+    var cumulativeIssued = issuances.findCumulativeCounts(end, previousEnd);
     DateRange current = new DateRange(start, end, dayCount,
-        currentDays, aggregateBuckets(currentDays, unit));
-    DateRange previous = new DateRange(previousStart, start.minusDays(1), dayCount,
-        previousDays, aggregateBuckets(previousDays, unit));
+        cumulativeIssued.getCurrentCount(), currentDays, aggregateBuckets(currentDays, unit));
+    DateRange previous = new DateRange(previousStart, previousEnd, dayCount,
+        cumulativeIssued.getPreviousCount(), previousDays, aggregateBuckets(previousDays, unit));
     return new AdminPeriodStatisticsResponse(unit, asOf, current, previous);
   }
 

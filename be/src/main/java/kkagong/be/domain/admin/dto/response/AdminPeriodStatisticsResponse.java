@@ -17,6 +17,7 @@ public record AdminPeriodStatisticsResponse(
       LocalDate from,
       LocalDate to,
       long dayCount,
+      long cumulativeIssuedCount,
       List<DailyStatistics> days,
       List<StatisticsBucket> buckets
   ) {

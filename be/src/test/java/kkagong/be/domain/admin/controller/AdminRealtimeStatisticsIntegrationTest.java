@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.service.GuestExpirationScheduler;
 import kkagong.be.global.metrics.RecentHttpResponseTimes;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import org.junit.jupiter.api.AfterAll;
@@ -76,6 +78,7 @@ import tools.jackson.databind.ObjectMapper;
     "spring.jpa.hibernate.ddl-auto=create-drop",
     "spring.jpa.show-sql=false",
     "spring.flyway.enabled=false",
+    "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.admin.bootstrap.login-id=",
     "kkagong.admin.bootstrap.password="
 })
@@ -111,6 +114,9 @@ class AdminRealtimeStatisticsIntegrationTest {
 
   @Autowired
   private GuestRepository guests;
+
+  @Autowired
+  private GuestExpirationScheduler expirationScheduler;
 
   @Autowired
   private PasswordEncoder passwordEncoder;
@@ -454,6 +460,67 @@ class AdminRealtimeStatisticsIntegrationTest {
   }
 
   @Test
+  @DisplayName("두 기간의 종료일까지 기간 시작 전 발급을 포함해 누적하고 이후 발급은 제외한다")
+  void sumsCumulativeIssuancesThroughEachPeriodEnd() throws Exception {
+    LocalDate from = LocalDate.of(2024, 6, 10);
+    LocalDate to = LocalDate.of(2024, 6, 12);
+
+    saveDailyIssuance(LocalDate.of(2024, 1, 1), 11);
+    saveDailyIssuance(from.minusDays(1), 3);
+    saveDailyIssuance(from, 5);
+    saveDailyIssuance(to, 7);
+    saveDailyIssuance(to.plusDays(1), 100);
+
+    var data = readPeriod(from, to);
+    assertDateRange(data.path("current"), "2024-06-10", "2024-06-12", 3);
+    assertDateRange(data.path("previous"), "2024-06-07", "2024-06-09", 3);
+    assertCumulativeIssuedCounts(data, 26, 14);
+  }
+
+  @Test
+  @DisplayName("게스트 자료 삭제와 만료 정리 후에도 실제 가입에서 기록된 발급 수가 유지된다")
+  void retainsCumulativeIssuancesAfterGuestDeletionAndExpiration() throws Exception {
+    // 실제 가입이 서울 자정을 지나더라도 두 기간의 종료일까지 모두 포함한다.
+    LocalDate cutoff = LocalDate.now(SEOUL).plusDays(2);
+    var before = readPeriod(cutoff, cutoff);
+    long currentTotal = before.path("current").path("cumulativeIssuedCount").asLong() + 2;
+    long previousTotal = before.path("previous").path("cumulativeIssuedCount").asLong() + 2;
+
+    String deletedNickname = "집계삭제";
+    String expiredNickname = "집계만료";
+    String deletedCookie = signUp(Map.of("nickname", deletedNickname));
+    signUp(Map.of("nickname", expiredNickname));
+    long deletedId = guestIdOf(deletedNickname);
+    long expiredId = guestIdOf(expiredNickname);
+    assertCumulativeIssuedCounts(readPeriod(cutoff, cutoff), currentTotal, previousTotal);
+
+    // Hibernate로 생성한 H2 FK에는 CASCADE가 적용되지 않아 설정 행을 먼저 정리한다.
+    assertThat(jdbc.update("DELETE FROM guest_setting WHERE guest_id IN (?, ?)",
+        deletedId, expiredId)).isEqualTo(2);
+
+    var deletion = send(request("/api/v1/guests/me").header("Cookie", deletedCookie).DELETE());
+    assertThat(deletion.statusCode()).isEqualTo(204);
+    assertThat(guests.existsById(deletedId)).isFalse();
+    assertCumulativeIssuedCounts(readPeriod(cutoff, cutoff), currentTotal, previousTotal);
+
+    assertThat(jdbc.update("UPDATE guest SET expires_at = ? WHERE guest_id = ?",
+        LocalDateTime.now().minusDays(1), expiredId)).isEqualTo(1);
+    assertCumulativeIssuedCounts(readPeriod(cutoff, cutoff), currentTotal, previousTotal);
+    expirationScheduler.deleteExpiredGuests();
+
+    assertThat(guests.existsById(expiredId)).isFalse();
+    assertCumulativeIssuedCounts(readPeriod(cutoff, cutoff), currentTotal, previousTotal);
+  }
+
+  @Test
+  @DisplayName("종료일까지 발급 이력이 없으면 두 기간의 누적 발급 수는 0이다")
+  void returnsZeroCumulativeIssuanceBeforeAnyRecordedIssuance() throws Exception {
+    LocalDate cutoff = LocalDate.of(2023, 6, 1);
+
+    assertCumulativeIssuedCounts(readPeriod(cutoff, cutoff), 0, 0);
+  }
+
+  @Test
   @DisplayName("두 탭의 게스트를 한 명으로 세고 마지막 신호 2분 경계와 열린 방 수를 반영한다")
   void countsUniqueRecentGuestAndTracksOpenedRooms() throws Exception {
     var empty = readRealtime();
@@ -535,9 +602,13 @@ class AdminRealtimeStatisticsIntegrationTest {
     return objectMapper.readTree(response.body()).path("data");
   }
 
-  private void saveDailyGuestCounts(LocalDate date, long issuedCount, long revisitCount) {
+  private void saveDailyIssuance(LocalDate date, long issuedCount) {
     jdbc.update("INSERT INTO daily_guest_issuance (stat_date, issued_count) VALUES (?, ?)",
         date, issuedCount);
+  }
+
+  private void saveDailyGuestCounts(LocalDate date, long issuedCount, long revisitCount) {
+    saveDailyIssuance(date, issuedCount);
     jdbc.update("INSERT INTO daily_guest_revisit (stat_date, revisit_count) VALUES (?, ?)",
         date, revisitCount);
   }
@@ -625,6 +696,15 @@ class AdminRealtimeStatisticsIntegrationTest {
     assertThat(range.path("dayCount").asLong()).isEqualTo(dayCount);
   }
 
+  private void assertCumulativeIssuedCounts(JsonNode data, long current, long previous) {
+    var currentCount = data.path("current").path("cumulativeIssuedCount");
+    var previousCount = data.path("previous").path("cumulativeIssuedCount");
+    assertThat(currentCount.isIntegralNumber()).isTrue();
+    assertThat(currentCount.asLong()).isEqualTo(current);
+    assertThat(previousCount.isIntegralNumber()).isTrue();
+    assertThat(previousCount.asLong()).isEqualTo(previous);
+  }
+
   private void recordHttpResponse(long durationMs) throws Exception {
     var response = send(request(ADMIN_AUTH_PATH + "/me").header("Cookie", adminCookie)
         .header(RESPONSE_DURATION_HEADER, Long.toString(durationMs)));
@@ -646,11 +726,19 @@ class AdminRealtimeStatisticsIntegrationTest {
   }
 
   private String signUp() throws Exception {
+    return signUp(Map.of());
+  }
+
+  private String signUp(Map<String, String> profile) throws Exception {
     var response = send(request("/api/v1/guests/signup")
         .header("Content-Type", "application/json")
-        .POST(HttpRequest.BodyPublishers.ofString("{}")));
+        .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(profile))));
     assertThat(response.statusCode()).isEqualTo(204);
     return cookie(response, "guestId");
+  }
+
+  private long guestIdOf(String nickname) {
+    return jdbc.queryForObject("SELECT guest_id FROM guest WHERE nickname = ?", Long.class, nickname);
   }
 
   private StompSession openTab(String guestCookie) throws Exception {
