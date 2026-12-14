@@ -36,6 +36,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestInstance.Lifecycle;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
@@ -76,6 +78,7 @@ import tools.jackson.databind.ObjectMapper;
 class AdminRealtimeStatisticsIntegrationTest {
 
   private static final String REALTIME_PATH = "/api/v1/admin/statistics/realtime";
+  private static final String PERIOD_PATH = "/api/v1/admin/statistics/period";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN = "statistics-admin";
   private static final String MANAGER_LOGIN = "statistics-manager";
@@ -155,6 +158,56 @@ class AdminRealtimeStatisticsIntegrationTest {
   }
 
   @Test
+  @DisplayName("기간별 운영 통계는 관리자만 조회할 수 있다")
+  void periodStatisticsRequireAdministrator() throws Exception {
+    assertThat(send(request(PERIOD_PATH).header("Cookie", adminCookie)).statusCode())
+        .isEqualTo(200);
+    assertThat(send(request(PERIOD_PATH).header("Cookie", managerCookie)).statusCode())
+        .isEqualTo(403);
+    assertThat(send(request(PERIOD_PATH)).statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  @DisplayName("날짜를 생략하면 서울 기준 오늘을 일 단위로 조회한다")
+  void defaultsPeriodToSeoulToday() throws Exception {
+    doReturn(Instant.parse("2026-11-30T15:00:00Z")).when(realtimeClock).instant();
+
+    var response = send(request(PERIOD_PATH).header("Cookie", adminCookie));
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("unit").asString()).isEqualTo("DAY");
+    assertDateRange(data.path("current"), "2026-12-01", "2026-12-01", 1);
+    assertDateRange(data.path("previous"), "2026-11-30", "2026-11-30", 1);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {"DAY", "WEEK", "MONTH"})
+  @DisplayName("양끝을 포함한 30일을 허용하고 직전 30일을 비교 기간으로 반환한다")
+  void acceptsThirtyDaysAndCalculatesPreviousPeriod(String unit) throws Exception {
+    var response = send(request(PERIOD_PATH + "?from=2026-11-15&to=2026-12-14&unit=" + unit)
+        .header("Cookie", adminCookie));
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("unit").asString()).isEqualTo(unit);
+    assertDateRange(data.path("current"), "2026-11-15", "2026-12-14", 30);
+    assertDateRange(data.path("previous"), "2026-10-16", "2026-11-14", 30);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {
+      "from=2026-11-14&to=2026-12-14",
+      "from=2026-12-14&to=2026-12-08",
+      "unit=YEAR"
+  })
+  @DisplayName("31일 기간과 역전된 날짜, 지원하지 않는 단위는 400을 반환한다")
+  void rejectsInvalidPeriodRequests(String query) throws Exception {
+    var response = send(request(PERIOD_PATH + "?" + query).header("Cookie", adminCookie));
+
+    assertThat(response.statusCode()).isEqualTo(400);
+  }
+
+  @Test
   @DisplayName("두 탭의 게스트를 한 명으로 세고 마지막 신호 2분 경계와 열린 방 수를 반영한다")
   void countsUniqueRecentGuestAndTracksOpenedRooms() throws Exception {
     var empty = readRealtime();
@@ -223,6 +276,12 @@ class AdminRealtimeStatisticsIntegrationTest {
     var response = send(request(REALTIME_PATH).header("Cookie", adminCookie));
     assertThat(response.statusCode()).isEqualTo(200);
     return objectMapper.readTree(response.body()).path("data");
+  }
+
+  private void assertDateRange(JsonNode range, String from, String to, long dayCount) {
+    assertThat(range.path("from").asString()).isEqualTo(from);
+    assertThat(range.path("to").asString()).isEqualTo(to);
+    assertThat(range.path("dayCount").asLong()).isEqualTo(dayCount);
   }
 
   private void recordHttpResponse(long durationMs) throws Exception {

@@ -79,9 +79,9 @@ public class AdminSecurityConfig {
             .hasRole("ADMIN")
             // 운영 통계 조회는 관리자 세션에 허용한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/statistics/realtime",
-                "/api/v1/admin/statistics/focus").hasRole("ADMIN")
+                "/api/v1/admin/statistics/focus", "/api/v1/admin/statistics/period").hasRole("ADMIN")
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/statistics/realtime",
-                "/api/v1/admin/statistics/focus").hasRole("ADMIN")
+                "/api/v1/admin/statistics/focus", "/api/v1/admin/statistics/period").hasRole("ADMIN")
             .anyRequest().denyAll())
         .exceptionHandling(handling -> handling
             .authenticationEntryPoint(unauthorized)
