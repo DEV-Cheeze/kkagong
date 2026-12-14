@@ -1,0 +1,396 @@
+package kkagong.be.domain.guest.controller;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.servlet.http.Cookie;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
+import kkagong.be.domain.guest.event.GuestVisitRecorded;
+import kkagong.be.domain.guest.service.GuestService;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+@EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
+@SpringBootTest(properties = {
+    "spring.jpa.show-sql=false",
+    "kkagong.admin.bootstrap.login-id=",
+    "kkagong.admin.bootstrap.password=",
+    "kkagong.guest.expiration-cleanup-cron=-"
+})
+@AutoConfigureTestDatabase(replace = Replace.NONE)
+@AutoConfigureMockMvc
+@ActiveProfiles("postgresql")
+class GuestLastAccessIpPostgresIntegrationTest {
+
+  private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
+  private static final String POSTGRES_USER =
+      System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_USER", "postgres");
+  private static final String POSTGRES_PASSWORD =
+      System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
+  private static final String SCHEMA = "guest_access_ip_" + UUID.randomUUID().toString().replace("-", "");
+  private static final String SIGNUP_PATH = "/api/v1/guests/signup";
+  private static final String ME_PATH = "/api/v1/guests/me";
+  private static final String COOKIE_NAME = "guestId";
+  private static final String IPV4 = "192.0.2.17";
+  private static final String IPV6 = "2001:db8::17";
+  private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+
+  @Autowired
+  private MockMvc mvc;
+
+  @Autowired
+  private GuestService guestService;
+
+  @Autowired
+  private JdbcTemplate jdbc;
+
+  @PersistenceContext
+  private EntityManager entityManager;
+
+  @Autowired
+  private ApplicationEventPublisher events;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  @Qualifier("guestAccessIpExecutor")
+  private ThreadPoolTaskExecutor ipExecutor;
+
+  @Autowired
+  private MeterRegistry meters;
+
+  @DynamicPropertySource
+  static void postgresProperties(DynamicPropertyRegistry registry) {
+    registry.add("spring.datasource.url", GuestLastAccessIpPostgresIntegrationTest::jdbcUrl);
+    registry.add("spring.datasource.username", () -> POSTGRES_USER);
+    registry.add("spring.datasource.password", () -> POSTGRES_PASSWORD);
+    registry.add("spring.flyway.schemas", () -> SCHEMA);
+  }
+
+  @AfterEach
+  void awaitIpWrites() throws Exception {
+    // 큐가 비면 마지막 작업 뒤에 확인 작업을 넣어 실행 중인 저장까지 기다린다.
+    await().atMost(Duration.ofSeconds(5)).until(() -> ipExecutor.getQueueSize() == 0);
+    ipExecutor.submit(() -> {}).get(5, SECONDS);
+  }
+
+  @AfterAll
+  static void dropTestSchema() {
+    var cleanup = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), POSTGRES_USER, POSTGRES_PASSWORD));
+    cleanup.execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
+  }
+
+  @Test
+  @DisplayName("가입 IP는 커밋 후 큐에 등록되고 롤백한 가입은 등록되지 않는다")
+  void queuesSignupIpOnlyAfterCommit() throws Exception {
+    var transaction = new TransactionTemplate(transactionManager);
+    String committedNickname = "커밋한 가입";
+    var queuedBeforeCommit = new AtomicInteger(-1);
+
+    try (var paused = pauseIpWriter()) {
+      withRequestAddress(IPV4, () -> transaction.executeWithoutResult(status -> {
+        guestService.guestSignUp(new GuestSignUpRequest("롤백한 가입", null, null));
+        entityManager.flush();
+        assertThat(ipExecutor.getQueueSize()).isZero();
+        status.setRollbackOnly();
+      }));
+      assertThat(ipExecutor.getQueueSize()).isZero();
+      assertThat(jdbc.queryForObject("SELECT count(*) FROM guest WHERE nickname = ?", Long.class,
+          "롤백한 가입")).isZero();
+
+      withRequestAddress(IPV4, () -> transaction.executeWithoutResult(ignored -> {
+        guestService.guestSignUp(new GuestSignUpRequest(committedNickname, null, null));
+        // 가입 행의 INSERT를 먼저 실행해도 IP 저장은 커밋을 기다린다.
+        entityManager.flush();
+        assertThat(ipExecutor.getQueueSize()).isZero();
+        assertThat(storedIps(guestIdOf(committedNickname))).isEmpty();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+          @Override
+          public void beforeCompletion() {
+            queuedBeforeCommit.set(ipExecutor.getQueueSize());
+          }
+        });
+      }));
+      assertThat(queuedBeforeCommit.get()).isZero();
+      assertThat(ipExecutor.getQueueSize()).isEqualTo(1);
+    }
+
+    awaitIpWrites();
+    long guestId = guestIdOf(committedNickname);
+    assertThat(storedIps(guestId)).containsExactly(new StoredIp(IPV4, lastSeenAt(guestId)));
+  }
+
+  @Test
+  @DisplayName("같은 날 재방문으로 IP를 갱신한 뒤 늦게 처리한 이전 IP를 건너뛴다")
+  void refreshesIpOnSameDayAndIgnoresOlderVisit() throws Exception {
+    LocalDateTime signupTime = LocalDate.now(SEOUL).minusDays(1).atTime(12, 0)
+        .atZone(SEOUL).withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+    LocalDateTime revisitTime = signupTime.plusMinutes(1);
+    GuestSession guest;
+    StoredIp firstIp;
+    try (var time = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
+      time.when(LocalDateTime::now).thenReturn(signupTime);
+      guest = signUp("같은 날 방문", IPV4);
+      awaitIpWrites();
+      firstIp = new StoredIp(IPV4, lastSeenAt(guest.guestId()));
+      assertThat(storedIps(guest.guestId())).containsExactly(firstIp);
+
+      time.when(LocalDateTime::now).thenReturn(revisitTime);
+      revisit(guest, IPV6);
+    }
+
+    awaitIpWrites();
+    StoredIp latestIp = new StoredIp(IPV6, lastSeenAt(guest.guestId()));
+    assertThat(latestIp.collectedAt()).isAfter(firstIp.collectedAt());
+    assertThat(storedIps(guest.guestId())).containsExactly(latestIp);
+
+    double failedBefore = dropped("save_failed");
+    try (var paused = pauseIpWriter()) {
+      // 새 IP의 저장이 끝난 뒤 먼저 수집한 접속을 작업 큐에 넣는다.
+      withRequestAddress(IPV4, () -> new TransactionTemplate(transactionManager)
+          .executeWithoutResult(ignored ->
+              events.publishEvent(new GuestVisitRecorded(guest.guestId(), firstIp.collectedAt()))));
+      assertThat(ipExecutor.getQueueSize()).isEqualTo(1);
+    }
+
+    awaitIpWrites();
+    assertThat(storedIps(guest.guestId())).containsExactly(latestIp);
+    assertThat(dropped("save_failed")).isEqualTo(failedBefore);
+  }
+
+  @Test
+  @DisplayName("재방문이 커밋된 뒤 대기 중에 삭제된 게스트의 IP를 다시 저장하지 않는다")
+  void skipsQueuedRevisitAfterGuestDeletion() throws Exception {
+    var guest = signUp("삭제할 게스트", IPV4);
+    awaitIpWrites();
+    assertThat(storedIps(guest.guestId())).containsExactly(new StoredIp(IPV4, lastSeenAt(guest.guestId())));
+    double failedBefore = dropped("save_failed");
+
+    try (var paused = pauseIpWriter()) {
+      withRequestAddress(IPV6, () -> new TransactionTemplate(transactionManager)
+          .executeWithoutResult(ignored -> {
+            guestService.getMeAndRenewVisit(guest.guestId());
+            assertThat(ipExecutor.getQueueSize()).isZero();
+          }));
+      assertThat(ipExecutor.getQueueSize()).isEqualTo(1);
+
+      mvc.perform(delete(ME_PATH).secure(true).cookie(guest.cookie()))
+          .andExpect(status().isNoContent())
+          .andExpect(cookie().maxAge(COOKIE_NAME, 0));
+      assertThat(storedIps(guest.guestId())).isEmpty();
+    }
+
+    awaitIpWrites();
+    assertThat(storedIps(guest.guestId())).isEmpty();
+    assertThat(dropped("save_failed")).isEqualTo(failedBefore);
+  }
+
+  @Test
+  @DisplayName("IP 대기열이 가득 차도 가입과 재방문 응답 및 쿠키는 정상이다")
+  void preservesResponsesAndCookiesWhenQueueIsFull() throws Exception {
+    double rejectedBefore = dropped("queue_rejected");
+    try (var paused = pauseIpWriter()) {
+      int remainingCapacity = ipExecutor.getThreadPoolExecutor().getQueue().remainingCapacity();
+      assertThat(remainingCapacity).isPositive();
+      for (int i = 0; i < remainingCapacity; i++) {
+        ipExecutor.execute(() -> {});
+      }
+      assertThat(ipExecutor.getThreadPoolExecutor().getQueue().remainingCapacity()).isZero();
+
+      var guest = signUp("큐 포화 가입", IPV4);
+      Instant beforeRevisit = lastSeenAt(guest.guestId());
+      revisit(guest, IPV6);
+
+      assertThat(lastSeenAt(guest.guestId())).isAfter(beforeRevisit);
+      assertThat(storedIps(guest.guestId())).isEmpty();
+      assertThat(dropped("queue_rejected")).isEqualTo(rejectedBefore + 2);
+    }
+  }
+
+  @Test
+  @DisplayName("PostgreSQL이 IP 저장을 거부해도 가입과 재방문 응답 및 쿠키는 정상이다")
+  void preservesResponsesAndCookiesWhenIpSaveFails() throws Exception {
+    var existingGuest = signUp("저장 실패 방문", IPV4);
+    awaitIpWrites();
+    Instant beforeRevisit = lastSeenAt(existingGuest.guestId());
+    StoredIp previousIp = new StoredIp(IPV4, beforeRevisit);
+    assertThat(storedIps(existingGuest.guestId())).containsExactly(previousIp);
+    double failedBefore = dropped("save_failed");
+    var transaction = new TransactionTemplate(transactionManager);
+
+    // 유효한 IP 중 하나를 실제 PostgreSQL 저장 단계에서 거부한다.
+    String rejectedIp = "203.0.113.17";
+    transaction.executeWithoutResult(ignored -> jdbc.execute("""
+        ALTER TABLE guest_last_access_ip ADD CONSTRAINT reject_test_access_ip
+        CHECK (ip_address <> INET '203.0.113.17')
+        """));
+    try {
+      var newGuest = signUp("저장 실패 가입", rejectedIp);
+      revisit(existingGuest, rejectedIp);
+      awaitIpWrites();
+
+      assertThat(dropped("save_failed")).isEqualTo(failedBefore + 2);
+      assertThat(storedIps(newGuest.guestId())).isEmpty();
+      assertThat(storedIps(existingGuest.guestId())).containsExactly(previousIp);
+      assertThat(lastSeenAt(existingGuest.guestId())).isAfter(beforeRevisit);
+    } finally {
+      transaction.executeWithoutResult(ignored -> jdbc.execute(
+          "ALTER TABLE guest_last_access_ip DROP CONSTRAINT reject_test_access_ip"));
+    }
+  }
+
+  private PausedWriter pauseIpWriter() throws Exception {
+    var started = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    Future<?> worker = ipExecutor.submit(() -> {
+      started.countDown();
+      assertThat(release.await(30, SECONDS)).as("IP 저장 작업 스레드 재개").isTrue();
+      return null;
+    });
+    try {
+      assertThat(started.await(5, SECONDS)).as("IP 저장 작업 스레드 대기").isTrue();
+      return new PausedWriter(release, worker);
+    } catch (InterruptedException | AssertionError failure) {
+      release.countDown();
+      throw failure;
+    }
+  }
+
+  private GuestSession signUp(String nickname, String address) throws Exception {
+    var response = mvc.perform(post(SIGNUP_PATH).secure(true).with(remoteAddress(address))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"nickname":"%s"}
+                """.formatted(nickname)))
+        .andExpect(status().isNoContent())
+        .andExpect(content().string(""))
+        .andExpect(cookie().maxAge(COOKIE_NAME, (int) Duration.ofDays(30).getSeconds()))
+        .andReturn().getResponse();
+    return new GuestSession(guestIdOf(nickname), nickname, response.getCookie(COOKIE_NAME));
+  }
+
+  private void revisit(GuestSession guest, String address) throws Exception {
+    Instant startedAt = Instant.now();
+    var response = mvc.perform(post(ME_PATH).secure(true).cookie(guest.cookie()).with(remoteAddress(address)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestProfile.nickname").value(guest.nickname()))
+        .andExpect(cookie().value(COOKIE_NAME, guest.cookie().getValue()))
+        .andReturn().getResponse();
+    Instant completedAt = Instant.now();
+    Instant expiresAt = jdbc.queryForObject("SELECT expires_at FROM guest WHERE guest_id = ?",
+        OffsetDateTime.class, guest.guestId()).toInstant();
+    assertThat((long) response.getCookie(COOKIE_NAME).getMaxAge()).isBetween(
+        Duration.between(completedAt, expiresAt).getSeconds(),
+        Duration.between(startedAt, expiresAt).getSeconds());
+  }
+
+  private RequestPostProcessor remoteAddress(String address) {
+    return request -> {
+      request.setRemoteAddr(address);
+      return request;
+    };
+  }
+
+  private void withRequestAddress(String address, Runnable operation) {
+    var previous = RequestContextHolder.getRequestAttributes();
+    var request = new MockHttpServletRequest();
+    request.setRemoteAddr(address);
+    var attributes = new ServletRequestAttributes(request);
+    RequestContextHolder.setRequestAttributes(attributes);
+    try {
+      operation.run();
+    } finally {
+      RequestContextHolder.setRequestAttributes(previous);
+      attributes.requestCompleted();
+    }
+  }
+
+  private long guestIdOf(String nickname) {
+    return jdbc.queryForObject("SELECT guest_id FROM guest WHERE nickname = ?", Long.class, nickname);
+  }
+
+  private Instant lastSeenAt(long guestId) {
+    return jdbc.queryForObject("SELECT last_seen_at FROM guest WHERE guest_id = ?",
+        OffsetDateTime.class, guestId).toInstant();
+  }
+
+  private List<StoredIp> storedIps(long guestId) {
+    return jdbc.query("""
+        SELECT host(ip_address), collected_at FROM guest_last_access_ip WHERE guest_id = ?
+        """, (row, index) -> new StoredIp(row.getString(1),
+        row.getObject(2, OffsetDateTime.class).toInstant()), guestId);
+  }
+
+  private double dropped(String reason) {
+    return meters.get("guest.access.ip.dropped").tag("reason", reason).counter().count();
+  }
+
+  private static String jdbcUrl() {
+    return POSTGRES_URL + (POSTGRES_URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA;
+  }
+
+  private record GuestSession(long guestId, String nickname, Cookie cookie) {
+  }
+
+  private record StoredIp(String address, Instant collectedAt) {
+  }
+
+  private record PausedWriter(CountDownLatch release, Future<?> worker) implements AutoCloseable {
+
+    @Override
+    public void close() throws Exception {
+      release.countDown();
+      worker.get(5, SECONDS);
+    }
+  }
+}

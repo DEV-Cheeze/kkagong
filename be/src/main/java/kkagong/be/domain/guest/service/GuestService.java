@@ -30,6 +30,7 @@ import kkagong.be.domain.guest.entity.GuestSoundSetting;
 import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
 import kkagong.be.domain.guest.enums.SoundCodes;
 import kkagong.be.domain.guest.event.GuestAccessRecorded;
+import kkagong.be.domain.guest.event.GuestVisitRecorded;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
 import kkagong.be.domain.room.event.GuestProfileChanged;
@@ -68,6 +69,9 @@ public class GuestService {
 
     // 가입 발급일은 커밋이 성공한 뒤 집계 단계에서 정한다.
     events.publishEvent(new GuestAccessRecorded.Issuance());
+
+    // 신규 게스트의 첫 정상 접속도 IP 저장 대상으로 등록한다.
+    publishGuestVisit(guest);
     return token;
   }
 
@@ -93,9 +97,18 @@ public class GuestService {
     if (visitDate.isAfter(toSeoulDate(previousVisit))) {
       events.publishEvent(new GuestAccessRecorded.Revisit(visitDate));
     }
+    // 같은 날 다시 방문해도 정상 접속 IP는 새로 수집한다.
+    publishGuestVisit(guest);
+
     // 쿠키의 남은 시간을 계산할 수 있도록 서버 로컬 시각을 절대 시각으로 바꾼다.
     Instant expiresAt = guest.getExpiresAt().atZone(ZoneId.systemDefault()).toInstant();
     return new VisitRenewal(new GuestMeResponse(guestProfile, guestSettings), expiresAt);
+  }
+
+  private void publishGuestVisit(Guest guest) {
+    // 게스트에 저장한 접속 시각을 커밋 후 IP 저장에 그대로 사용한다.
+    Instant collectedAt = guest.getLastSeenAt().atZone(ZoneId.systemDefault()).toInstant();
+    events.publishEvent(new GuestVisitRecorded(guest.getGuestId(), collectedAt));
   }
 
   @Transactional
