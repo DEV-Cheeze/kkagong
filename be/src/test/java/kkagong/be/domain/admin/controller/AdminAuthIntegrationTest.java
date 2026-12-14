@@ -1,8 +1,10 @@
 package kkagong.be.domain.admin.controller;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
+import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -17,11 +19,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
+import kkagong.be.domain.admin.entity.GuestNicknameAudit;
+import kkagong.be.domain.admin.entity.GuestNicknameAudit.Action;
 import kkagong.be.domain.admin.entity.GuestRetentionAudit;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.entity.OperatorRoleAudit;
 import kkagong.be.domain.admin.enums.GuestRole;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.GuestNicknameAuditRepository;
 import kkagong.be.domain.admin.repository.GuestRetentionAuditRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.admin.repository.OperatorRoleAuditRepository;
@@ -48,6 +56,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestInstance.Lifecycle;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -55,8 +64,23 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.stomp.StompFrameHandler;
+import org.springframework.messaging.simp.stomp.StompHeaders;
+import org.springframework.messaging.simp.stomp.StompSession;
+import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
+import org.springframework.messaging.support.AbstractMessageChannel;
+import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.WebSocketHttpHeaders;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.messaging.WebSocketStompClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -85,6 +109,7 @@ class AdminAuthIntegrationTest {
   private static final TimerDurations TIMER_DURATIONS = new TimerDurations(25, 5, 15);
 
   private final HttpClient http = HttpClient.newHttpClient();
+  private final WebSocketStompClient stomp = new WebSocketStompClient(new StandardWebSocketClient());
   private long operatorId;
 
   @LocalServerPort
@@ -100,6 +125,9 @@ class AdminAuthIntegrationTest {
   private GuestRetentionAuditRepository retentionAudits;
 
   @Autowired
+  private GuestNicknameAuditRepository nicknameAudits;
+
+  @Autowired
   private GuestRepository guestRepository;
 
   @Autowired
@@ -107,6 +135,13 @@ class AdminAuthIntegrationTest {
 
   @Autowired
   private RoomService roomService;
+
+  @Autowired
+  @Qualifier("brokerChannel")
+  private AbstractMessageChannel brokerChannel;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
 
   @Autowired
   private InMemoryTimerStore timerStore;
@@ -136,7 +171,8 @@ class AdminAuthIntegrationTest {
   }
 
   @AfterAll
-  void closeHttpClient() {
+  void closeClients() {
+    stomp.stop();
     http.close();
   }
 
@@ -665,6 +701,131 @@ class AdminAuthIntegrationTest {
   }
 
   @Test
+  @DisplayName("관리자 닉네임 변경·초기화는 감사 이력과 함께 커밋된 뒤 방에 통지된다")
+  void adminCanChangeAndResetNicknameWithCommittedAuditAndRoomUpdates() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var guest = createGuestSession("기존 닉네임");
+    long guestId = guest.guestId();
+    String newNickname = "123456789012";
+    StompSession tab = openGuestTab(guest);
+    try {
+      var room = roomService.joinRoom(guestId);
+      UUID participationId = room.participants().get(guestId).participationId();
+      var roomUpdates = subscribe(tab, roomTopic(room.roomId()));
+
+      // 같은 세션에서 이어 보낸 요청을 받아 방 구독이 처리된 시점을 확인한다.
+      var subscriptionProbe = subscribe(tab, "/user/queue/timer");
+      tab.send("/app/timer/test", new byte[0]);
+      JsonNode probe = subscriptionProbe.poll(5, SECONDS);
+      assertThat(probe).as("STOMP 구독 확인").isNotNull();
+      assertThat(probe.path("type").asString()).isEqualTo("TIMER_TEST");
+
+      var publications = new CopyOnWriteArrayList<CommittedNickname>();
+      var commitProbe = observeCommittedNickname(room.roomId(), guestId, publications);
+      brokerChannel.addInterceptor(commitProbe);
+      try {
+        var changed = changeNickname(admin, guestId, "  " + newNickname + "  ", "  신고 확인  ");
+        assertNicknameResponse(changed, guestId, newNickname);
+        assertRoomNickname(roomUpdates.poll(5, SECONDS), participationId, newNickname);
+
+        assertNicknameResponse(resetNickname(admin, guestId, "초기화 요청"), guestId, "까공이");
+        assertRoomNickname(roomUpdates.poll(5, SECONDS), participationId, "까공이");
+        assertNicknameResponse(resetNickname(admin, guestId, "초기화 재요청"), guestId, "까공이");
+
+        assertThat(guestRepository.findById(guestId)).map(Guest::getNickname).contains("까공이");
+        assertThat(nicknameAuditsFor(guestId))
+            .extracting(GuestNicknameAudit::getActorOperatorId, GuestNicknameAudit::getActorRole,
+                GuestNicknameAudit::getAction, GuestNicknameAudit::getReason,
+                GuestNicknameAudit::getPreviousNickname, GuestNicknameAudit::getNewNickname)
+            .containsExactly(
+                tuple(operatorId, OperatorRole.ADMIN, Action.CHANGE, "신고 확인", "기존 닉네임",
+                    newNickname),
+                tuple(operatorId, OperatorRole.ADMIN, Action.RESET, "초기화 요청", newNickname,
+                    "까공이"));
+        assertThat(publications).containsExactly(
+            new CommittedNickname(newNickname, List.of(Action.CHANGE)),
+            new CommittedNickname("까공이", List.of(Action.CHANGE, Action.RESET)));
+      } finally {
+        brokerChannel.removeInterceptor(commitProbe);
+      }
+    } finally {
+      roomService.leaveRoom(guestId);
+      tab.disconnect();
+    }
+  }
+
+  @Test
+  @DisplayName("매니저의 닉네임 변경·초기화는 유효한 CSRF 토큰으로도 403을 반환한다")
+  void managerCannotChangeOrResetNickname() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    var manager = loginWithCsrf(provisionManagerCredentials(managerId));
+    long guestId = createGuest("기존 닉네임");
+
+    assertError(changeNickname(manager, guestId, "새 닉네임", "변경 시도"), 403);
+    assertError(resetNickname(manager, guestId, "초기화 시도"), 403);
+    assertNoNicknameChange(guestId, "기존 닉네임");
+  }
+
+  @Test
+  @DisplayName("닉네임 변경·초기화 요청의 CSRF가 누락되거나 불일치하면 403을 반환한다")
+  void nicknameChangeAndResetRequireMatchingCsrfToken() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var otherSession = newCsrfSession();
+    long guestId = createGuest("기존 닉네임");
+
+    for (var invalid : List.of(new CsrfSession(admin.cookie(), null),
+        new CsrfSession(admin.cookie(), otherSession.token()))) {
+      assertError(changeNickname(invalid, guestId, "새 닉네임", "변경 요청"), 403);
+      assertError(resetNickname(invalid, guestId, "초기화 요청"), 403);
+    }
+    assertNoNicknameChange(guestId, "기존 닉네임");
+  }
+
+  @Test
+  @DisplayName("공백이나 12자를 초과한 닉네임, 공백인 조치 사유는 400을 반환한다")
+  void rejectsInvalidNicknameOrBlankReason() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest("기존 닉네임");
+
+    assertError(changeNickname(admin, guestId, "   ", "변경 요청"), 400);
+    assertError(changeNickname(admin, guestId, "  1234567890123  ", "변경 요청"), 400);
+    assertError(changeNickname(admin, guestId, "새 닉네임", "   "), 400);
+    assertError(resetNickname(admin, guestId, "   "), 400);
+    assertNoNicknameChange(guestId, "기존 닉네임");
+  }
+
+  @Test
+  @DisplayName("닉네임 감사 이력 저장 실패 시 변경·초기화를 롤백하고 방 통지를 보내지 않는다")
+  void failedNicknameAuditInsertRollsBackNicknameWithoutRoomUpdate() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest("기존 닉네임");
+    var room = roomService.joinRoom(guestId);
+    var publications = new CopyOnWriteArrayList<CommittedNickname>();
+    var commitProbe = observeCommittedNickname(room.roomId(), guestId, publications);
+    brokerChannel.addInterceptor(commitProbe);
+    try {
+      // 대상 게스트의 감사 이력 저장만 실제 DB에서 실패시킨다.
+      jdbcTemplate.execute("""
+          ALTER TABLE guest_nickname_audit ADD CONSTRAINT test_reject_nickname_audit
+          CHECK (guest_id <> %d)
+          """.formatted(guestId));
+      try {
+        assertError(changeNickname(admin, guestId, "새 닉네임", "변경 요청"), 500);
+        assertNoNicknameChange(guestId, "기존 닉네임");
+        assertError(resetNickname(admin, guestId, "초기화 요청"), 500);
+        assertNoNicknameChange(guestId, "기존 닉네임");
+        assertThat(publications).as("감사 저장 실패 후 방 통지").isEmpty();
+      } finally {
+        jdbcTemplate.execute("ALTER TABLE guest_nickname_audit DROP CONSTRAINT test_reject_nickname_audit");
+      }
+    } finally {
+      brokerChannel.removeInterceptor(commitProbe);
+      roomService.leaveRoom(guestId);
+    }
+  }
+
+  @Test
   @DisplayName("관리자만 매니저 초대를 발급할 수 있고 DB에는 코드 해시가 저장된다")
   void onlyAdminCanIssueInvitationAndStoresCodeHash() throws Exception {
     var admin = loginWithCsrf(LOGIN_ID);
@@ -881,6 +1042,63 @@ class AdminAuthIntegrationTest {
         .toList();
   }
 
+  private List<GuestNicknameAudit> nicknameAuditsFor(long guestId) {
+    return nicknameAudits.findAll(Sort.by("id")).stream()
+        .filter(audit -> audit.getGuestId().equals(guestId))
+        .toList();
+  }
+
+  private ChannelInterceptor observeCommittedNickname(long roomId, long guestId,
+      List<CommittedNickname> publications) {
+    var committedRead = new TransactionTemplate(transactionManager);
+    committedRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    committedRead.setReadOnly(true);
+    String destination = roomTopic(roomId);
+    return new ChannelInterceptor() {
+      @Override
+      public Message<?> preSend(Message<?> message, MessageChannel channel) {
+        if (destination.equals(SimpMessageHeaderAccessor.getDestination(message.getHeaders()))) {
+          // 브로커 발행 시 별도 트랜잭션에서 보이는 닉네임과 감사 이력을 확인한다.
+          publications.add(committedRead.execute(status -> {
+            String nickname = guestRepository.findById(guestId).orElseThrow().getNickname();
+            List<Action> actions = nicknameAuditsFor(guestId).stream()
+                .map(GuestNicknameAudit::getAction)
+                .toList();
+            return new CommittedNickname(nickname, actions);
+          }));
+        }
+        return message;
+      }
+    };
+  }
+
+  private StompSession openGuestTab(GuestSession guest) throws Exception {
+    var headers = new WebSocketHttpHeaders();
+    headers.add("Cookie", guest.cookie());
+    return stomp.connectAsync("ws://127.0.0.1:" + port + "/ws-stomp", headers, new StompHeaders(),
+        new StompSessionHandlerAdapter() {}).get(5, SECONDS);
+  }
+
+  private String roomTopic(long roomId) {
+    return "/topic/rooms/" + roomId;
+  }
+
+  private BlockingQueue<JsonNode> subscribe(StompSession session, String destination) {
+    var frames = new LinkedBlockingQueue<JsonNode>();
+    session.subscribe(destination, new StompFrameHandler() {
+      @Override
+      public Type getPayloadType(StompHeaders headers) {
+        return byte[].class;
+      }
+
+      @Override
+      public void handleFrame(StompHeaders headers, Object payload) {
+        frames.add(objectMapper.readTree((byte[]) payload));
+      }
+    });
+    return frames;
+  }
+
   private CsrfSession loginWithCsrf(String loginId) throws Exception {
     String cookie = loginAsOperator(loginId);
     return new CsrfSession(cookie, csrfTokenFor(cookie));
@@ -969,6 +1187,31 @@ class AdminAuthIntegrationTest {
         .header("Content-Type", "application/json")
         .header("Cookie", session.cookie())
         .method("PATCH", HttpRequest.BodyPublishers.ofString(body));
+    if (session.token() != null) {
+      request.header(CSRF_HEADER, session.token());
+    }
+    return send(request);
+  }
+
+  private HttpResponse<String> changeNickname(CsrfSession session, long guestId, String nickname,
+      String reason) throws Exception {
+    return sendNicknameRequest(session, "PATCH", GUESTS_PATH + "/" + guestId + "/nickname",
+        Map.of("nickname", nickname, "reason", reason));
+  }
+
+  private HttpResponse<String> resetNickname(CsrfSession session, long guestId, String reason)
+      throws Exception {
+    return sendNicknameRequest(session, "POST", GUESTS_PATH + "/" + guestId + "/nickname/reset",
+        Map.of("reason", reason));
+  }
+
+  private HttpResponse<String> sendNicknameRequest(CsrfSession session, String method, String path,
+      Map<String, String> payload) throws Exception {
+    String body = objectMapper.writeValueAsString(payload);
+    var request = request(path)
+        .header("Content-Type", "application/json")
+        .header("Cookie", session.cookie())
+        .method(method, HttpRequest.BodyPublishers.ofString(body));
     if (session.token() != null) {
       request.header(CSRF_HEADER, session.token());
     }
@@ -1074,6 +1317,26 @@ class AdminAuthIntegrationTest {
     assertThat(retentionAuditsFor(guestId)).isEmpty();
   }
 
+  private void assertNoNicknameChange(long guestId, String previousNickname) {
+    assertThat(guestRepository.findById(guestId)).map(Guest::getNickname).contains(previousNickname);
+    assertThat(nicknameAuditsFor(guestId)).isEmpty();
+  }
+
+  private void assertNicknameResponse(HttpResponse<String> response, long guestId, String nickname) {
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("guestId").asLong()).isEqualTo(guestId);
+    assertThat(data.path("nickname").asString()).isEqualTo(nickname);
+  }
+
+  private void assertRoomNickname(JsonNode update, UUID participationId, String nickname) {
+    assertThat(update).as("닉네임 변경 방 통지").isNotNull();
+    assertThat(update.path("type").asString()).isEqualTo("ROOM_MEMBER_UPDATED");
+    var data = update.path("data");
+    assertThat(data.path("participationId").asString()).isEqualTo(participationId.toString());
+    assertThat(data.path("profile").path("nickname").asString()).isEqualTo(nickname);
+  }
+
   private void assertGuestPage(JsonNode data, int page, int size, long totalElements, int totalPages,
       Long... guestIds) {
     assertThat(data.path("page").asInt(-1)).isEqualTo(page);
@@ -1114,6 +1377,9 @@ class AdminAuthIntegrationTest {
   }
 
   private record GuestSession(long guestId, String cookie) {
+  }
+
+  private record CommittedNickname(String nickname, List<Action> actions) {
   }
 
   private record StoredInvitation(String codeHash, long issuerId, OffsetDateTime consumedAt) {
