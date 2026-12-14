@@ -2,6 +2,8 @@ package kkagong.be.domain.guest.service;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
@@ -17,6 +19,7 @@ import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,6 +34,7 @@ import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -52,8 +56,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 class GuestDeletionPostgresIntegrationTest {
 
   private static final String SCHEMA = "guest_deletion_" + UUID.randomUUID().toString().replace("-", "");
+  private static final String IPV4_ADDRESS = "192.0.2.17";
   private static final List<String> GUEST_TABLES = List.of(
-      "guest", "guest_setting", "guest_sound_setting", "todo", "daily_focus");
+      "guest", "guest_setting", "guest_sound_setting", "todo", "daily_focus", "guest_last_access_ip");
 
   @Autowired
   private GuestDeletionService deletionService;
@@ -83,14 +88,69 @@ class GuestDeletionPostgresIntegrationTest {
 
   @AfterAll
   static void dropTestSchema() {
-    JdbcTemplate cleanup = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), username(), password()));
-    cleanup.execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
+    dropSchema(SCHEMA);
   }
 
   @BeforeEach
   void clearGuests() {
     new TransactionTemplate(transactionManager)
         .executeWithoutResult(status -> jdbcTemplate.update("DELETE FROM guest"));
+  }
+
+  @Test
+  @DisplayName("V16의 게스트와 설정을 유지하며 V17 접속 IP 테이블을 적용한다")
+  void upgradesFromV16AndPreservesGuestData() {
+    String upgradeSchema = SCHEMA + "_v16";
+    var dataSource = new DriverManagerDataSource(jdbcUrl(upgradeSchema), username(), password());
+    var database = new JdbcTemplate(dataSource);
+    var migration = Flyway.configure().dataSource(dataSource).schemas(upgradeSchema);
+    OffsetDateTime expiresAt = OffsetDateTime.now().plusDays(30).withNano(0);
+
+    try {
+      migration.target("16").load().migrate();
+      long guestId = insertGuest(database, expiresAt);
+      database.update("INSERT INTO guest_setting (guest_id, focus_minutes) VALUES (?, 45)", guestId);
+      var guestBefore = database.queryForMap("SELECT * FROM guest WHERE guest_id = ?", guestId);
+      var settingsBefore = database.queryForMap("SELECT * FROM guest_setting WHERE guest_id = ?", guestId);
+
+      migration.target("17").load().migrate();
+
+      assertThat(database.queryForObject("""
+          SELECT success FROM flyway_schema_history WHERE version = '17'
+          """, Boolean.class)).isTrue();
+      assertThat(database.queryForMap("SELECT * FROM guest WHERE guest_id = ?", guestId))
+          .isEqualTo(guestBefore);
+      assertThat(database.queryForMap("SELECT * FROM guest_setting WHERE guest_id = ?", guestId))
+          .isEqualTo(settingsBefore);
+      assertThat(database.queryForObject("SELECT count(*) FROM guest_last_access_ip", Long.class))
+          .isZero();
+    } finally {
+      dropSchema(upgradeSchema);
+    }
+  }
+
+  @Test
+  @DisplayName("게스트당 IP 한 행을 유지하며 IPv4를 IPv6로 바꿀 수 있다")
+  void storesIpv4AndIpv6WithOneRowPerGuest() {
+    LocalDateTime expiresAt = LocalDateTime.now().plusDays(30).withNano(0);
+    long guestId = createGuestWithOwnedRows(expiresAt);
+    OffsetDateTime collectedAt = expiresAt.atZone(ZoneId.systemDefault()).toOffsetDateTime()
+        .minusDays(30);
+    String ipv6Address = "2001:db8::17";
+    OffsetDateTime refreshedAt = collectedAt.plusSeconds(1);
+    var transaction = new TransactionTemplate(transactionManager);
+
+    // 기존 IP가 있는 게스트에 별도 행을 추가하면 기본 키 제약에 걸린다.
+    assertThatThrownBy(() -> transaction.executeWithoutResult(ignored ->
+        insertGuestIp(guestId, ipv6Address, refreshedAt))).isInstanceOf(DuplicateKeyException.class);
+    assertGuestIp(guestId, IPV4_ADDRESS, 4, collectedAt);
+
+    transaction.executeWithoutResult(ignored -> assertThat(jdbcTemplate.update("""
+        UPDATE guest_last_access_ip
+        SET ip_address = CAST(? AS inet), collected_at = ?
+        WHERE guest_id = ?
+        """, ipv6Address, refreshedAt, guestId)).isEqualTo(1));
+    assertGuestIp(guestId, ipv6Address, 6, refreshedAt);
   }
 
   @ParameterizedTest(name = "자동 만료 삭제 = {0}")
@@ -289,11 +349,8 @@ class GuestDeletionPostgresIntegrationTest {
   private long createGuestWithOwnedRows(LocalDateTime expiresAt) {
     OffsetDateTime expiry = expiresAt.atZone(ZoneId.systemDefault()).toOffsetDateTime();
     return new TransactionTemplate(transactionManager).execute(status -> {
-      long guestId = jdbcTemplate.queryForObject("""
-          INSERT INTO guest (auth_token_hash, nickname, character_type, drink_type, last_seen_at, expires_at)
-          VALUES (?, '삭제 테스트', 'Default_Male', 'Americano_ICE', ?, ?)
-          RETURNING guest_id
-          """, Long.class, UUID.randomUUID().toString(), expiry.minusDays(30), expiry);
+      long guestId = insertGuest(jdbcTemplate, expiry);
+      insertGuestIp(guestId, IPV4_ADDRESS, expiry.minusDays(30));
       jdbcTemplate.update("INSERT INTO guest_setting (guest_id) VALUES (?)", guestId);
       jdbcTemplate.update("INSERT INTO guest_sound_setting (guest_id, sound_code) VALUES (?, 'KEYBOARD')",
           guestId);
@@ -310,6 +367,30 @@ class GuestDeletionPostgresIntegrationTest {
     });
   }
 
+  private static long insertGuest(JdbcTemplate database, OffsetDateTime expiry) {
+    return database.queryForObject("""
+        INSERT INTO guest (auth_token_hash, nickname, character_type, drink_type, last_seen_at, expires_at)
+        VALUES (?, '삭제 테스트', 'Default_Male', 'Americano_ICE', ?, ?)
+        RETURNING guest_id
+        """, Long.class, UUID.randomUUID().toString(), expiry.minusDays(30), expiry);
+  }
+
+  private void insertGuestIp(long guestId, String address, OffsetDateTime collectedAt) {
+    jdbcTemplate.update("""
+        INSERT INTO guest_last_access_ip (guest_id, ip_address, collected_at)
+        VALUES (?, CAST(? AS inet), ?)
+        """, guestId, address, collectedAt);
+  }
+
+  private void assertGuestIp(long guestId, String address, int family, OffsetDateTime collectedAt) {
+    assertThat(jdbcTemplate.query("""
+        SELECT host(ip_address), family(ip_address), collected_at
+        FROM guest_last_access_ip WHERE guest_id = ?
+        """, (row, index) -> tuple(row.getString(1), row.getInt(2),
+        row.getObject(3, OffsetDateTime.class).toInstant()), guestId))
+        .containsExactly(tuple(address, family, collectedAt.toInstant()));
+  }
+
   private void assertGuestRows(long guestId, long expected) {
     for (String table : GUEST_TABLES) {
       Long count = jdbcTemplate.queryForObject("SELECT count(*) FROM " + table + " WHERE guest_id = ?",
@@ -323,8 +404,17 @@ class GuestDeletionPostgresIntegrationTest {
   }
 
   private static String jdbcUrl() {
+    return jdbcUrl(SCHEMA);
+  }
+
+  private static String jdbcUrl(String schema) {
     String url = System.getenv("GUEST_DELETION_POSTGRES_URL");
-    return url + (url.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA;
+    return url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema;
+  }
+
+  private static void dropSchema(String schema) {
+    JdbcTemplate cleanup = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(schema), username(), password()));
+    cleanup.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
   }
 
   private static String username() {
