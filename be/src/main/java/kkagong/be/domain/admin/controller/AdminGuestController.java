@@ -1,19 +1,24 @@
 package kkagong.be.domain.admin.controller;
 
 import jakarta.validation.Valid;
+import kkagong.be.domain.admin.dto.request.AdminGuestIpRevealRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestNicknameRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestNicknameResetRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestRetentionRequest;
 import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse;
+import kkagong.be.domain.admin.dto.response.AdminGuestIpRevealResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestListResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestNicknameResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestRetentionResponse;
 import kkagong.be.domain.admin.service.AdminGuestService;
+import kkagong.be.domain.admin.service.GuestAccessIpRevealService;
 import kkagong.be.domain.admin.service.GuestNicknameService;
 import kkagong.be.domain.admin.service.GuestRetentionService;
 import kkagong.be.global.response.ApiResponse;
 import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -32,6 +37,7 @@ public class AdminGuestController {
   private final AdminGuestService adminGuests;
   private final GuestRetentionService guestRetention;
   private final GuestNicknameService guestNicknames;
+  private final GuestAccessIpRevealService guestAccessIps;
 
   @GetMapping
   public ApiResponse<AdminGuestListResponse> getGuests(
@@ -47,6 +53,18 @@ public class AdminGuestController {
   public ApiResponse<AdminGuestDetailResponse> getGuestDetail(@PathVariable("guestId") Long guestId) {
     // 관리자 세션으로 확인한 요청에 해당 게스트의 상세 정보를 반환한다.
     return ApiResponse.ok(adminGuests.getGuestDetail(guestId));
+  }
+
+  @PostMapping("/{guestId}/last-access-ip/reveal")
+  public ResponseEntity<ApiResponse<AdminGuestIpRevealResponse>> revealLastAccessIp(
+      @AuthenticationPrincipal OperatorPrincipal administrator,
+      @PathVariable("guestId") Long guestId, @Valid @RequestBody AdminGuestIpRevealRequest request) {
+    // 인증된 운영자 정보와 검증한 열람 사유로 유효한 IP를 조회하고 감사 이력을 저장한다.
+    var accessIp = guestAccessIps.reveal(administrator.getOperatorId(), administrator.getRole(),
+        guestId, request.reason());
+
+    // 감사 이력 커밋이 끝나면 원본 IP가 캐시에 남지 않도록 응답한다.
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(accessIp));
   }
 
   @PatchMapping("/{guestId}/retention")

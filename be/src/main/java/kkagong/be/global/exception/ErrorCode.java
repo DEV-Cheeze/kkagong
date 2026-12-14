@@ -20,6 +20,7 @@ public enum ErrorCode {
 
   //Business Error
   ADMIN_TARGET_GUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 게스트를 찾을 수 없습니다."),
+  ADMIN_GUEST_ACCESS_IP_NOT_FOUND(HttpStatus.NOT_FOUND, "열람할 수 있는 접속 IP가 없습니다."),
   INVALID_GUEST_RETENTION_EXTENSION(HttpStatus.BAD_REQUEST, "새 만료 시각은 기존 보관 기한보다 늦어야 합니다."),
   MANAGER_INVITATION_UNAVAILABLE(HttpStatus.CONFLICT, "현재 상태에서는 매니저 초대를 발급할 수 없습니다."),
   MANAGER_INVITATION_INVALID(HttpStatus.FORBIDDEN, "사용할 수 없는 매니저 초대입니다."),

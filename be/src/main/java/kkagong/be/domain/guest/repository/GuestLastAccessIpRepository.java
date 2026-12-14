@@ -57,6 +57,19 @@ public class GuestLastAccessIpRepository {
         .stream().findFirst();
   }
 
+  public Optional<RawAccessIp> findCurrentIpForReveal(Long guestId, Instant now) {
+    // 유효한 IP 행을 공유 잠금으로 읽어 감사 기록이 커밋될 때까지 갱신·삭제를 기다리게 한다.
+    return jdbc.query("""
+        SELECT host(ip_address) AS ip_address, collected_at
+        FROM guest_last_access_ip
+        WHERE guest_id = :guestId AND collected_at > :cutoff
+        FOR SHARE
+        """, Map.of("guestId", guestId, "cutoff", expirationCutoff(now)),
+        (row, index) -> new RawAccessIp(row.getString("ip_address"),
+            row.getObject("collected_at", OffsetDateTime.class).toInstant()))
+        .stream().findFirst();
+  }
+
   @Transactional
   public void deleteExpired(Instant now) {
     // 삭제문에서 현재 수집 시각을 검사해 정리 중 갱신된 IP를 보존한다.
@@ -69,5 +82,8 @@ public class GuestLastAccessIpRepository {
   private static OffsetDateTime expirationCutoff(Instant now) {
     // 조회와 삭제에 같은 30일 기준과 PostgreSQL의 마이크로초 정밀도를 적용한다.
     return now.minus(IP_RETENTION).truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+  }
+
+  public record RawAccessIp(String ipAddress, Instant collectedAt) {
   }
 }

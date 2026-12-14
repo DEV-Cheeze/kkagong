@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -18,6 +19,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.servlet.http.Cookie;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -33,7 +36,9 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.admin.service.GuestRetentionService;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.event.GuestVisitRecorded;
@@ -52,17 +57,20 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -93,8 +101,13 @@ class GuestLastAccessIpPostgresIntegrationTest {
   private static final String ME_PATH = "/api/v1/guests/me";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_GUESTS_PATH = "/api/v1/admin/guests";
+  private static final String IP_REVEAL_PATH = ADMIN_GUESTS_PATH + "/{guestId}/last-access-ip/reveal";
   private static final String ADMIN_LOGIN_ID = "access-ip-detail-admin";
   private static final String ADMIN_PASSWORD = "access-ip-detail-test-password";
+  private static final String REVEAL_REASON = "신고 접수 내용 확인";
+  private static final String REVEAL_BODY = """
+      {"reason":"  %s  "}
+      """.formatted(REVEAL_REASON);
   private static final String COOKIE_NAME = "guestId";
   private static final String IPV4 = "192.0.2.17";
   private static final String IPV6 = "2001:db8::17";
@@ -108,6 +121,12 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @Autowired
   private GuestRetentionService retentionService;
+
+  @Autowired
+  private OperatorAccountRepository operatorAccounts;
+
+  @Autowired
+  private PasswordEncoder passwordEncoder;
 
   @Autowired
   private GuestLastAccessIpRepository lastAccessIps;
@@ -404,18 +423,191 @@ class GuestLastAccessIpPostgresIntegrationTest {
     assertThat(storedIps(alreadyExpired.guestId())).hasSize(1);
   }
 
+  @Test
+  @DisplayName("원본 IP 열람은 관리자 세션과 유효한 CSRF, 공백이 아닌 사유를 요구한다")
+  void requiresAdministratorCsrfAndReasonToRevealIp() throws Exception {
+    var guest = signUp("원본 IP 권한", IPV4);
+    awaitIpWrites();
+    long guestId = guest.guestId();
+
+    // CSRF가 유효해도 로그인하지 않았거나 매니저로 로그인하면 원본을 열람할 수 없다.
+    var anonymous = new MockHttpSession();
+    var anonymousCsrf = getOperatorCsrf(anonymous);
+    mvc.perform(revealIpRequest(anonymous, guestId).header(anonymousCsrf.name(), anonymousCsrf.token()))
+        .andExpect(status().isUnauthorized());
+
+    String managerLoginId = "access-ip-test-manager";
+    var managerAccount = OperatorAccount.createManager(guestId);
+    managerAccount.registerManagerCredentials(managerLoginId, passwordEncoder.encode(ADMIN_PASSWORD));
+    operatorAccounts.saveAndFlush(managerAccount);
+    var manager = loginAsOperator(managerLoginId, ADMIN_PASSWORD);
+    var managerCsrf = getOperatorCsrf(manager);
+    mvc.perform(revealIpRequest(manager, guestId).header(managerCsrf.name(), managerCsrf.token()))
+        .andExpect(status().isForbidden());
+
+    var admin = loginAsAdministrator();
+    var adminCsrf = getOperatorCsrf(admin);
+    mvc.perform(revealIpRequest(admin, guestId)).andExpect(status().isForbidden());
+    mvc.perform(revealIpRequest(admin, guestId).header(adminCsrf.name(), managerCsrf.token()))
+        .andExpect(status().isForbidden());
+
+    for (String invalidBody : List.of("{}", "{\"reason\":null}", "{\"reason\":\"   \"}")) {
+      mvc.perform(revealIpRequest(admin, guestId).header(adminCsrf.name(), adminCsrf.token())
+              .content(invalidBody))
+          .andExpect(status().isBadRequest());
+    }
+    assertThat(revealAuditCount(guestId)).isZero();
+  }
+
+  @Test
+  @DisplayName("IPv4·IPv6 원본 응답과 V18 감사 이력을 확인한다")
+  void revealsIpv4AndIpv6AndRecordsOnlyAuditFields() throws Exception {
+    var ipv4Guest = signUp("IPv4 원본", IPV4);
+    var ipv6Guest = signUp("IPv6 원본", IPV6);
+    awaitIpWrites();
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    long operatorId = jdbc.queryForObject("SELECT id FROM operator_account WHERE login_id = ?",
+        Long.class, ADMIN_LOGIN_ID);
+    Instant viewedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    doReturn(viewedAt).when(clock).instant();
+
+    assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '18'",
+        Boolean.class)).isTrue();
+
+    assertRevealedIp(admin, csrf, ipv4Guest.guestId(), IPV4, lastSeenAt(ipv4Guest.guestId()));
+    assertRevealAudit(operatorId, ipv4Guest.guestId(), viewedAt);
+    assertRevealedIp(admin, csrf, ipv6Guest.guestId(), IPV6, lastSeenAt(ipv6Guest.guestId()));
+    assertRevealAudit(operatorId, ipv6Guest.guestId(), viewedAt);
+  }
+
+  @Test
+  @DisplayName("원본 IP는 수집 후 30일 직전까지 열람할 수 있고 만료 시점부터 거부된다")
+  void revealsOnlyIpsCollectedLessThanThirtyDaysAgo() throws Exception {
+    var withoutIp = signUp("원본 IP 없음", "");
+    var justBeforeExpiry = signUp("원본 열람 직전", IPV4);
+    var exactlyExpired = signUp("원본 열람 경계", IPV4);
+    var alreadyExpired = signUp("원본 열람 만료", IPV6);
+    awaitIpWrites();
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant cutoff = now.minus(Duration.ofDays(30));
+    Instant justBefore = cutoff.plus(1, ChronoUnit.MICROS);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      setIpCollectedAt(justBeforeExpiry.guestId(), justBefore);
+      setIpCollectedAt(exactlyExpired.guestId(), cutoff);
+      setIpCollectedAt(alreadyExpired.guestId(), cutoff.minus(1, ChronoUnit.MICROS));
+    });
+    doReturn(now).when(clock).instant();
+
+    assertRevealedIp(admin, csrf, justBeforeExpiry.guestId(), IPV4, justBefore);
+    assertThat(revealAuditCount(justBeforeExpiry.guestId())).isEqualTo(1L);
+    for (var guest : List.of(withoutIp, exactlyExpired, alreadyExpired)) {
+      mvc.perform(revealIpRequest(admin, guest.guestId()).header(csrf.name(), csrf.token()))
+          .andExpect(status().isNotFound())
+          .andExpect(jsonPath("$.data.ipAddress").doesNotExist());
+      assertThat(revealAuditCount(guest.guestId())).isZero();
+    }
+    assertThat(storedIps(exactlyExpired.guestId())).containsExactly(new StoredIp(IPV4, cutoff));
+    assertThat(storedIps(alreadyExpired.guestId())).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("감사 이력 커밋에 실패하면 오류 응답에 원본 IP가 포함되지 않는다")
+  void doesNotExposeIpWhenAuditCommitFails() throws Exception {
+    var guest = signUp("감사 저장 실패", IPV4);
+    awaitIpWrites();
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    var storedIp = new StoredIp(IPV4, lastSeenAt(guest.guestId()));
+    assertThat(storedIps(guest.guestId())).containsExactly(storedIp);
+
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.executeWithoutResult(ignored -> {
+      jdbc.execute("CREATE TABLE ip_reveal_audit_test_guest (guest_id BIGINT PRIMARY KEY)");
+      // 실제 INSERT는 허용하고 비어 있는 참조 테이블로 커밋 시점에만 실패하게 한다.
+      jdbc.execute("""
+          ALTER TABLE guest_ip_reveal_audit ADD CONSTRAINT reject_test_ip_reveal_audit
+          FOREIGN KEY (guest_id) REFERENCES ip_reveal_audit_test_guest (guest_id)
+          DEFERRABLE INITIALLY DEFERRED NOT VALID
+          """);
+    });
+    try {
+      var result = mvc.perform(revealIpRequest(admin, guest.guestId()).header(csrf.name(), csrf.token()))
+          .andExpect(status().isInternalServerError())
+          .andExpect(jsonPath("$.data.ipAddress").doesNotExist())
+          .andReturn();
+
+      assertThat(result.getResolvedException()).rootCause().isInstanceOfSatisfying(SQLException.class,
+          failure -> assertThat(failure.getSQLState()).isEqualTo("23503"));
+      assertThat(result.getResponse().getContentAsString()).doesNotContain(IPV4);
+      assertThat(revealAuditCount(guest.guestId())).isZero();
+      assertThat(storedIps(guest.guestId())).containsExactly(storedIp);
+    } finally {
+      transaction.executeWithoutResult(ignored -> {
+        jdbc.execute("ALTER TABLE guest_ip_reveal_audit DROP CONSTRAINT reject_test_ip_reveal_audit");
+        jdbc.execute("DROP TABLE ip_reveal_audit_test_guest");
+      });
+    }
+  }
+
   private MockHttpSession loginAsAdministrator() throws Exception {
-    var csrfResult = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true))
-        .andExpect(status().isOk()).andReturn();
-    var csrf = objectMapper.readTree(csrfResult.getResponse().getContentAsString()).path("data");
-    var session = (MockHttpSession) csrfResult.getRequest().getSession(false);
+    return loginAsOperator(ADMIN_LOGIN_ID, ADMIN_PASSWORD);
+  }
+
+  private MockHttpSession loginAsOperator(String loginId, String password) throws Exception {
+    var session = new MockHttpSession();
+    var csrf = getOperatorCsrf(session);
     var login = mvc.perform(post(ADMIN_AUTH_PATH + "/login").secure(true).session(session)
-            .header(csrf.path("headerName").asString(), csrf.path("token").asString())
+            .header(csrf.name(), csrf.token())
             .contentType(MediaType.APPLICATION_JSON)
             .content(objectMapper.writeValueAsString(Map.of(
-                "loginId", ADMIN_LOGIN_ID, "password", ADMIN_PASSWORD))))
+                "loginId", loginId, "password", password))))
         .andExpect(status().isNoContent()).andReturn();
     return (MockHttpSession) login.getRequest().getSession(false);
+  }
+
+  private CsrfHeader getOperatorCsrf(MockHttpSession session) throws Exception {
+    var response = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true).session(session))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    var csrf = objectMapper.readTree(response.getContentAsString()).path("data");
+    return new CsrfHeader(csrf.path("headerName").asString(), csrf.path("token").asString());
+  }
+
+  private MockHttpServletRequestBuilder revealIpRequest(MockHttpSession session, long guestId) {
+    return post(IP_REVEAL_PATH, guestId).secure(true).session(session)
+        .contentType(MediaType.APPLICATION_JSON).content(REVEAL_BODY);
+  }
+
+  private void assertRevealedIp(MockHttpSession admin, CsrfHeader csrf, long guestId,
+      String address, Instant collectedAt) throws Exception {
+    var response = mvc.perform(revealIpRequest(admin, guestId).header(csrf.name(), csrf.token()))
+        .andExpect(status().isOk())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(jsonPath("$.data.guestId").value(guestId))
+        .andExpect(jsonPath("$.data.ipAddress").value(address))
+        .andReturn().getResponse();
+    var data = objectMapper.readTree(response.getContentAsString()).path("data");
+    assertThat(Instant.parse(data.path("collectedAt").asString())).isEqualTo(collectedAt);
+  }
+
+  private void assertRevealAudit(long operatorId, long guestId, Instant viewedAt) {
+    // 전체 열을 조회해 감사 테이블과 레코드에 어떤 값이 저장됐는지 함께 확인한다.
+    var audit = jdbc.queryForMap("SELECT * FROM guest_ip_reveal_audit WHERE guest_id = ?", guestId);
+    assertThat(audit).containsOnlyKeys("id", "actor_operator_id", "actor_role", "guest_id", "reason", "viewed_at")
+        .containsEntry("actor_operator_id", operatorId)
+        .containsEntry("actor_role", OperatorRole.ADMIN.name())
+        .containsEntry("guest_id", guestId)
+        .containsEntry("reason", REVEAL_REASON);
+    assertThat(audit.get("viewed_at")).isInstanceOfSatisfying(Timestamp.class,
+        time -> assertThat(time.toInstant()).isEqualTo(viewedAt));
+  }
+
+  private long revealAuditCount(long guestId) {
+    return jdbc.queryForObject("SELECT count(*) FROM guest_ip_reveal_audit WHERE guest_id = ?",
+        Long.class, guestId);
   }
 
   private String readGuestDetail(MockHttpSession admin, long guestId) throws Exception {
@@ -542,6 +734,9 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   private record StoredIp(String address, Instant collectedAt) {
+  }
+
+  private record CsrfHeader(String name, String token) {
   }
 
   private record PausedWriter(CountDownLatch release, Future<?> worker) implements AutoCloseable {

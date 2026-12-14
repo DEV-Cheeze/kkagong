@@ -77,8 +77,10 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role",
                 "/api/v1/admin/guests/{guestId}/retention",
                 "/api/v1/admin/guests/{guestId}/nickname").hasRole("ADMIN")
+            // 원본 IP 열람 POST에도 관리자 역할과 운영 세션 CSRF 검증을 적용한다.
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/manager-invitations",
-                "/api/v1/admin/guests/{guestId}/nickname/reset").hasRole("ADMIN")
+                "/api/v1/admin/guests/{guestId}/nickname/reset",
+                "/api/v1/admin/guests/{guestId}/last-access-ip/reveal").hasRole("ADMIN")
             // 이용자 목록·상세와 운영 통계 조회는 관리자 세션에 허용한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/guests", "/api/v1/admin/guests/{guestId}",
                 "/api/v1/admin/statistics/realtime", "/api/v1/admin/statistics/focus",
