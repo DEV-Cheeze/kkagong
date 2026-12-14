@@ -16,19 +16,26 @@ import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.servlet.http.Cookie;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.service.GuestRetentionService;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.event.GuestVisitRecorded;
+import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
+import kkagong.be.domain.guest.service.GuestAccessIpCleanupScheduler;
 import kkagong.be.domain.guest.service.GuestService;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -64,7 +71,8 @@ import org.springframework.web.context.request.ServletRequestAttributes;
     "spring.jpa.show-sql=false",
     "kkagong.admin.bootstrap.login-id=",
     "kkagong.admin.bootstrap.password=",
-    "kkagong.guest.expiration-cleanup-cron=-"
+    "kkagong.guest.expiration-cleanup-cron=-",
+    "kkagong.guest.access-ip-cleanup-cron=-"
 })
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 @AutoConfigureMockMvc
@@ -89,6 +97,12 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @Autowired
   private GuestService guestService;
+
+  @Autowired
+  private GuestRetentionService retentionService;
+
+  @Autowired
+  private GuestLastAccessIpRepository lastAccessIps;
 
   @Autowired
   private JdbcTemplate jdbc;
@@ -289,6 +303,53 @@ class GuestLastAccessIpPostgresIntegrationTest {
     }
   }
 
+  @Test
+  @DisplayName("30일이 된 IP부터 삭제하고 보관 기한이 연장된 게스트와 설정은 유지한다")
+  void deletesExpiredIpsIndependentlyOfGuestRetention() throws Exception {
+    var justBeforeExpiry = signUp("IP 만료 직전", IPV4);
+    var exactlyExpired = signUp("IP 만료 경계", IPV6);
+    var extendedGuest = signUp("IP 보관 연장", IPV4);
+    awaitIpWrites();
+
+    LocalDateTime extendedExpiry = LocalDateTime.ofInstant(expiresAt(extendedGuest.guestId()),
+        ZoneId.systemDefault()).plusDays(15);
+    retentionService.extendRetention(1L, OperatorRole.ADMIN, extendedGuest.guestId(),
+        extendedExpiry, "IP 만료 정리 검증");
+    assertThat(expiresAt(extendedGuest.guestId()))
+        .isEqualTo(extendedExpiry.atZone(ZoneId.systemDefault()).toInstant());
+    var guestBeforeCleanup = jdbc.queryForMap("SELECT * FROM guest WHERE guest_id = ?",
+        extendedGuest.guestId());
+    var settingsBeforeCleanup = jdbc.queryForMap("SELECT * FROM guest_setting WHERE guest_id = ?",
+        extendedGuest.guestId());
+
+    // PostgreSQL에 저장할 수 있는 가장 작은 시각 단위로 30일 경계 양쪽을 준비한다.
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant cutoff = now.minus(Duration.ofDays(30));
+    Instant justBefore = cutoff.plus(1, ChronoUnit.MICROS);
+    Instant alreadyExpired = cutoff.minus(1, ChronoUnit.MICROS);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      setIpCollectedAt(justBeforeExpiry.guestId(), justBefore);
+      setIpCollectedAt(exactlyExpired.guestId(), cutoff);
+      setIpCollectedAt(extendedGuest.guestId(), alreadyExpired);
+    });
+
+    new GuestAccessIpCleanupScheduler(lastAccessIps, Clock.fixed(now, ZoneOffset.UTC))
+        .deleteExpiredIps();
+
+    assertThat(storedIps(justBeforeExpiry.guestId())).containsExactly(new StoredIp(IPV4, justBefore));
+    assertThat(storedIps(exactlyExpired.guestId())).isEmpty();
+    assertThat(storedIps(extendedGuest.guestId())).isEmpty();
+    assertThat(jdbc.queryForMap("SELECT * FROM guest WHERE guest_id = ?", extendedGuest.guestId()))
+        .isEqualTo(guestBeforeCleanup);
+    assertThat(jdbc.queryForMap("SELECT * FROM guest_setting WHERE guest_id = ?", extendedGuest.guestId()))
+        .isEqualTo(settingsBeforeCleanup);
+  }
+
+  private void setIpCollectedAt(long guestId, Instant collectedAt) {
+    assertThat(jdbc.update("UPDATE guest_last_access_ip SET collected_at = ? WHERE guest_id = ?",
+        collectedAt.atOffset(ZoneOffset.UTC), guestId)).isEqualTo(1);
+  }
+
   private PausedWriter pauseIpWriter() throws Exception {
     var started = new CountDownLatch(1);
     var release = new CountDownLatch(1);
@@ -327,11 +388,10 @@ class GuestLastAccessIpPostgresIntegrationTest {
         .andExpect(cookie().value(COOKIE_NAME, guest.cookie().getValue()))
         .andReturn().getResponse();
     Instant completedAt = Instant.now();
-    Instant expiresAt = jdbc.queryForObject("SELECT expires_at FROM guest WHERE guest_id = ?",
-        OffsetDateTime.class, guest.guestId()).toInstant();
+    Instant expiration = expiresAt(guest.guestId());
     assertThat((long) response.getCookie(COOKIE_NAME).getMaxAge()).isBetween(
-        Duration.between(completedAt, expiresAt).getSeconds(),
-        Duration.between(startedAt, expiresAt).getSeconds());
+        Duration.between(completedAt, expiration).getSeconds(),
+        Duration.between(startedAt, expiration).getSeconds());
   }
 
   private RequestPostProcessor remoteAddress(String address) {
@@ -361,6 +421,11 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   private Instant lastSeenAt(long guestId) {
     return jdbc.queryForObject("SELECT last_seen_at FROM guest WHERE guest_id = ?",
+        OffsetDateTime.class, guestId).toInstant();
+  }
+
+  private Instant expiresAt(long guestId) {
+    return jdbc.queryForObject("SELECT expires_at FROM guest WHERE guest_id = ?",
         OffsetDateTime.class, guestId).toInstant();
   }
 

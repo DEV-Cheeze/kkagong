@@ -32,4 +32,13 @@ public class GuestLastAccessIpRepository {
         """, Map.of("guestId", guestId, "ipAddress", ipAddress,
         "collectedAt", collectedAt.atOffset(ZoneOffset.UTC)));
   }
+
+  @Transactional
+  public void deleteCollectedThrough(Instant cutoff) {
+    // 삭제문에서 현재 수집 시각을 검사해 정리 중 갱신된 IP를 보존한다.
+    jdbc.update("""
+        DELETE FROM guest_last_access_ip
+        WHERE collected_at <= :cutoff
+        """, Map.of("cutoff", cutoff.atOffset(ZoneOffset.UTC)));
+  }
 }
