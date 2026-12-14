@@ -19,14 +19,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.service.GuestRetentionService;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.guest.service.AuthService;
@@ -97,7 +101,6 @@ class GuestSessionIntegrationTest {
   private static final OffsetDateTime FOCUS_SUMMARY_QUERY_TIME =
       OffsetDateTime.parse("2026-08-03T12:00:00+09:00");
   private static final String COOKIE_NAME = "guestId";
-  private static final int THIRTY_DAYS_IN_SECONDS = 30 * 24 * 60 * 60;
 
   @Autowired
   private MockMvc mockMvc;
@@ -125,6 +128,9 @@ class GuestSessionIntegrationTest {
 
   @Autowired
   private GuestDeletionService guestDeletionService;
+
+  @Autowired
+  private GuestRetentionService guestRetentionService;
 
   @Autowired
   private PlatformTransactionManager transactionManager;
@@ -823,7 +829,8 @@ class GuestSessionIntegrationTest {
         """, guestId);
     Visit otherGuestVisit = visitOf(otherGuestId);
 
-    mockMvc.perform(post(ME_URL).secure(true).cookie(session))
+    Instant requestStartedAt = Instant.now();
+    var response = mockMvc.perform(post(ME_URL).secure(true).cookie(session))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("재방문게스트"))
         .andExpect(jsonPath("$.data.guestProfile.characterType").value("Default_Male"))
@@ -834,7 +841,13 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.data.guestSettings.autoTransition").value(true))
         .andExpect(jsonPath("$.data.guestSettings.shareCurrentTask").value(false))
         .andExpect(cookie().value(COOKIE_NAME, session.getValue()))
-        .andExpect(cookie().maxAge(COOKIE_NAME, THIRTY_DAYS_IN_SECONDS));
+        .andReturn().getResponse();
+    Instant requestCompletedAt = Instant.now();
+    Visit renewed = visitOf(guestId);
+    assertThat(renewed.lastSeenAt()).isAfter(previousVisit);
+    assertThat(renewed.expiresAt()).isEqualTo(renewed.lastSeenAt().plusDays(30));
+    assertRenewedCookieMaxAge(response.getCookie(COOKIE_NAME), renewed.expiresAt(),
+        requestStartedAt, requestCompletedAt);
 
     mockMvc.perform(post(ME_URL).secure(true).cookie(session)
             .param("guestId", otherGuestId.toString()))
@@ -843,12 +856,38 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(45))
         .andExpect(cookie().value(COOKIE_NAME, session.getValue()));
 
-    Visit renewed = visitOf(guestId);
-    assertThat(renewed.lastSeenAt()).isAfter(previousVisit);
-    assertThat(renewed.expiresAt()).isEqualTo(renewed.lastSeenAt().plusDays(30));
     assertThat(guestIdOf("재방문게스트")).isEqualTo(guestId);
     assertThat(visitOf(otherGuestId)).isEqualTo(otherGuestVisit);
     assertThat(jdbcTemplate.queryForObject("select count(*) from guest", Long.class)).isEqualTo(2L);
+  }
+
+  @Test
+  void preservesLongerAdminRetentionWhenRenewingVisitAndCookie() throws Exception {
+    Cookie session = signUp("보관기한연장");
+    Long guestId = guestIdOf("보관기한연장");
+    LocalDateTime previousVisit = LocalDateTime.now().minusDays(10).withNano(0);
+    jdbcTemplate.update("update guest set last_seen_at = ?, expires_at = ? where guest_id = ?",
+        previousVisit, previousVisit.plusDays(30), guestId);
+
+    // 관리자 연장 트랜잭션을 먼저 커밋하고 가입 때 받은 쿠키로 재방문한다.
+    LocalDateTime extendedExpiresAt = previousVisit.plusDays(60);
+    guestRetentionService.extendRetention(1L, OperatorRole.ADMIN, guestId, extendedExpiresAt,
+        "보관 기한 연장");
+
+    Instant requestStartedAt = Instant.now();
+    var response = mockMvc.perform(post(ME_URL).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestProfile.nickname").value("보관기한연장"))
+        .andExpect(cookie().value(COOKIE_NAME, session.getValue()))
+        .andReturn().getResponse();
+    Instant requestCompletedAt = Instant.now();
+
+    Visit renewed = visitOf(guestId);
+    assertThat(renewed.lastSeenAt()).isAfter(previousVisit);
+    assertThat(renewed.expiresAt()).isEqualTo(extendedExpiresAt)
+        .isAfter(renewed.lastSeenAt().plusDays(30));
+    assertRenewedCookieMaxAge(response.getCookie(COOKIE_NAME), extendedExpiresAt,
+        requestStartedAt, requestCompletedAt);
   }
 
   @Test
@@ -1360,6 +1399,15 @@ class GuestSessionIntegrationTest {
         .content("""
             {"nickname":"%s"}
             """.formatted(nickname));
+  }
+
+  private void assertRenewedCookieMaxAge(Cookie cookie, LocalDateTime expiresAt,
+      Instant requestStartedAt, Instant requestCompletedAt) {
+    // 헤더가 만들어진 시각은 요청 시작과 완료 사이이므로 두 경계의 남은 초를 비교한다.
+    Instant expiration = expiresAt.atZone(ZoneId.systemDefault()).toInstant();
+    long maxAge = cookie.getMaxAge();
+    assertThat(maxAge).isBetween(Duration.between(requestCompletedAt, expiration).getSeconds(),
+        Duration.between(requestStartedAt, expiration).getSeconds());
   }
 
   private void changeGuestAfterAuthentication(Cookie session, Consumer<Long> change) {

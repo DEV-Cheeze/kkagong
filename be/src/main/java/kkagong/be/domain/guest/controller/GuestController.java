@@ -3,6 +3,8 @@ package kkagong.be.domain.guest.controller;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.request.AudioSettingsRequest;
@@ -69,9 +71,13 @@ public class GuestController {
       @CookieValue(name = GUEST_TOKEN_COOKIE_NAME, required = false) String token,
       HttpServletResponse response) {
 
-    GuestMeResponse guestMeResponse = guestService.getMeAndRenewVisit(guestId);
-    addGuestCookie(response, token, GUEST_TOKEN_COOKIE_MAX_AGE_SECONDS);
-    return ApiResponse.ok(guestMeResponse);
+    // 방문 갱신 트랜잭션이 커밋된 뒤 최종 만료 시각까지 남은 초를 계산한다.
+    var renewal = guestService.getMeAndRenewVisit(guestId);
+    long remainingSeconds = Duration.between(Instant.now(), renewal.expiresAt()).getSeconds();
+    // 서블릿 쿠키가 표현할 수 있는 Max-Age 범위에서 기존 토큰을 다시 발급한다.
+    int maxAgeSeconds = Math.clamp(remainingSeconds, 0, Integer.MAX_VALUE);
+    addGuestCookie(response, token, maxAgeSeconds);
+    return ApiResponse.ok(renewal.response());
   }
 
   @DeleteMapping("/me")
