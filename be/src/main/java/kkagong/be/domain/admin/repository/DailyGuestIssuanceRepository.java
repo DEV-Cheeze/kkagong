@@ -6,10 +6,13 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface DailyGuestIssuanceRepository extends JpaRepository<DailyGuestIssuance, LocalDate> {
 
-  // 같은 날 여러 가입이 커밋되면 DB에서 기존 합계를 원자적으로 증가시킨다.
+  // 가입 트랜잭션 커밋 후 별도 트랜잭션에서 발급 합계를 원자적으로 증가시킨다.
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   @Modifying
   @Query("""
       INSERT INTO DailyGuestIssuance issuance (statDate, issuedCount)

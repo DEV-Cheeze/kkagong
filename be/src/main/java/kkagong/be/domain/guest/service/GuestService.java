@@ -65,9 +65,8 @@ public class GuestService {
     guestRepository.save(guest);
     guestSettingService.initialize(guest);
 
-    // 가입이 커밋되면 최초 접속 시각의 서울 날짜에 발급을 집계한다.
-    events.publishEvent(new GuestAccessRecorded(toSeoulDate(guest.getLastSeenAt()),
-        GuestAccessRecorded.Type.ISSUANCE));
+    // 가입 발급일은 커밋이 성공한 뒤 집계 단계에서 정한다.
+    events.publishEvent(new GuestAccessRecorded.Issuance());
     return token;
   }
 
@@ -90,7 +89,7 @@ public class GuestService {
     // 서울 날짜가 바뀐 첫 요청만 실제 재방문일에 집계한다.
     LocalDate visitDate = toSeoulDate(now);
     if (visitDate.isAfter(toSeoulDate(previousVisit))) {
-      events.publishEvent(new GuestAccessRecorded(visitDate, GuestAccessRecorded.Type.REVISIT));
+      events.publishEvent(new GuestAccessRecorded.Revisit(visitDate));
     }
     return new GuestMeResponse(guestProfile, guestSettings);
   }

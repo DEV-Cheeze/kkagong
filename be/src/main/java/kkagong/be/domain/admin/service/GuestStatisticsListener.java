@@ -1,12 +1,13 @@
 package kkagong.be.domain.admin.service;
 
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import kkagong.be.domain.admin.repository.DailyGuestIssuanceRepository;
 import kkagong.be.domain.admin.repository.DailyGuestRevisitRepository;
 import kkagong.be.domain.guest.event.GuestAccessRecorded;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -14,16 +15,19 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @RequiredArgsConstructor
 public class GuestStatisticsListener {
 
+  private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
+
   private final DailyGuestIssuanceRepository issuances;
   private final DailyGuestRevisitRepository revisits;
+  private final Clock clock;
 
-  // 가입·재방문이 커밋된 뒤 별도 트랜잭션에서 해당 날짜의 합계만 갱신한다.
+  // 가입은 커밋 직후의 서울 날짜를 사용하고 재방문은 실제 접속일을 사용한다.
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void onGuestAccessRecorded(GuestAccessRecorded event) {
-    switch (event.type()) {
-      case ISSUANCE -> issuances.increment(event.statDate());
-      case REVISIT -> revisits.increment(event.statDate());
+    switch (event) {
+      case GuestAccessRecorded.Issuance issuance ->
+          issuances.increment(LocalDate.ofInstant(clock.instant(), SEOUL_ZONE));
+      case GuestAccessRecorded.Revisit revisit -> revisits.increment(revisit.statDate());
     }
   }
 }

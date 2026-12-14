@@ -3,12 +3,14 @@ package kkagong.be.domain.admin.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import jakarta.servlet.http.Cookie;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -39,6 +41,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -84,6 +87,9 @@ class AdminGuestStatisticsPostgresIntegrationTest {
   @Autowired
   private PlatformTransactionManager transactionManager;
 
+  @MockitoSpyBean(name = "clock")
+  private Clock clock;
+
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
     registry.add("spring.datasource.url", () -> POSTGRES_URL
@@ -96,6 +102,7 @@ class AdminGuestStatisticsPostgresIntegrationTest {
 
   @BeforeEach
   void clearStatisticsAndGuests() {
+    doReturn(ISSUE_AT).when(clock).instant();
     new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
       jdbc.update("DELETE FROM guest");
       jdbc.update("DELETE FROM daily_guest_issuance");
@@ -135,6 +142,26 @@ class AdminGuestStatisticsPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("자정 전에 시작한 가입이 서울 자정에 커밋되면 새 날짜에 한 번 집계한다")
+  void countsSignupOnTheSeoulDateOfCommit() {
+    LocalDateTime startedAt = LocalDateTime.ofInstant(ISSUE_AT, ZoneId.systemDefault());
+    try (var time = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
+      time.when(LocalDateTime::now).thenReturn(startedAt);
+      new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+        guestService.guestSignUp(new GuestSignUpRequest("자정경계가입", null, null));
+        assertThat(issuedOn(ISSUE_DATE)).isZero();
+        assertThat(issuedOn(REVISIT_DATE)).isZero();
+
+        // 가입 요청 시각은 자정 전으로 두고 바깥 트랜잭션의 커밋 시각만 옮긴다.
+        doReturn(SEOUL_MIDNIGHT).when(clock).instant();
+      });
+    }
+
+    assertThat(issuedOn(ISSUE_DATE)).isZero();
+    assertThat(issuedOn(REVISIT_DATE)).isEqualTo(1L);
+  }
+
+  @Test
   @DisplayName("서울 자정 뒤 같은 쿠키의 두 재방문이 게스트 행 잠금에 경합해도 한 건만 집계한다")
   void countsConcurrentRevisitsOnceAfterSeoulMidnight() throws Exception {
     Cookie guestCookie = signUp("동시재방문");
@@ -170,6 +197,21 @@ class AdminGuestStatisticsPostgresIntegrationTest {
     assertThat(revisitsOn(REVISIT_DATE)).isEqualTo(1L);
     assertThat(issuedOn(ISSUE_DATE)).isEqualTo(1L);
     assertVisitRenewal(guestId);
+  }
+
+  @Test
+  @DisplayName("며칠 뒤 돌아온 게스트는 실제 접속일에만 재방문 한 건으로 집계한다")
+  void countsRevisitOnlyOnTheActualDayAfterSeveralDaysAway() throws Exception {
+    Cookie guestCookie = signUp("며칠뒤재방문");
+    LocalDate returnedDate = REVISIT_DATE.plusDays(3);
+    Instant returnedAt = returnedDate.atTime(10, 0).atZone(SEOUL).toInstant();
+
+    revisitAt(guestCookie, returnedAt);
+    revisitAt(guestCookie, returnedAt.plusSeconds(45));
+
+    assertThat(revisitsOn(returnedDate)).isEqualTo(1L);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM daily_guest_revisit", Long.class))
+        .isEqualTo(1L);
   }
 
   @Test

@@ -2,10 +2,11 @@ package kkagong.be.domain.guest.event;
 
 import java.time.LocalDate;
 
-public record GuestAccessRecorded(LocalDate statDate, Type type) {
+public sealed interface GuestAccessRecorded {
 
-  public enum Type {
-    ISSUANCE,
-    REVISIT
+  record Issuance() implements GuestAccessRecorded {
+  }
+
+  record Revisit(LocalDate statDate) implements GuestAccessRecorded {
   }
 }

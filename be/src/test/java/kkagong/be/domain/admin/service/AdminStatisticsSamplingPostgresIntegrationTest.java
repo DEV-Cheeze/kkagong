@@ -24,8 +24,10 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import kkagong.be.domain.admin.entity.ServiceActivitySample;
+import kkagong.be.domain.admin.repository.DailyGuestRevisitRepository;
 import kkagong.be.domain.admin.repository.DailyServiceActivityPeakRepository;
 import kkagong.be.domain.admin.repository.ServiceActivitySampleRepository;
+import kkagong.be.domain.guest.service.SessionTokenGenerator;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import org.flywaydb.core.Flyway;
@@ -57,6 +59,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.messaging.WebSocketStompClient;
@@ -100,7 +104,16 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
   private DailyServiceActivityPeakRepository peaks;
 
   @Autowired
+  private DailyGuestRevisitRepository revisits;
+
+  @Autowired
   private JdbcTemplate jdbc;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private SessionTokenGenerator sessionTokenGenerator;
 
   @Autowired
   private ObjectMapper objectMapper;
@@ -130,6 +143,7 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
   void prepareSampling() {
     samples.deleteAllInBatch();
     peaks.deleteAllInBatch();
+    revisits.deleteAllInBatch();
     stomp.setDefaultHeartbeat(new long[]{0, 0});
   }
 
@@ -164,15 +178,22 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
   }
 
   @Test
-  @DisplayName("열린 방과 고유 접속 게스트를 분당 한 행에 저장하고 같은 분의 첫 표본을 유지한다")
+  @DisplayName("집중시간과 무관하게 고유 게스트를 관측하고 같은 분의 첫 표본을 유지한다")
   void storesUniqueGuestsAndKeepsFirstSampleInSameMinute() throws Exception {
     Instant minute = clock.instant().truncatedTo(ChronoUnit.MINUTES);
     doReturn(minute.plusSeconds(5)).when(clock).instant();
 
     String firstGuest = signUp();
+    String otherGuest = signUp();
+    LocalDate date = LocalDate.ofInstant(minute, SEOUL_ZONE);
+    new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+      saveFocus(firstGuest, date, 599_999L);
+      saveFocus(otherGuest, date, 1_200_000L);
+    });
+
     StompSession firstTab = openTab(firstGuest);
     openTab(firstGuest);
-    StompSession otherGuestTab = openTab(signUp());
+    StompSession otherGuestTab = openTab(otherGuest);
     await().atMost(Duration.ofSeconds(5)).until(() -> sessionRegistry.activeSessionCount() == 3);
     joinRoom(firstTab);
 
@@ -181,6 +202,7 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
         .extracting(ServiceActivitySample::getSampledAt, ServiceActivitySample::getOpenRoomCount,
             ServiceActivitySample::getConnectedGuestCount)
         .containsExactly(tuple(minute, 1, 2L));
+    assertPeak(date, 1, minute, 2, minute);
 
     // 방 하나와 접속 게스트 한 명이 줄어도 같은 분에 저장된 표본은 유지한다.
     assertThat(send(request("/api/v1/rooms/me").header("Cookie", firstGuest).DELETE()).statusCode())
@@ -199,6 +221,7 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
         .extracting(ServiceActivitySample::getSampledAt, ServiceActivitySample::getOpenRoomCount,
             ServiceActivitySample::getConnectedGuestCount)
         .containsExactlyInAnyOrder(tuple(minute, 1, 2L), tuple(nextMinute, 0, 1L));
+    assertPeak(date, 1, minute, 2, minute);
   }
 
   @Test
@@ -292,14 +315,16 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
   }
 
   @Test
-  @DisplayName("서울 자정부터 새 날짜에 집계하고 정확히 90일 된 일별 최고값만 정리한다")
-  void splitsDaysAtSeoulMidnightAndDeletesPeaksAtNinetyDays() {
+  @DisplayName("서울 자정부터 새 날짜에 집계하고 최고값과 재방문은 정확히 90일에 정리한다")
+  void splitsDaysAtSeoulMidnightAndDeletesDailyStatisticsAtNinetyDays() {
     LocalDate date = LocalDate.ofInstant(clock.instant(), SEOUL_ZONE).minusDays(90);
     LocalDate nextDate = date.plusDays(1);
     Instant midnight = nextDate.atStartOfDay(SEOUL_ZONE).toInstant();
     Instant previousSample = midnight.minus(1, ChronoUnit.MINUTES);
     collectAt(midnight.minusMillis(1), 7, 30);
     collectAt(midnight, 2, 4);
+    revisits.increment(date);
+    revisits.increment(nextDate);
 
     assertPeak(date, 7, previousSample, 30, previousSample);
     assertPeak(nextDate, 2, midnight, 4, midnight);
@@ -310,11 +335,22 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
     assertThat(samples.existsById(previousSample)).isFalse();
     samplingScheduler.deleteExpiredDailyStatistics();
     assertPeak(date, 7, previousSample, 30, previousSample);
+    assertThat(revisits.existsById(date)).isTrue();
 
     doReturn(cutoff).when(clock).instant();
     samplingScheduler.deleteExpiredDailyStatistics();
     assertThat(peaks.existsById(date)).isFalse();
+    assertThat(revisits.existsById(date)).isFalse();
     assertPeak(nextDate, 2, midnight, 4, midnight);
+    assertThat(revisits.existsById(nextDate)).isTrue();
+  }
+
+  private void saveFocus(String guestCookie, LocalDate date, long focusMs) {
+    String tokenHash = sessionTokenGenerator.hashForLookup(guestCookie.substring("guestId=".length()));
+    assertThat(jdbc.update("""
+        INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms)
+        SELECT guest_id, ?, ? FROM guest WHERE auth_token_hash = ?
+        """, date, focusMs, tokenHash)).isEqualTo(1);
   }
 
   private void assertPeak(LocalDate date, int rooms, Instant roomAt, long guests, Instant guestAt) {

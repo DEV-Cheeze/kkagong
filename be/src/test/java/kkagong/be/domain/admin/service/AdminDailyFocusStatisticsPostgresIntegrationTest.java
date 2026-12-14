@@ -2,15 +2,20 @@ package kkagong.be.domain.admin.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mockStatic;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -27,6 +32,7 @@ import kkagong.be.domain.guest.service.ChunkWriter;
 import kkagong.be.domain.guest.service.FocusSettlementScheduler;
 import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.GuestDeletionService;
+import kkagong.be.domain.guest.service.GuestExpirationScheduler;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -71,6 +77,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest(properties = {
     "spring.jpa.show-sql=false",
     "spring.datasource.hikari.connection-init-sql=SET lock_timeout TO '1s'",
+    "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.admin.bootstrap.login-id=focus-statistics-admin",
     "kkagong.admin.bootstrap.password=focus-statistics-test-password"
 })
@@ -92,6 +99,7 @@ class AdminDailyFocusStatisticsPostgresIntegrationTest {
   private static final String SCHEMA = "focus_stats_" + UUID.randomUUID().toString().replace("-", "");
   private static final String AUTH_PATH = "/api/v1/admin/auth";
   private static final String FOCUS_PATH = "/api/v1/admin/statistics/focus";
+  private static final String PERIOD_PATH = "/api/v1/admin/statistics/period";
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
   private static final LocalDate TODAY = LocalDate.of(2026, 12, 15);
   private static final LocalDate YESTERDAY = TODAY.minusDays(1);
@@ -122,6 +130,9 @@ class AdminDailyFocusStatisticsPostgresIntegrationTest {
 
   @Autowired
   private GuestDeletionService guestDeletion;
+
+  @Autowired
+  private GuestExpirationScheduler expirationScheduler;
 
   @Autowired
   private DailyFocusStatisticsRepository dailyStatistics;
@@ -171,8 +182,13 @@ class AdminDailyFocusStatisticsPostgresIntegrationTest {
   }
 
   @BeforeEach
-  void clearFinalizedStatistics() {
-    dailyStatistics.deleteAllInBatch();
+  void clearStatistics() {
+    new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+      dailyStatistics.deleteAllInBatch();
+      jdbc.update("DELETE FROM daily_guest_issuance");
+      jdbc.update("DELETE FROM daily_guest_revisit");
+      jdbc.update("DELETE FROM daily_service_activity_peak");
+    });
   }
 
   @AfterEach
@@ -333,6 +349,182 @@ class AdminDailyFocusStatisticsPostgresIntegrationTest {
     assertThat(storedFocusMs(new DailyFocusId(guestId, oldestDate))).isEqualTo(600_000L);
     assertThat(readFocus(oldestDate).path("status").asString()).isEqualTo("NO_DATA");
     assertFinalized(newerDate, 900_000L, MIDNIGHT.minusMillis(1));
+  }
+
+  @Test
+  @DisplayName("V14 PostgreSQL에서 조회·비교 기간을 각각 주·월 단위로 집계한다")
+  void queriesWeeklyAndMonthlyStatisticsWithinEachPeriod() throws Exception {
+    LocalDate from = LocalDate.of(2026, 11, 29);
+    LocalDate monday = from.plusDays(1);
+    LocalDate monthStart = monday.plusDays(1);
+    LocalDate to = monthStart.plusDays(1);
+    Instant now = seoulTime(to, 12);
+    doReturn(now).when(clock).instant();
+
+    Instant mondayPeakAt = seoulTime(monday, 11);
+    Instant monthPeakAt = seoulTime(monthStart, 10);
+    new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+      // 조회 범위 밖 발급분은 종료일까지의 누적값과 기간 내 발급 합계를 구분하는 데 사용한다.
+      saveIssuance(from.minusDays(20), 9);
+      saveIssuance(to.plusDays(1), 100);
+      savePeriodActivity(from.minusDays(1), 3, 2, 1, 5, seoulTime(from.minusDays(1), 9));
+      savePeriodActivity(from, 5, 1, 4, 12, seoulTime(from, 10));
+      savePeriodActivity(monday, 7, 0, 7, 22, mondayPeakAt);
+      savePeriodActivity(monthStart, 11, 6, 6, 22, monthPeakAt);
+      saveIssuance(to, 2);
+      saveFinalizedFocus(monday, 1, 600_000L);
+      saveFinalizedFocus(monthStart, 3, 5_400_000L);
+    });
+
+    // 마감한 날짜들과 함께 조회할 오늘의 DB 반영분을 저장한다.
+    Instant todayAsOf = now.minusSeconds(30);
+    saveFocus(createGuest(), to, 600_000L, todayAsOf);
+
+    var weekly = readPeriod(from, to, "WEEK");
+    var weeks = weekly.path("current").path("buckets");
+    assertThat(weeks.size()).isEqualTo(2);
+    assertBucket(weeks.path(0), from, from, 5, 1.0);
+    var lastWeek = weeks.path(1);
+    assertBucket(lastWeek, monday, to, 20, 3.0);
+    assertThat(lastWeek.path("activityPeak").path("openRoomCount").asInt()).isEqualTo(7);
+    assertThat(lastWeek.path("activityPeak").path("connectedGuestCount").asLong()).isEqualTo(22);
+    assertThat(Instant.parse(lastWeek.path("activityPeak").path("openRoomAt").asString()))
+        .isEqualTo(mondayPeakAt);
+    assertThat(Instant.parse(lastWeek.path("activityPeak").path("connectedGuestAt").asString()))
+        .isEqualTo(mondayPeakAt);
+    assertBucketFocus(lastWeek, 5.0 / 3, 6_600_000L, 1_320_000.0, todayAsOf);
+
+    var monthly = readPeriod(from, to, "MONTH");
+    var months = monthly.path("current").path("buckets");
+    assertThat(months.size()).isEqualTo(2);
+    assertBucket(months.path(0), from, monday, 12, 0.5);
+    var lastMonth = months.path(1);
+    assertBucket(lastMonth, monthStart, to, 13, 6.0);
+    assertThat(lastMonth.path("activityPeak").path("openRoomCount").asInt()).isEqualTo(6);
+    assertThat(lastMonth.path("activityPeak").path("connectedGuestCount").asLong()).isEqualTo(22);
+    assertThat(Instant.parse(lastMonth.path("activityPeak").path("openRoomAt").asString()))
+        .isEqualTo(monthPeakAt);
+    assertThat(Instant.parse(lastMonth.path("activityPeak").path("connectedGuestAt").asString()))
+        .isEqualTo(monthPeakAt);
+    assertBucketFocus(lastMonth, 2.0, 6_000_000L, 1_500_000.0, todayAsOf);
+
+    for (var period : List.of(weekly, monthly)) {
+      var previous = period.path("previous").path("buckets");
+      assertThat(previous.size()).isEqualTo(1);
+      assertBucket(previous.path(0), from.minusDays(4), from.minusDays(1), 3, 2.0);
+      assertCumulativeIssuances(period, 37, 12);
+    }
+  }
+
+  @Test
+  @DisplayName("실제 PostgreSQL에서 게스트 삭제·만료 정리와 90일 통계 정리 이후 발급 이력을 유지한다")
+  void keepsCumulativeIssuancesAfterDeletionExpirationAndStatisticsCleanup() throws Exception {
+    LocalDate issueDate = TODAY.minusDays(100);
+    Instant issueTime = seoulTime(issueDate, 12);
+    LocalDateTime issuedAt = LocalDateTime.ofInstant(issueTime, ZoneId.systemDefault());
+    LocalDateTime expiredAt = issuedAt.plusDays(31);
+    assertCumulativeIssuances(readPeriod(YESTERDAY, TODAY, "DAY"), 0, 0);
+
+    try (var time = mockStatic(LocalDateTime.class, CALLS_REAL_METHODS)) {
+      time.when(LocalDateTime::now).thenReturn(issuedAt);
+      doReturn(issueTime).when(clock).instant();
+      var deleted = signUpGuest("누적삭제");
+      var expired = signUpGuest("누적만료");
+      doReturn(NOW).when(clock).instant();
+      assertCumulativeIssuances(readPeriod(YESTERDAY, TODAY, "DAY"), 2, 2);
+
+      // 실제 자료 삭제 API가 게스트와 설정을 함께 정리해도 발급 이력은 유지한다.
+      mvc.perform(delete("/api/v1/guests/me").cookie(deleted.cookie()))
+          .andExpect(status().isNoContent());
+      assertThat(guests.existsById(deleted.id())).isFalse();
+      assertThat(guests.existsById(expired.id())).isTrue();
+      assertCumulativeIssuances(readPeriod(YESTERDAY, TODAY, "WEEK"), 2, 2);
+
+      time.when(LocalDateTime::now).thenReturn(expiredAt);
+      expirationScheduler.deleteExpiredGuests();
+      assertThat(guests.existsById(expired.id())).isFalse();
+    }
+
+    // 90일 보관 기한을 지난 날짜에도 발급 합계는 계속 보관한다.
+    statisticsCleanup.deleteExpiredDailyStatistics();
+    assertThat(jdbc.queryForObject("SELECT issued_count FROM daily_guest_issuance WHERE stat_date = ?",
+        Long.class, issueDate)).isEqualTo(2L);
+    assertCumulativeIssuances(readPeriod(YESTERDAY, TODAY, "MONTH"), 2, 2);
+  }
+
+  private JsonNode readPeriod(LocalDate from, LocalDate to, String unit) throws Exception {
+    var result = mvc.perform(get(PERIOD_PATH).session(adminSession)
+            .param("from", from.toString()).param("to", to.toString()).param("unit", unit))
+        .andExpect(status().isOk()).andReturn();
+    return objectMapper.readTree(result.getResponse().getContentAsString()).path("data");
+  }
+
+  private void saveIssuance(LocalDate date, long count) {
+    jdbc.update("INSERT INTO daily_guest_issuance (stat_date, issued_count) VALUES (?, ?)", date, count);
+  }
+
+  private void savePeriodActivity(LocalDate date, long issued, long revisits,
+      int rooms, long guests, Instant sampledAt) {
+    saveIssuance(date, issued);
+    jdbc.update("INSERT INTO daily_guest_revisit (stat_date, revisit_count) VALUES (?, ?)", date, revisits);
+    var observation = sampledAt.atOffset(ZoneOffset.UTC);
+    jdbc.update("""
+        INSERT INTO daily_service_activity_peak
+          (stat_date, peak_open_room_count, peak_open_room_at,
+           peak_connected_guest_count, peak_connected_guest_at)
+        VALUES (?, ?, ?, ?, ?)
+        """, date, rooms, observation, guests, observation);
+  }
+
+  private void saveFinalizedFocus(LocalDate date, long qualifiedGuests, long focusMs) {
+    jdbc.update("""
+        INSERT INTO daily_focus_statistics
+          (stat_date, qualified_guest_count, total_focus_ms, as_of, finalized_at)
+        VALUES (?, ?, ?, ?, ?)
+        """, date, qualifiedGuests, focusMs, seoulTime(date, 22).atOffset(ZoneOffset.UTC),
+        seoulTime(date.plusDays(1), 0).atOffset(ZoneOffset.UTC));
+  }
+
+  private void assertBucket(JsonNode bucket, LocalDate from, LocalDate to, long issued, double revisits) {
+    assertThat(bucket.path("from").asString()).isEqualTo(from.toString());
+    assertThat(bucket.path("to").asString()).isEqualTo(to.toString());
+    assertThat(bucket.path("issuedCount").asLong()).isEqualTo(issued);
+    assertThat(bucket.path("averageDailyRevisitCount").asDouble()).isEqualTo(revisits);
+  }
+
+  private void assertBucketFocus(JsonNode bucket, double averageGuests, long totalFocusMs,
+      double averageFocusMs, Instant asOf) {
+    assertThat(bucket.path("status").asString()).isEqualTo("IN_PROGRESS");
+    var focus = bucket.path("focus");
+    assertThat(focus.path("averageDailyQualifiedGuestCount").asDouble()).isEqualTo(averageGuests);
+    assertThat(focus.path("totalFocusMs").asLong()).isEqualTo(totalFocusMs);
+    assertThat(focus.path("averageFocusMs").asDouble()).isEqualTo(averageFocusMs);
+    assertThat(Instant.parse(focus.path("asOf").asString())).isEqualTo(asOf);
+  }
+
+  private void assertCumulativeIssuances(JsonNode data, long current, long previous) {
+    var currentCount = data.path("current").path("cumulativeIssuedCount");
+    var previousCount = data.path("previous").path("cumulativeIssuedCount");
+    assertThat(currentCount.isIntegralNumber()).isTrue();
+    assertThat(currentCount.asLong()).isEqualTo(current);
+    assertThat(previousCount.isIntegralNumber()).isTrue();
+    assertThat(previousCount.asLong()).isEqualTo(previous);
+  }
+
+  private TestGuest signUpGuest(String nickname) throws Exception {
+    var result = mvc.perform(post("/api/v1/guests/signup").contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(Map.of("nickname", nickname))))
+        .andExpect(status().isNoContent()).andReturn();
+    long id = jdbc.queryForObject("SELECT guest_id FROM guest WHERE nickname = ?", Long.class, nickname);
+    testGuestIds.add(id);
+    return new TestGuest(id, result.getResponse().getCookie("guestId"));
+  }
+
+  private record TestGuest(long id, Cookie cookie) {
+  }
+
+  private static Instant seoulTime(LocalDate date, int hour) {
+    return date.atTime(hour, 0).atZone(SEOUL).toInstant();
   }
 
   private long createGuest() {
