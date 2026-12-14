@@ -13,6 +13,7 @@ import jakarta.persistence.OneToOne;
 import jakarta.persistence.SequenceGenerator;
 import jakarta.persistence.Table;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import kkagong.be.domain.guest.enums.CharacterType;
@@ -93,6 +94,15 @@ public class Guest extends BaseEntity {
 
   public void assignToken(String authTokenHash) {
     this.authTokenHash = authTokenHash;
+  }
+
+  public void extendRetentionTo(LocalDateTime requestedExpiresAt) {
+    // DB에 저장되는 마이크로초 단위로 비교해 실제 만료 시각이 늘어난 경우만 반영한다.
+    LocalDateTime newExpiresAt = requestedExpiresAt.truncatedTo(ChronoUnit.MICROS);
+    if (!newExpiresAt.isAfter(expiresAt)) {
+      throw new ErrorException(ErrorCode.INVALID_GUEST_RETENTION_EXTENSION);
+    }
+    this.expiresAt = newExpiresAt;
   }
 
   private static String validateNickname(String nickname) {

@@ -17,10 +17,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.UUID;
+import kkagong.be.domain.admin.entity.GuestRetentionAudit;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.entity.OperatorRoleAudit;
 import kkagong.be.domain.admin.enums.GuestRole;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.GuestRetentionAuditRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.admin.repository.OperatorRoleAuditRepository;
 import kkagong.be.domain.guest.entity.Guest;
@@ -93,6 +95,9 @@ class AdminAuthIntegrationTest {
 
   @Autowired
   private OperatorRoleAuditRepository roleAudits;
+
+  @Autowired
+  private GuestRetentionAuditRepository retentionAudits;
 
   @Autowired
   private GuestRepository guestRepository;
@@ -554,6 +559,112 @@ class AdminAuthIntegrationTest {
   }
 
   @Test
+  @DisplayName("관리자가 보관 기한을 연장하면 사유와 전후 시각을 함께 저장한다")
+  void adminCanExtendRetentionAndStoresAudit() throws Exception {
+    long guestId = createGuest();
+    Guest before = guestRepository.findById(guestId).orElseThrow();
+    LocalDateTime newExpiresAt = before.getExpiresAt().plusDays(15);
+    var admin = loginWithCsrf(LOGIN_ID);
+
+    var response = extendRetention(admin, guestId, newExpiresAt, "  보관 기한 연장 요청  ");
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("guestId").asLong()).isEqualTo(guestId);
+    assertThat(LocalDateTime.parse(data.path("expiresAt").asString())).isEqualTo(newExpiresAt);
+
+    Guest after = guestRepository.findById(guestId).orElseThrow();
+    assertThat(after.getExpiresAt()).isEqualTo(newExpiresAt);
+    assertThat(after.getLastSeenAt()).isEqualTo(before.getLastSeenAt());
+    assertThat(retentionAuditsFor(guestId))
+        .extracting(GuestRetentionAudit::getActorOperatorId, GuestRetentionAudit::getActorRole,
+            GuestRetentionAudit::getPreviousExpiresAt, GuestRetentionAudit::getNewExpiresAt,
+            GuestRetentionAudit::getReason)
+        .containsExactly(tuple(operatorId, OperatorRole.ADMIN, before.getExpiresAt(), newExpiresAt,
+            "보관 기한 연장 요청"));
+  }
+
+  @Test
+  @DisplayName("매니저는 유효한 CSRF 토큰으로도 보관 기한을 연장할 수 없다")
+  void managerCannotExtendRetention() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    var manager = loginWithCsrf(provisionManagerCredentials(managerId));
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+
+    assertError(extendRetention(manager, guestId, previousExpiresAt.plusDays(15), "연장 요청"), 403);
+
+    assertNoRetentionChange(guestId, previousExpiresAt);
+  }
+
+  @Test
+  @DisplayName("보관 기한 연장 요청의 CSRF 토큰이 누락되거나 불일치하면 403을 반환한다")
+  void retentionExtensionRequiresMatchingCsrfToken() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var otherSession = newCsrfSession();
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+    LocalDateTime newExpiresAt = previousExpiresAt.plusDays(15);
+
+    assertError(extendRetention(new CsrfSession(admin.cookie(), null), guestId, newExpiresAt,
+        "연장 요청"), 403);
+    assertError(extendRetention(new CsrfSession(admin.cookie(), otherSession.token()), guestId,
+        newExpiresAt, "연장 요청"), 403);
+
+    assertNoRetentionChange(guestId, previousExpiresAt);
+  }
+
+  @Test
+  @DisplayName("기존과 같거나 이른 만료 시각으로 요청하면 400을 반환한다")
+  void rejectsRetentionExpirationThatDoesNotExtend() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+
+    assertError(extendRetention(admin, guestId, previousExpiresAt, "같은 기한 요청"), 400);
+    assertError(extendRetention(admin, guestId, previousExpiresAt.minusSeconds(1), "이른 기한 요청"),
+        400);
+    // 마이크로초 단위로 저장하면 기존과 같은 시각도 거부한다.
+    assertError(extendRetention(admin, guestId, previousExpiresAt.plusNanos(1), "미세한 연장 요청"),
+        400);
+
+    assertNoRetentionChange(guestId, previousExpiresAt);
+  }
+
+  @Test
+  @DisplayName("없는 게스트의 보관 기한을 연장하면 404를 반환한다")
+  void retentionExtensionReturnsNotFoundForMissingGuest() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long missingGuestId = Long.MAX_VALUE;
+
+    assertError(extendRetention(admin, missingGuestId, LocalDateTime.now().plusDays(45), "연장 요청"),
+        404);
+    assertThat(retentionAuditsFor(missingGuestId)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("보관 기한 연장 감사 이력의 INSERT가 실패하면 만료 시각도 롤백된다")
+  void failedRetentionAuditInsertRollsBackExpiration() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+
+    // 대상 게스트의 감사 INSERT만 실패하도록 실제 DB 제약을 건다.
+    jdbcTemplate.execute("""
+        ALTER TABLE guest_retention_audit ADD CONSTRAINT test_reject_retention_audit
+        CHECK (guest_id <> %d)
+        """.formatted(guestId));
+    try {
+      assertError(extendRetention(admin, guestId, previousExpiresAt.plusDays(15), "연장 요청"), 500);
+
+      assertNoRetentionChange(guestId, previousExpiresAt);
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE guest_retention_audit DROP CONSTRAINT test_reject_retention_audit");
+    }
+  }
+
+  @Test
   @DisplayName("관리자만 매니저 초대를 발급할 수 있고 DB에는 코드 해시가 저장된다")
   void onlyAdminCanIssueInvitationAndStoresCodeHash() throws Exception {
     var admin = loginWithCsrf(LOGIN_ID);
@@ -764,6 +875,12 @@ class AdminAuthIntegrationTest {
         .toList();
   }
 
+  private List<GuestRetentionAudit> retentionAuditsFor(long guestId) {
+    return retentionAudits.findAll().stream()
+        .filter(audit -> audit.getGuestId().equals(guestId))
+        .toList();
+  }
+
   private CsrfSession loginWithCsrf(String loginId) throws Exception {
     String cookie = loginAsOperator(loginId);
     return new CsrfSession(cookie, csrfTokenFor(cookie));
@@ -843,6 +960,19 @@ class AdminAuthIntegrationTest {
         .header("Cookie", session.cookie())
         .header(CSRF_HEADER, session.token())
         .method("PATCH", HttpRequest.BodyPublishers.ofString(body)));
+  }
+
+  private HttpResponse<String> extendRetention(CsrfSession session, long guestId,
+      LocalDateTime expiresAt, String reason) throws Exception {
+    String body = objectMapper.writeValueAsString(Map.of("expiresAt", expiresAt, "reason", reason));
+    var request = request(GUESTS_PATH + "/" + guestId + "/retention")
+        .header("Content-Type", "application/json")
+        .header("Cookie", session.cookie())
+        .method("PATCH", HttpRequest.BodyPublishers.ofString(body));
+    if (session.token() != null) {
+      request.header(CSRF_HEADER, session.token());
+    }
+    return send(request);
   }
 
   private HttpResponse<String> requestInvitation(CsrfSession session, long guestId) throws Exception {
@@ -937,6 +1067,11 @@ class AdminAuthIntegrationTest {
   private void assertError(HttpResponse<String> response, int status) {
     assertThat(response.statusCode()).isEqualTo(status);
     assertThat(objectMapper.readTree(response.body()).path("code").asInt()).isEqualTo(status);
+  }
+
+  private void assertNoRetentionChange(long guestId, LocalDateTime previousExpiresAt) {
+    assertThat(guestRepository.findExpiresAtByGuestId(guestId)).contains(previousExpiresAt);
+    assertThat(retentionAuditsFor(guestId)).isEmpty();
   }
 
   private void assertGuestPage(JsonNode data, int page, int size, long totalElements, int totalPages,
