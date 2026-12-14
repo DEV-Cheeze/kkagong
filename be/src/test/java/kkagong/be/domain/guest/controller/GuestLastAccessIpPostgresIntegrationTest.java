@@ -4,8 +4,10 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
@@ -26,6 +28,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
@@ -53,10 +56,12 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -65,12 +70,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
 @SpringBootTest(properties = {
     "spring.jpa.show-sql=false",
-    "kkagong.admin.bootstrap.login-id=",
-    "kkagong.admin.bootstrap.password=",
     "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.guest.access-ip-cleanup-cron=-"
 })
@@ -87,6 +91,10 @@ class GuestLastAccessIpPostgresIntegrationTest {
   private static final String SCHEMA = "guest_access_ip_" + UUID.randomUUID().toString().replace("-", "");
   private static final String SIGNUP_PATH = "/api/v1/guests/signup";
   private static final String ME_PATH = "/api/v1/guests/me";
+  private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
+  private static final String ADMIN_GUESTS_PATH = "/api/v1/admin/guests";
+  private static final String ADMIN_LOGIN_ID = "access-ip-detail-admin";
+  private static final String ADMIN_PASSWORD = "access-ip-detail-test-password";
   private static final String COOKIE_NAME = "guestId";
   private static final String IPV4 = "192.0.2.17";
   private static final String IPV6 = "2001:db8::17";
@@ -123,12 +131,20 @@ class GuestLastAccessIpPostgresIntegrationTest {
   @Autowired
   private MeterRegistry meters;
 
+  @Autowired
+  private ObjectMapper objectMapper;
+
+  @MockitoSpyBean(name = "clock")
+  private Clock clock;
+
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
     registry.add("spring.datasource.url", GuestLastAccessIpPostgresIntegrationTest::jdbcUrl);
     registry.add("spring.datasource.username", () -> POSTGRES_USER);
     registry.add("spring.datasource.password", () -> POSTGRES_PASSWORD);
     registry.add("spring.flyway.schemas", () -> SCHEMA);
+    registry.add("kkagong.admin.bootstrap.login-id", () -> ADMIN_LOGIN_ID);
+    registry.add("kkagong.admin.bootstrap.password", () -> ADMIN_PASSWORD);
   }
 
   @AfterEach
@@ -343,6 +359,84 @@ class GuestLastAccessIpPostgresIntegrationTest {
         .isEqualTo(guestBeforeCleanup);
     assertThat(jdbc.queryForMap("SELECT * FROM guest_setting WHERE guest_id = ?", extendedGuest.guestId()))
         .isEqualTo(settingsBeforeCleanup);
+  }
+
+  @Test
+  @DisplayName("관리자 상세는 IPv4와 IPv6를 마스킹하고 수집 시각을 반환한다")
+  void showsMaskedIpv4AndIpv6InAdminGuestDetail() throws Exception {
+    String ipv6Address = "2001:db8:abcd:1234::5678";
+    var ipv4Guest = signUp("IPv4 상세", IPV4);
+    var ipv6Guest = signUp("IPv6 상세", ipv6Address);
+    awaitIpWrites();
+    var admin = loginAsAdministrator();
+
+    assertMaskedIp(admin, ipv4Guest, IPV4, "192.0.2.0/24", lastSeenAt(ipv4Guest.guestId()));
+    assertMaskedIp(admin, ipv6Guest, ipv6Address, "2001:db8:abcd::/48", lastSeenAt(ipv6Guest.guestId()));
+  }
+
+  @Test
+  @DisplayName("관리자 상세에서 기록이 없거나 30일 이상 지난 IP는 null을 반환한다")
+  void hidesMissingAndExpiredIpsInAdminGuestDetail() throws Exception {
+    var withoutIp = signUp("IP 기록 없음", "");
+    var justBeforeExpiry = signUp("IP 표시 경계", IPV4);
+    var exactlyExpired = signUp("IP 조회 경계", IPV4);
+    var alreadyExpired = signUp("IP 조회 만료", IPV6);
+    awaitIpWrites();
+    var admin = loginAsAdministrator();
+
+    // 만료 정리 배치를 끈 상태에서 조회 시계와 수집 시각을 마이크로초 단위로 맞춘다.
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant cutoff = now.minus(Duration.ofDays(30));
+    Instant justBefore = cutoff.plus(1, ChronoUnit.MICROS);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      setIpCollectedAt(justBeforeExpiry.guestId(), justBefore);
+      setIpCollectedAt(exactlyExpired.guestId(), cutoff);
+      setIpCollectedAt(alreadyExpired.guestId(), cutoff.minus(1, ChronoUnit.MICROS));
+    });
+    doReturn(now).when(clock).instant();
+
+    assertThat(storedIps(withoutIp.guestId())).isEmpty();
+    assertNullIp(admin, withoutIp);
+    assertMaskedIp(admin, justBeforeExpiry, IPV4, "192.0.2.0/24", justBefore);
+    assertNullIp(admin, exactlyExpired);
+    assertNullIp(admin, alreadyExpired);
+    assertThat(storedIps(exactlyExpired.guestId())).containsExactly(new StoredIp(IPV4, cutoff));
+    assertThat(storedIps(alreadyExpired.guestId())).hasSize(1);
+  }
+
+  private MockHttpSession loginAsAdministrator() throws Exception {
+    var csrfResult = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true))
+        .andExpect(status().isOk()).andReturn();
+    var csrf = objectMapper.readTree(csrfResult.getResponse().getContentAsString()).path("data");
+    var session = (MockHttpSession) csrfResult.getRequest().getSession(false);
+    var login = mvc.perform(post(ADMIN_AUTH_PATH + "/login").secure(true).session(session)
+            .header(csrf.path("headerName").asString(), csrf.path("token").asString())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(Map.of(
+                "loginId", ADMIN_LOGIN_ID, "password", ADMIN_PASSWORD))))
+        .andExpect(status().isNoContent()).andReturn();
+    return (MockHttpSession) login.getRequest().getSession(false);
+  }
+
+  private String readGuestDetail(MockHttpSession admin, long guestId) throws Exception {
+    return mvc.perform(get(ADMIN_GUESTS_PATH + "/{guestId}", guestId).secure(true).session(admin))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+  }
+
+  private void assertMaskedIp(MockHttpSession admin, GuestSession guest, String rawIp,
+      String maskedIp, Instant collectedAt) throws Exception {
+    String response = readGuestDetail(admin, guest.guestId());
+    assertThat(response).doesNotContain(rawIp);
+    var ip = objectMapper.readTree(response).path("data").path("lastAccessIp");
+    assertThat(ip.size()).isEqualTo(2);
+    assertThat(ip.path("maskedIp").asString()).isEqualTo(maskedIp);
+    assertThat(Instant.parse(ip.path("collectedAt").asString())).isEqualTo(collectedAt);
+  }
+
+  private void assertNullIp(MockHttpSession admin, GuestSession guest) throws Exception {
+    String response = readGuestDetail(admin, guest.guestId());
+    assertThat(objectMapper.readTree(response).path("data").path("lastAccessIp").isNull())
+        .as("%s 게스트의 lastAccessIp", guest.nickname()).isTrue();
   }
 
   private void setIpCollectedAt(long guestId, Instant collectedAt) {

@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse;
@@ -17,6 +18,7 @@ import kkagong.be.domain.admin.repository.AdminGuestQueryRepository.GuestListRow
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
+import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.guest.service.InMemoryVisitStore.PendingDailyFocus;
 import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
@@ -41,6 +43,7 @@ public class AdminGuestService {
   private final RoomService roomService;
   private final InMemoryTimerStore timerStore;
   private final Clock clock;
+  private final Optional<GuestLastAccessIpRepository> lastAccessIps;
 
   @Transactional(readOnly = true)
   public AdminGuestListResponse getGuests(String nickname, Long guestId, int page, int size) {
@@ -73,8 +76,13 @@ public class AdminGuestService {
     var timer = PublicTimer.from(timerStore.find(guestId).orElse(null), guest.getFocusMinutes(),
         clock.instant());
 
+    // 유효한 최신 IP가 조회되면 마스킹된 주소와 수집 시각을 함께 반환한다.
+    var lastAccessIp = lastAccessIps
+        .flatMap(repository -> repository.findCurrentMaskedIp(guestId, clock.instant()))
+        .orElse(null);
+
     return new AdminGuestDetailResponse(guest.getGuestId(), profile, roleOf(guest),
-        guest.getCreatedAt(), guest.getLastSeenAt(), guest.getExpiresAt(), membership, timer,
+        guest.getCreatedAt(), guest.getLastSeenAt(), lastAccessIp, guest.getExpiresAt(), membership, timer,
         dailyFocus);
   }
 
