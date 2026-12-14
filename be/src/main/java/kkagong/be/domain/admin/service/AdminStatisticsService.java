@@ -34,9 +34,9 @@ import kkagong.be.domain.admin.repository.DailyGuestRevisitRepository;
 import kkagong.be.domain.admin.repository.DailyServiceActivityPeakRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
-import kkagong.be.global.metrics.RecentGuestActivity;
 import kkagong.be.global.metrics.RecentHttpResponseTimes;
 import kkagong.be.global.room.RoomManager;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,7 +48,7 @@ public class AdminStatisticsService {
   private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
   private static final int MAX_PERIOD_DAYS = 30;
 
-  private final RecentGuestActivity guestActivity;
+  private final GuestStompSessionRegistry guestSessions;
   private final RoomManager roomManager;
   private final RecentHttpResponseTimes httpResponseTimes;
   private final DailyGuestIssuanceRepository issuances;
@@ -59,8 +59,8 @@ public class AdminStatisticsService {
 
   public AdminRealtimeStatisticsResponse getRealtime() {
     Instant measuredAt = clock.instant();
-    // 조회 기준 시각 전 2분 창에서 정상 신호를 보낸 고유 게스트를 센다.
-    long activeGuestCount = guestActivity.activeGuestCount(measuredAt);
+    // 기간 표본과 같은 기준으로 현재 유효한 STOMP 연결이 있는 게스트를 센다.
+    long activeGuestCount = guestSessions.connectedGuestCount(measuredAt);
     // 현재 열린 방은 기존 방 관리자의 집계값을 사용한다.
     int openRoomCount = roomManager.activeRoomCount();
     // 완료된 HTTP 요청의 최근 1시간 평균을 밀리초로 반환한다.

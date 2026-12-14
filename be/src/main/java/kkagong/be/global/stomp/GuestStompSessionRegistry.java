@@ -16,7 +16,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import kkagong.be.domain.guest.repository.GuestRepository;
-import kkagong.be.global.metrics.RecentGuestActivity;
 import kkagong.be.global.stomp.event.FirstGuestSessionConnected;
 import kkagong.be.global.stomp.event.LastGuestSessionDisconnected;
 import lombok.RequiredArgsConstructor;
@@ -57,7 +56,6 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
   private final Clock clock;
   private final GuestRepository guestRepository;
   private final RoomSubscriptionInterceptor roomSubscriptions;
-  private final RecentGuestActivity guestActivity;
   private final ConcurrentMap<Long, Map<String, SessionActivity>> sessionsByGuestId =
       new ConcurrentHashMap<>();
   private final ConcurrentMap<Long, Map<String, WebSocketSession>> socketsByGuestId =
@@ -128,8 +126,6 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
           roomSubscriptions.removeSubscriptions(sessionId);
         });
       }
-      // 게스트 인증을 폐기할 때 최근 정상 신호도 같은 게스트 락에서 제거한다.
-      guestActivity.remove(id);
       return null;
     });
 
@@ -223,9 +219,7 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       if (attributes.getAttribute(DISCONNECTED_ATTRIBUTE) == null
           && attributes.getAttribute(REVOKED_ATTRIBUTE) == null) {
         boolean firstActiveSession = activeSessions.isEmpty();
-        if (activeSessions.putIfAbsent(sessionId, new SessionActivity(attributes, now)) == null) {
-          guestActivity.record(id, now);
-        }
+        activeSessions.putIfAbsent(sessionId, new SessionActivity(attributes, now));
         if (firstActiveSession) {
           // CONNECTED 프레임 전 같은 게스트의 좌석과 방문 복구를 마친다.
           events.publishEvent(new FirstGuestSessionConnected(guestId));
@@ -307,8 +301,6 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       SessionActivity activity = sessions.get(sessionId);
       if (activity != null) {
         sessions.put(sessionId, new SessionActivity(activity.attributes(), now));
-        // 정상 프레임을 처리한 시각을 통계용 게스트 활동에도 반영한다.
-        guestActivity.record(id, now);
         signalRecorded.set(true);
       }
       return sessions.isEmpty() ? null : sessions;
@@ -340,8 +332,6 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     for (Long guestId : sessionsByGuestId.keySet()) {
       expireInactiveSessions(guestId, now);
     }
-    // 일반 단절 뒤에는 최근 신호를 남기고 통계의 2분 창이 지나면 정리한다.
-    guestActivity.discardExpired(now);
   }
 
   public void expireInactiveSessions(long guestId, Instant now) {

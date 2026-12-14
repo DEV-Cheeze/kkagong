@@ -521,8 +521,8 @@ class AdminRealtimeStatisticsIntegrationTest {
   }
 
   @Test
-  @DisplayName("두 탭의 게스트를 한 명으로 세고 마지막 신호 2분 경계와 열린 방 수를 반영한다")
-  void countsUniqueRecentGuestAndTracksOpenedRooms() throws Exception {
+  @DisplayName("여러 탭을 한 명으로 세고 마지막 탭이 닫히면 실시간 동접에서 제외한다")
+  void countsConnectedGuestsAndTracksOpenedRooms() throws Exception {
     var empty = readRealtime();
     assertThat(empty.path("activeGuestCount").asLong()).isZero();
     assertThat(empty.path("openRoomCount").asInt()).isZero();
@@ -534,9 +534,6 @@ class AdminRealtimeStatisticsIntegrationTest {
         .until(() -> sessionRegistry.activeSessionCount() == 2);
     assertThat(readRealtime().path("activeGuestCount").asLong()).isEqualTo(1);
 
-    // 연결 이후의 방 입장 프레임을 마지막 정상 신호로 기록한다.
-    Instant lastSignalAt = realtimeClock.instant().plusSeconds(20);
-    doReturn(lastSignalAt).when(realtimeClock).instant();
     joinRoom(secondTab);
     var joined = readRealtime();
     assertThat(joined.path("activeGuestCount").asLong()).isEqualTo(1);
@@ -546,17 +543,35 @@ class AdminRealtimeStatisticsIntegrationTest {
     assertThat(left.statusCode()).isEqualTo(204);
     assertThat(readRealtime().path("openRoomCount").asInt()).isZero();
 
-    // 일반 단절 시각과 마지막 정상 신호 시각을 다르게 두고 두 탭을 모두 닫는다.
-    doReturn(lastSignalAt.plusSeconds(10)).when(realtimeClock).instant();
     firstTab.disconnect();
-    secondTab.disconnect();
-    await().atMost(Duration.ofSeconds(5)).until(() -> sessionRegistry.activeSessionCount() == 0);
-
-    doReturn(lastSignalAt.plusSeconds(120).minusMillis(1)).when(realtimeClock).instant();
+    await().atMost(Duration.ofSeconds(5)).until(() -> sessionRegistry.activeSessionCount() == 1);
     assertThat(readRealtime().path("activeGuestCount").asLong()).isEqualTo(1);
 
-    doReturn(lastSignalAt.plusSeconds(120)).when(realtimeClock).instant();
+    secondTab.disconnect();
+    await().atMost(Duration.ofSeconds(5)).until(() -> sessionRegistry.activeSessionCount() == 0);
     assertThat(readRealtime().path("activeGuestCount").asLong()).isZero();
+  }
+
+  @Test
+  @DisplayName("마지막 정상 신호에서 정확히 60초가 지나면 무응답 게스트를 실시간 동접에서 제외한다")
+  void excludesSilentGuestAtConnectionTimeout() throws Exception {
+    Instant timeoutAt = realtimeClock.instant().plusSeconds(60);
+    StompSession tab = openTab(signUp());
+    try {
+      await().atMost(Duration.ofSeconds(5)).until(() -> sessionRegistry.activeSessionCount() == 1);
+
+      doReturn(timeoutAt.minusMillis(1)).when(realtimeClock).instant();
+      assertThat(readRealtime().path("activeGuestCount").asLong()).isEqualTo(1);
+
+      doReturn(timeoutAt).when(realtimeClock).instant();
+      assertThat(readRealtime().path("activeGuestCount").asLong()).isZero();
+    } finally {
+      doReturn(timeoutAt).when(realtimeClock).instant();
+      sessionRegistry.expireInactiveSessions();
+      if (tab.isConnected()) {
+        tab.disconnect();
+      }
+    }
   }
 
   @Test
