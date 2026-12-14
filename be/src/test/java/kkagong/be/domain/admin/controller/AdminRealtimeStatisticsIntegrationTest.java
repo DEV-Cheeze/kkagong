@@ -41,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestInstance.Lifecycle;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -293,12 +294,7 @@ class AdminRealtimeStatisticsIntegrationTest {
     saveDailyFocus(createFocusGuest(), today, 1_800_000L, todayAsOf);
     // 마감값과 다른 원본 기록을 저장해, 조회에서 확정값을 우선하는지 확인한다.
     saveDailyFocus(guestId, yesterday, 7_200_000L, finalizedAsOf.plusSeconds(30));
-    jdbc.update("""
-        INSERT INTO daily_focus_statistics
-          (stat_date, qualified_guest_count, total_focus_ms, as_of, finalized_at)
-        VALUES (?, ?, ?, ?, ?)
-        """, yesterday, 3L, 4_500_000L, finalizedAsOf.atOffset(ZoneOffset.UTC),
-        atSeoulHour(today, 0).atOffset(ZoneOffset.UTC));
+    saveFinalizedFocus(yesterday, 3, 4_500_000L, finalizedAsOf);
 
     var data = readPeriod(today, today);
     var inProgress = data.path("current").path("days").path(0).path("focus");
@@ -316,6 +312,145 @@ class AdminRealtimeStatisticsIntegrationTest {
     assertThat(finalized.path("totalFocusMs").asLong()).isEqualTo(4_500_000L);
     assertThat(finalized.path("averageFocusMs").asDouble()).isEqualTo(1_500_000.0);
     assertThat(Instant.parse(finalized.path("asOf").asString())).isEqualTo(finalizedAsOf);
+  }
+
+  @Test
+  @DisplayName("월요일 경계에서 기간별 발급·재방문·최고값·집중 통계를 집계한다")
+  void aggregatesWeeklyStatisticsWithinEachPeriod() throws Exception {
+    LocalDate from = LocalDate.of(2025, 9, 4);
+    LocalDate to = LocalDate.of(2025, 9, 10);
+    LocalDate friday = from.plusDays(1);
+    LocalDate saturday = from.plusDays(2);
+    LocalDate comparisonMonday = LocalDate.of(2025, 9, 1);
+    doReturn(atSeoulHour(to.plusDays(2), 12)).when(realtimeClock).instant();
+
+    // 두 기간 바로 바깥에도 같은 주의 기록이 있지만 집계에서 빠져야 한다.
+    saveDailyGuestCounts(LocalDate.of(2025, 8, 27), 1_000, 1_000);
+    saveDailyGuestCounts(to.plusDays(1), 2_000, 2_000);
+    saveDailyGuestCounts(LocalDate.of(2025, 8, 29), 2, 1);
+    saveDailyGuestCounts(LocalDate.of(2025, 9, 8), 12, 7);
+
+    // 같은 주에 속한 비교 기간의 높은 값도 조회 기간의 최고값에 섞이지 않아야 한다.
+    var comparisonPeak = new ActivityPeak(15, atSeoulHour(comparisonMonday, 10),
+        42, atSeoulHour(comparisonMonday, 13));
+    saveDailyActivity(comparisonMonday, 17, 9, comparisonPeak);
+    saveFinalizedFocus(comparisonMonday, 5, 9_000_000L, atSeoulHour(comparisonMonday, 22));
+
+    Instant firstRoomPeakAt = atSeoulHour(from, 10);
+    Instant firstGuestPeakAt = atSeoulHour(friday, 14);
+    saveDailyActivity(from, 4, 0, new ActivityPeak(8, firstRoomPeakAt, 11, atSeoulHour(from, 13)));
+    saveDailyActivity(friday, 6, 6,
+        new ActivityPeak(8, atSeoulHour(friday, 9), 20, firstGuestPeakAt));
+    saveDailyActivity(saturday, 9, 3,
+        new ActivityPeak(6, atSeoulHour(saturday, 10), 20, atSeoulHour(saturday, 8)));
+
+    Instant latestFocusAsOf = atSeoulHour(saturday, 22);
+    saveFinalizedFocus(from, 2, 1_200_000L, atSeoulHour(from, 21));
+    saveFinalizedFocus(friday, 4, 7_200_000L, atSeoulHour(friday, 23));
+    saveFinalizedFocus(saturday, 0, 0L, latestFocusAsOf);
+
+    var data = readPeriod(from, to, "WEEK");
+    var current = data.path("current").path("buckets");
+    assertThat(current.size()).isEqualTo(2);
+    var firstWeek = current.path(0);
+    assertDateRange(firstWeek, "2025-09-04", "2025-09-07", 4);
+    assertBucketGuestCounts(firstWeek, 19, 3.0);
+    assertActivityPeak(firstWeek.path("activityPeak"),
+        new ActivityPeak(8, firstRoomPeakAt, 20, firstGuestPeakAt));
+    assertThat(firstWeek.path("status").asString()).isEqualTo("FINALIZED");
+
+    var focus = firstWeek.path("focus");
+    assertThat(focus.path("averageDailyQualifiedGuestCount").asDouble()).isEqualTo(2.0);
+    assertThat(focus.path("totalFocusMs").asLong()).isEqualTo(8_400_000L);
+    assertThat(focus.path("averageFocusMs").asDouble()).isEqualTo(1_400_000.0);
+    assertThat(Instant.parse(focus.path("asOf").asString())).isEqualTo(latestFocusAsOf);
+
+    assertDateRange(current.path(1), "2025-09-08", "2025-09-10", 3);
+    assertBucketGuestCounts(current.path(1), 12, 7.0);
+
+    var previous = data.path("previous").path("buckets");
+    assertThat(previous.size()).isEqualTo(2);
+    assertDateRange(previous.path(0), "2025-08-28", "2025-08-31", 4);
+    assertBucketGuestCounts(previous.path(0), 2, 1.0);
+    assertDateRange(previous.path(1), "2025-09-01", "2025-09-03", 3);
+    assertBucketGuestCounts(previous.path(1), 17, 9.0);
+    assertActivityPeak(previous.path(1).path("activityPeak"), comparisonPeak);
+    assertThat(previous.path(1).path("focus").path("totalFocusMs").asLong()).isEqualTo(9_000_000L);
+  }
+
+  @Test
+  @DisplayName("월말 경계에서 조회·비교 기간에 포함된 날만 각 달의 집계에 반영한다")
+  void aggregatesCalendarMonthsWithinEachPeriod() throws Exception {
+    LocalDate from = LocalDate.of(2025, 10, 16);
+    LocalDate to = LocalDate.of(2025, 11, 1);
+    doReturn(atSeoulHour(to.plusDays(2), 12)).when(realtimeClock).instant();
+
+    saveDailyGuestCounts(LocalDate.of(2025, 9, 28), 1_000, 1_000);
+    saveDailyGuestCounts(LocalDate.of(2025, 9, 29), 3, 1);
+    saveDailyGuestCounts(LocalDate.of(2025, 9, 30), 5, 2);
+    saveDailyGuestCounts(LocalDate.of(2025, 10, 1), 12, 9);
+    saveDailyGuestCounts(from.minusDays(1), 7, 3);
+    saveDailyGuestCounts(from, 4, 2);
+    saveDailyGuestCounts(to.minusDays(1), 7, 6);
+    saveDailyGuestCounts(to, 5, 7);
+    saveDailyGuestCounts(to.plusDays(1), 2_000, 2_000);
+
+    var data = readPeriod(from, to, "MONTH");
+    var current = data.path("current").path("buckets");
+    assertThat(current.size()).isEqualTo(2);
+    assertDateRange(current.path(0), "2025-10-16", "2025-10-31", 16);
+    assertBucketGuestCounts(current.path(0), 11, 4.0);
+    assertDateRange(current.path(1), "2025-11-01", "2025-11-01", 1);
+    assertBucketGuestCounts(current.path(1), 5, 7.0);
+
+    var previous = data.path("previous").path("buckets");
+    assertThat(previous.size()).isEqualTo(2);
+    assertDateRange(previous.path(0), "2025-09-29", "2025-09-30", 2);
+    assertBucketGuestCounts(previous.path(0), 8, 1.5);
+    assertDateRange(previous.path(1), "2025-10-01", "2025-10-15", 15);
+    assertBucketGuestCounts(previous.path(1), 19, 6.0);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({"WEEK, 2025-12-09", "MONTH, 2026-02-02"})
+  @DisplayName("주·월 집계에서 수집 공백과 0을 구분하고 서울 기준 오늘은 집계 중으로 표시한다")
+  void distinguishesMissingZeroAndInProgressBuckets(String unit, LocalDate today) throws Exception {
+    LocalDate observedDate = today.minusDays(2);
+    Instant now = atSeoulHour(today, 0);
+    Instant observedAt = atSeoulHour(observedDate, 10);
+    doReturn(now).when(realtimeClock).instant();
+
+    var zeroPeak = new ActivityPeak(0, observedAt, 0, observedAt);
+    saveDailyActivity(observedDate, 0, 0, zeroPeak);
+    saveFinalizedFocus(observedDate, 0, 0L, observedAt);
+
+    var data = readPeriod(observedDate, today, unit);
+    assertThat(Instant.parse(data.path("asOf").asString())).isEqualTo(now);
+    var current = data.path("current").path("buckets");
+    assertThat(current.size()).isEqualTo(2);
+    var observed = current.path(0);
+    assertDateRange(observed, observedDate.toString(), observedDate.toString(), 1);
+    assertBucketGuestCounts(observed, 0, 0.0);
+    assertActivityPeak(observed.path("activityPeak"), zeroPeak);
+    var focus = observed.path("focus");
+    assertThat(focus.path("averageDailyQualifiedGuestCount").isNumber()).isTrue();
+    assertThat(focus.path("averageDailyQualifiedGuestCount").asDouble()).isZero();
+    assertThat(focus.path("totalFocusMs").isIntegralNumber()).isTrue();
+    assertThat(focus.path("totalFocusMs").asLong()).isZero();
+    assertThat(focus.path("averageFocusMs").isNull()).isTrue();
+    assertThat(observed.path("status").asString()).isEqualTo("FINALIZED");
+
+    var inProgress = current.path(1);
+    assertDateRange(inProgress, today.minusDays(1).toString(), today.toString(), 2);
+    assertMissingBucketMetrics(inProgress);
+    assertThat(inProgress.path("status").asString()).isEqualTo("IN_PROGRESS");
+
+    var previous = data.path("previous").path("buckets");
+    assertThat(previous.size()).isEqualTo(1);
+    var missing = previous.path(0);
+    assertDateRange(missing, observedDate.minusDays(3).toString(), observedDate.minusDays(1).toString(), 3);
+    assertMissingBucketMetrics(missing);
+    assertThat(missing.path("status").asString()).isEqualTo("NO_DATA");
   }
 
   @Test
@@ -390,18 +525,26 @@ class AdminRealtimeStatisticsIntegrationTest {
   }
 
   private JsonNode readPeriod(LocalDate from, LocalDate to) throws Exception {
-    var response = send(request(PERIOD_PATH + "?from=" + from + "&to=" + to)
+    return readPeriod(from, to, "DAY");
+  }
+
+  private JsonNode readPeriod(LocalDate from, LocalDate to, String unit) throws Exception {
+    var response = send(request(PERIOD_PATH + "?from=" + from + "&to=" + to + "&unit=" + unit)
         .header("Cookie", adminCookie));
     assertThat(response.statusCode()).isEqualTo(200);
     return objectMapper.readTree(response.body()).path("data");
   }
 
-  private void saveDailyActivity(LocalDate date, long issuedCount, long revisitCount,
-      ActivityPeak peak) {
+  private void saveDailyGuestCounts(LocalDate date, long issuedCount, long revisitCount) {
     jdbc.update("INSERT INTO daily_guest_issuance (stat_date, issued_count) VALUES (?, ?)",
         date, issuedCount);
     jdbc.update("INSERT INTO daily_guest_revisit (stat_date, revisit_count) VALUES (?, ?)",
         date, revisitCount);
+  }
+
+  private void saveDailyActivity(LocalDate date, long issuedCount, long revisitCount,
+      ActivityPeak peak) {
+    saveDailyGuestCounts(date, issuedCount, revisitCount);
     jdbc.update("""
         INSERT INTO daily_service_activity_peak
           (stat_date, peak_open_room_count, peak_open_room_at,
@@ -417,8 +560,10 @@ class AdminRealtimeStatisticsIntegrationTest {
     assertThat(day.path("issuedCount").asLong()).isEqualTo(issuedCount);
     assertThat(day.path("revisitCount").isIntegralNumber()).isTrue();
     assertThat(day.path("revisitCount").asLong()).isEqualTo(revisitCount);
+    assertActivityPeak(day.path("activityPeak"), expectedPeak);
+  }
 
-    var peak = day.path("activityPeak");
+  private void assertActivityPeak(JsonNode peak, ActivityPeak expectedPeak) {
     assertThat(peak.path("openRoomCount").isIntegralNumber()).isTrue();
     assertThat(peak.path("openRoomCount").asInt()).isEqualTo(expectedPeak.openRoomCount());
     assertThat(Instant.parse(peak.path("openRoomAt").asString())).isEqualTo(expectedPeak.openRoomAt());
@@ -426,6 +571,24 @@ class AdminRealtimeStatisticsIntegrationTest {
     assertThat(peak.path("connectedGuestCount").asLong()).isEqualTo(expectedPeak.connectedGuestCount());
     assertThat(Instant.parse(peak.path("connectedGuestAt").asString()))
         .isEqualTo(expectedPeak.connectedGuestAt());
+  }
+
+  private void assertBucketGuestCounts(JsonNode bucket, long issuedCount, double averageRevisitCount) {
+    assertThat(bucket.path("issuedCount").isIntegralNumber()).isTrue();
+    assertThat(bucket.path("issuedCount").asLong()).isEqualTo(issuedCount);
+    assertThat(bucket.path("averageDailyRevisitCount").isNumber()).isTrue();
+    assertThat(bucket.path("averageDailyRevisitCount").asDouble()).isEqualTo(averageRevisitCount);
+  }
+
+  private void assertMissingBucketMetrics(JsonNode bucket) {
+    assertThat(bucket.path("issuedCount").isNull()).isTrue();
+    assertThat(bucket.path("averageDailyRevisitCount").isNull()).isTrue();
+    assertThat(bucket.path("activityPeak").isNull()).isTrue();
+    var focus = bucket.path("focus");
+    assertThat(focus.path("averageDailyQualifiedGuestCount").isNull()).isTrue();
+    assertThat(focus.path("totalFocusMs").isNull()).isTrue();
+    assertThat(focus.path("averageFocusMs").isNull()).isTrue();
+    assertThat(focus.path("asOf").isNull()).isTrue();
   }
 
   private long createFocusGuest() {
@@ -440,6 +603,16 @@ class AdminRealtimeStatisticsIntegrationTest {
         INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
         VALUES (?, ?, ?, ?, ?)
         """, guestId, date, focusMs, timestamp, timestamp);
+  }
+
+  private void saveFinalizedFocus(LocalDate date, long qualifiedGuestCount, long totalFocusMs,
+      Instant asOf) {
+    jdbc.update("""
+        INSERT INTO daily_focus_statistics
+          (stat_date, qualified_guest_count, total_focus_ms, as_of, finalized_at)
+        VALUES (?, ?, ?, ?, ?)
+        """, date, qualifiedGuestCount, totalFocusMs, asOf.atOffset(ZoneOffset.UTC),
+        atSeoulHour(date.plusDays(1), 0).atOffset(ZoneOffset.UTC));
   }
 
   private static Instant atSeoulHour(LocalDate date, int hour) {
