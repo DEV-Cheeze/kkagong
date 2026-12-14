@@ -1,10 +1,12 @@
 package kkagong.be.domain.admin.controller;
 
+import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestListResponse;
 import kkagong.be.domain.admin.service.AdminGuestService;
 import kkagong.be.global.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -24,5 +26,11 @@ public class AdminGuestController {
       @RequestParam(name = "size", defaultValue = "20") int size) {
     // 관리자에게 검색 조건에 해당하는 목록과 페이지 정보를 함께 반환한다.
     return ApiResponse.ok(adminGuests.getGuests(nickname, guestId, page, size));
+  }
+
+  @GetMapping("/{guestId}")
+  public ApiResponse<AdminGuestDetailResponse> getGuestDetail(@PathVariable("guestId") Long guestId) {
+    // 관리자 세션으로 확인한 요청에 해당 게스트의 상세 정보를 반환한다.
+    return ApiResponse.ok(adminGuests.getGuestDetail(guestId));
   }
 }

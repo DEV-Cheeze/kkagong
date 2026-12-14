@@ -148,6 +148,28 @@ public class InMemoryVisitStore {
     }
   }
 
+  public Map<LocalDate, PendingDailyFocus> snapshotPendingFocus(long guestId) {
+    Map<LocalDate, PendingDailyFocus> snapshot = new HashMap<>();
+    // 정산·저장 결과 반영과 같은 게스트 락에서 미저장분과 재시도 여부를 읽는다.
+    timerStore.runWithExistingLock(guestId, () -> {
+      List<DailyFocusId> pendingIds;
+      synchronized (pendingWritesLock) {
+        // 공유 대기 목록의 락은 이 게스트의 날짜 키를 복사하는 동안만 잡는다.
+        pendingIds = pendingWrites.keySet().stream()
+            .filter(id -> id.getGuestId() == guestId)
+            .toList();
+      }
+      for (DailyFocusId id : pendingIds) {
+        var total = dailyFocusMsByKey.get(id);
+        if (total != null && total.unpersistedMs() > 0L) {
+          snapshot.put(id.getFocusDate(), new PendingDailyFocus(total.persistedMs(),
+              total.unpersistedMs(), retryFocusById.containsKey(id)));
+        }
+      }
+    });
+    return Map.copyOf(snapshot);
+  }
+
   public List<DailyFocusId> findDueRetryIds(Instant now){
     return retryFocusById.entrySet()
         .stream()
@@ -357,6 +379,9 @@ public class InMemoryVisitStore {
 
   private LocalDate currentFocusDate() {
     return LocalDate.ofInstant(clock.instant(), FOCUS_ZONE);
+  }
+
+  public record PendingDailyFocus(OptionalLong persistedMs, long unpersistedMs, boolean retryPending) {
   }
 
   private record DailyFocusTotal(long unpersistedMs, OptionalLong persistedMs) {

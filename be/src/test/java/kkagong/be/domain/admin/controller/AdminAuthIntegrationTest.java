@@ -8,9 +8,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
+import java.util.UUID;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.entity.OperatorRoleAudit;
 import kkagong.be.domain.admin.enums.GuestRole;
@@ -18,8 +24,21 @@ import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.admin.repository.OperatorRoleAuditRepository;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.entity.GuestSetting;
+import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.enums.CharacterType;
+import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.guest.service.FocusSettlementService;
+import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
+import kkagong.be.domain.room.service.RoomService;
+import kkagong.be.domain.timer.entity.TimerDurations;
+import kkagong.be.domain.timer.entity.TimerState;
+import kkagong.be.domain.timer.entity.TimerState.Phase;
+import kkagong.be.domain.timer.entity.TimerState.Status;
+import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -60,6 +79,8 @@ class AdminAuthIntegrationTest {
   private static final String ACTIVATION_PASSWORD = "activated-manager-test-password";
   private static final String COOKIE_NAME = "ADMIN_SESSION";
   private static final String CSRF_HEADER = "X-CSRF-TOKEN";
+  private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+  private static final TimerDurations TIMER_DURATIONS = new TimerDurations(25, 5, 15);
 
   private final HttpClient http = HttpClient.newHttpClient();
   private long operatorId;
@@ -75,6 +96,21 @@ class AdminAuthIntegrationTest {
 
   @Autowired
   private GuestRepository guestRepository;
+
+  @Autowired
+  private GuestSettingRepository guestSettings;
+
+  @Autowired
+  private RoomService roomService;
+
+  @Autowired
+  private InMemoryTimerStore timerStore;
+
+  @Autowired
+  private FocusSettlementService focusSettlement;
+
+  @Autowired
+  private InMemoryVisitStore visitStore;
 
   @Autowired
   private JdbcTemplate jdbcTemplate;
@@ -267,6 +303,167 @@ class AdminAuthIntegrationTest {
     assertGuestPage(readGuestPage(adminCookie, query + 0), 0, 2, 3, 2, newestGuestId, middleGuestId);
     assertGuestPage(readGuestPage(adminCookie, query + 1), 1, 2, 3, 2, oldestGuestId);
     assertGuestPage(readGuestPage(adminCookie, query + 2), 2, 2, 3, 2);
+  }
+
+  @Test
+  @DisplayName("이용자 상세는 관리자만 조회할 수 있고 없는 게스트는 404를 반환한다")
+  void guestDetailRequiresAdministrator() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    String managerCookie = loginAsOperator(provisionManagerCredentials(managerId));
+    String detailPath = GUESTS_PATH + "/" + managerId;
+
+    assertThat(readGuestDetail(admin.cookie(), managerId).path("role").asString()).isEqualTo("MANAGER");
+    assertError(send(request(detailPath).header("Cookie", managerCookie)), 403);
+    assertError(send(request(detailPath)), 401);
+    assertError(send(request(GUESTS_PATH + "/" + Long.MAX_VALUE).header("Cookie", admin.cookie())),
+        404);
+  }
+
+  @Test
+  @DisplayName("이용자 상세에 프로필·접속 시각·만료와 개인 모드의 집중 대기 상태를 반환한다")
+  void returnsGuestProfileAndSoloTimer() throws Exception {
+    Guest guest = Guest.create(CharacterType.Default_Female, "상세이용자", DrinkType.CafeLatte_ICE);
+    long guestId = saveGuestSession(guest).guestId();
+    LocalDateTime lastSeenAt = LocalDateTime.now().minusDays(3).withNano(0);
+    LocalDateTime createdAt = lastSeenAt.minusDays(7);
+    LocalDateTime expiresAt = lastSeenAt.plusDays(30);
+    jdbcTemplate.update("""
+        UPDATE guest SET created_at = ?, last_seen_at = ?, expires_at = ? WHERE guest_id = ?
+        """, createdAt, lastSeenAt, expiresAt, guestId);
+    var settings = new GuestSetting(guest);
+    settings.changeTimerSettings(50, null, null, null);
+    guestSettings.saveAndFlush(settings);
+
+    var detail = readGuestDetail(loginAsOperator(), guestId);
+
+    assertThat(detail.path("guestId").asLong()).isEqualTo(guestId);
+    assertThat(detail.path("role").asString()).isEqualTo("USER");
+    var profile = detail.path("profile");
+    assertThat(profile.path("nickname").asString()).isEqualTo("상세이용자");
+    assertThat(profile.path("characterType").asString()).isEqualTo("Default_Female");
+    assertThat(profile.path("drinkType").asString()).isEqualTo("CafeLatte_ICE");
+    assertThat(LocalDateTime.parse(detail.path("createdAt").asString())).isEqualTo(createdAt);
+    assertThat(LocalDateTime.parse(detail.path("lastSeenAt").asString())).isEqualTo(lastSeenAt);
+    assertThat(LocalDateTime.parse(detail.path("expiresAt").asString())).isEqualTo(expiresAt);
+
+    assertThat(detail.path("membership").path("mode").asString()).isEqualTo("SOLO");
+    assertThat(detail.path("membership").path("assignment").isNull()).isTrue();
+    var timer = detail.path("timer");
+    assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
+    assertThat(timer.path("status").asString()).isEqualTo("READY");
+    assertThat(timer.path("durationMs").asLong()).isEqualTo(3_000_000L);
+    assertThat(timer.path("endsAt").isNull()).isTrue();
+    assertThat(timer.path("remainingMs").isNull()).isTrue();
+    assertThat(timerStore.find(guestId)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("공동 모드의 방·좌석과 실행·일시정지 타이머를 반환한다")
+  void returnsSharedSeatAndCurrentTimer() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    var room = roomService.joinRoom(guestId);
+    var seat = room.participants().get(guestId);
+    Instant startedAt = Instant.now();
+    long durationMs = TIMER_DURATIONS.durationMs(Phase.SHORT_BREAK);
+    var running = new TimerState(UUID.randomUUID(), Phase.SHORT_BREAK, Status.RUNNING, durationMs,
+        startedAt, startedAt.plusMillis(durationMs), null, TIMER_DURATIONS, 1);
+
+    try {
+      timerStore.update(guestId, ignored -> running);
+      var detail = readGuestDetail(adminCookie, guestId);
+      var membership = detail.path("membership");
+      var assignment = membership.path("assignment");
+      assertThat(membership.path("mode").asString()).isEqualTo("SHARED");
+      assertThat(assignment.path("roomId").asLong()).isEqualTo(room.roomId());
+      assertThat(assignment.path("seatIndex").asInt(-1)).isEqualTo(seat.seatIndex());
+      assertThat(assignment.path("participationId").asString()).isEqualTo(seat.participationId().toString());
+
+      var runningTimer = detail.path("timer");
+      assertThat(runningTimer.path("phase").asString()).isEqualTo("SHORT_BREAK");
+      assertThat(runningTimer.path("status").asString()).isEqualTo("RUNNING");
+      assertThat(runningTimer.path("durationMs").asLong()).isEqualTo(durationMs);
+      assertThat(Instant.parse(runningTimer.path("endsAt").asString())).isEqualTo(running.endsAt());
+      assertThat(runningTimer.path("remainingMs").isNull()).isTrue();
+
+      long remainingMs = 255_000L;
+      var paused = new TimerState(running.intervalId(), running.phase(), Status.PAUSED, durationMs,
+          null, null, remainingMs, TIMER_DURATIONS, 1);
+      timerStore.update(guestId, ignored -> paused);
+      var pausedDetail = readGuestDetail(adminCookie, guestId);
+      var pausedTimer = pausedDetail.path("timer");
+      assertThat(pausedDetail.path("membership")).isEqualTo(membership);
+      assertThat(pausedTimer.path("phase").asString()).isEqualTo("SHORT_BREAK");
+      assertThat(pausedTimer.path("status").asString()).isEqualTo("PAUSED");
+      assertThat(pausedTimer.path("endsAt").isNull()).isTrue();
+      assertThat(pausedTimer.path("remainingMs").asLong()).isEqualTo(remainingMs);
+      assertThat(timerStore.find(guestId)).contains(paused);
+    } finally {
+      roomService.leaveRoom(guestId);
+      timerStore.clearGuest(guestId, () -> {});
+    }
+  }
+
+  @Test
+  @DisplayName("본인의 일별 집중시간에서 저장 완료·정기 대기·재시도 대기를 구분한다")
+  void returnsDailyFocusSaveStatuses() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    LocalDate savedDate = LocalDate.of(2026, 12, 1);
+    var savedId = new DailyFocusId(guestId, savedDate);
+    var pendingId = new DailyFocusId(guestId, savedDate.plusDays(1));
+    var retryId = new DailyFocusId(guestId, savedDate.plusDays(2));
+    insertDailyFocus(savedId, 120_000L);
+    insertDailyFocus(retryId, 90_000L);
+    insertDailyFocus(new DailyFocusId(createGuest(), savedDate), 500_000L);
+
+    try {
+      settleFocus(pendingId, 0L, 45_000L);
+      settleFocus(retryId, 0L, 30_000L);
+      visitStore.recordRetryableFailure(retryId, Instant.now(), OptionalLong.of(30_000L));
+
+      var records = readGuestDetail(adminCookie, guestId).path("dailyFocus");
+
+      assertThat(records.size()).isEqualTo(3);
+      assertDailyFocus(records.path(0), retryId.getFocusDate(), 120_000L, 90_000L, 30_000L, "RETRY_PENDING");
+      assertDailyFocus(records.path(1), pendingId.getFocusDate(), 45_000L, 0L, 45_000L, "PENDING");
+      assertDailyFocus(records.path(2), savedDate, 120_000L, 120_000L, 0L, "SAVED");
+    } finally {
+      clearFocusFixtures(guestId, pendingId, retryId);
+    }
+  }
+
+  @Test
+  @DisplayName("배치 반영 직후 메모리에 남아 있는 시간과 DB 누적을 중복 합산하지 않는다")
+  void doesNotDoubleCountCommittedFocusBeforeCacheUpdate() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    var focusId = new DailyFocusId(guestId, LocalDate.of(2026, 12, 4));
+    insertDailyFocus(focusId, 120_000L);
+
+    try {
+      settleFocus(focusId, 0L, 60_000L);
+      var snapshot = timerStore.readLocked(guestId, ignored -> visitStore.selectPersistItems(focusId))
+          .orElseThrow();
+      assertThat(snapshot.queryRow().totalMs()).isEqualTo(180_000L);
+
+      // 청크가 커밋되고 아직 메모리에 반영되기 전 시점을 만든다.
+      assertThat(jdbcTemplate.update("""
+          UPDATE daily_focus SET total_focus_ms = ? WHERE guest_id = ? AND focus_date = ?
+          """, snapshot.queryRow().totalMs(), guestId, focusId.getFocusDate())).isEqualTo(1);
+      var saved = readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0);
+      assertDailyFocus(saved, focusId.getFocusDate(), 180_000L, 180_000L, 0L, "SAVED");
+
+      settleFocus(focusId, 60_000L, 10_000L);
+      var pending = readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0);
+      assertDailyFocus(pending, focusId.getFocusDate(), 190_000L, 180_000L, 10_000L, "PENDING");
+
+      visitStore.applyChangesToMemory(List.of(snapshot));
+      assertThat(readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0)).isEqualTo(pending);
+    } finally {
+      clearFocusFixtures(guestId, focusId);
+    }
   }
 
   @Test
@@ -509,11 +706,40 @@ class AdminAuthIntegrationTest {
   }
 
   private GuestSession createGuestSession(String nickname) {
+    return saveGuestSession(Guest.create(null, nickname, null));
+  }
+
+  private GuestSession saveGuestSession(Guest guest) {
     String token = guestTokens.generate();
-    Guest guest = Guest.create(null, nickname, null);
     guest.assignToken(guestTokens.hashForLookup(token));
     long guestId = guestRepository.saveAndFlush(guest).getGuestId();
     return new GuestSession(guestId, "guestId=" + token);
+  }
+
+  private void insertDailyFocus(DailyFocusId focusId, long totalMs) {
+    jdbcTemplate.update("""
+        INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """, focusId.getGuestId(), focusId.getFocusDate(), totalMs);
+  }
+
+  private void settleFocus(DailyFocusId focusId, long startedAfterMidnightMs, long elapsedMs) {
+    Instant startedAt = focusId.getFocusDate().atStartOfDay(SEOUL).toInstant()
+        .plusMillis(startedAfterMidnightMs);
+    Instant endsAt = startedAt.plusMillis(elapsedMs);
+    var state = new TimerState(UUID.randomUUID(), Phase.FOCUS, Status.RUNNING,
+        TIMER_DURATIONS.durationMs(Phase.FOCUS), startedAt, endsAt, null, TIMER_DURATIONS, 0);
+    timerStore.update(focusId.getGuestId(), ignored -> state);
+    focusSettlement.settle(focusId.getGuestId(), endsAt);
+  }
+
+  private void clearFocusFixtures(long guestId, DailyFocusId... ids) {
+    timerStore.clearGuest(guestId, () -> {
+      for (DailyFocusId id : ids) {
+        visitStore.removePendingWritesById(id);
+        visitStore.clearRetryableFailure(id);
+      }
+    });
   }
 
   private GuestSession createPendingManager(CsrfSession admin) throws Exception {
@@ -599,6 +825,12 @@ class AdminAuthIntegrationTest {
 
   private JsonNode readGuestPage(String cookie, String query) throws Exception {
     var response = send(request(GUESTS_PATH + query).header("Cookie", cookie));
+    assertThat(response.statusCode()).isEqualTo(200);
+    return objectMapper.readTree(response.body()).path("data");
+  }
+
+  private JsonNode readGuestDetail(String cookie, long guestId) throws Exception {
+    var response = send(request(GUESTS_PATH + "/" + guestId).header("Cookie", cookie));
     assertThat(response.statusCode()).isEqualTo(200);
     return objectMapper.readTree(response.body()).path("data");
   }
@@ -718,6 +950,15 @@ class AdminAuthIntegrationTest {
     assertThat(rows.isArray()).isTrue();
     assertThat(rows.valueStream().map(row -> row.path("guestId").asLong()).toList())
         .containsExactly(guestIds);
+  }
+
+  private void assertDailyFocus(JsonNode record, LocalDate date, long totalMs, long savedMs,
+      long pendingMs, String status) {
+    assertThat(record.path("focusDate").asString()).isEqualTo(date.toString());
+    assertThat(record.path("totalFocusMs").asLong(-1)).isEqualTo(totalMs);
+    assertThat(record.path("savedFocusMs").asLong(-1)).isEqualTo(savedMs);
+    assertThat(record.path("pendingFocusMs").asLong(-1)).isEqualTo(pendingMs);
+    assertThat(record.path("saveStatus").asString()).isEqualTo(status);
   }
 
   private void assertOperator(HttpResponse<String> response, long id, OperatorRole role) {

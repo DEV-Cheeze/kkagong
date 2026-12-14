@@ -1,9 +1,27 @@
 package kkagong.be.domain.admin.service;
 
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.Comparator;
+import java.util.List;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse;
+import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse.DailyFocusItem;
+import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse.FocusSaveStatus;
 import kkagong.be.domain.admin.dto.response.AdminGuestListResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestListResponse.GuestItem;
 import kkagong.be.domain.admin.enums.GuestRole;
 import kkagong.be.domain.admin.repository.AdminGuestQueryRepository;
+import kkagong.be.domain.admin.repository.AdminGuestQueryRepository.GuestListRow;
+import kkagong.be.domain.guest.dto.GuestProfile;
+import kkagong.be.domain.guest.entity.DailyFocus;
+import kkagong.be.domain.guest.repository.DailyFocusRepository;
+import kkagong.be.domain.guest.service.InMemoryVisitStore;
+import kkagong.be.domain.guest.service.InMemoryVisitStore.PendingDailyFocus;
+import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
+import kkagong.be.domain.room.service.RoomService;
+import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +36,11 @@ public class AdminGuestService {
   private static final int MAX_PAGE_SIZE = 100;
 
   private final AdminGuestQueryRepository guests;
+  private final DailyFocusRepository dailyFocusRepository;
+  private final InMemoryVisitStore visitStore;
+  private final RoomService roomService;
+  private final InMemoryTimerStore timerStore;
+  private final Clock clock;
 
   @Transactional(readOnly = true)
   public AdminGuestListResponse getGuests(String nickname, Long guestId, int page, int size) {
@@ -29,11 +52,66 @@ public class AdminGuestService {
     // 닉네임은 앞뒤 공백을 제거한 뒤 부분 검색하고, ID는 입력된 값과 정확히 일치시킨다.
     String keyword = nickname == null ? "" : nickname.strip();
     var result = guests.findGuests(keyword, guestId, PageRequest.of(page, size))
-        .map(row -> new GuestItem(row.getGuestId(), row.getNickname(),
-            row.getManagerOperatorId() == null ? GuestRole.USER : GuestRole.MANAGER,
+        .map(row -> new GuestItem(row.getGuestId(), row.getNickname(), roleOf(row),
             row.getCreatedAt(), row.getLastSeenAt(), row.getExpiresAt()));
 
     return new AdminGuestListResponse(result.getContent(), result.getNumber(), result.getSize(),
         result.getTotalElements(), result.getTotalPages());
+  }
+
+  @Transactional(readOnly = true)
+  public AdminGuestDetailResponse getGuestDetail(Long guestId) {
+    // 대상 게스트를 확인하고 프로필과 접속 시각을 읽는다.
+    var guest = guests.findGuestDetail(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.ADMIN_TARGET_GUEST_NOT_FOUND));
+    var profile = new GuestProfile(guest.getNickname(), guest.getCharacterType(), guest.getDrinkType());
+    var dailyFocus = getDailyFocus(guestId);
+
+    // 현재 배정에 따라 공동 모드의 방·좌석 정보 또는 개인 모드를 반환한다.
+    var membership = roomService.getMembership(guestId);
+    // 현재 구간을 읽고 집중 대기에는 게스트의 집중 시간 설정을 사용한다.
+    var timer = PublicTimer.from(timerStore.find(guestId).orElse(null), guest.getFocusMinutes(),
+        clock.instant());
+
+    return new AdminGuestDetailResponse(guest.getGuestId(), profile, roleOf(guest),
+        guest.getCreatedAt(), guest.getLastSeenAt(), guest.getExpiresAt(), membership, timer,
+        dailyFocus);
+  }
+
+  private List<DailyFocusItem> getDailyFocus(Long guestId) {
+    // DB를 먼저 조회한 뒤 메모리의 미저장분을 복사해 정산 락 안에서 DB를 기다리지 않는다.
+    var savedByDate = dailyFocusRepository.findAllById_GuestId(guestId).stream()
+        .collect(Collectors.toMap(focus -> focus.getId().getFocusDate(), DailyFocus::getTotalFocusMs));
+    var pendingByDate = visitStore.snapshotPendingFocus(guestId);
+
+    // 아직 DB 행이 없는 날짜도 포함해 최신 날짜부터 표시한다.
+    var dates = new TreeSet<LocalDate>(Comparator.reverseOrder());
+    dates.addAll(savedByDate.keySet());
+    dates.addAll(pendingByDate.keySet());
+    return dates.stream()
+        .map(date -> toDailyFocusItem(date, savedByDate.getOrDefault(date, 0L), pendingByDate.get(date)))
+        .toList();
+  }
+
+  private DailyFocusItem toDailyFocusItem(LocalDate date, long dbMs, PendingDailyFocus pending) {
+    if (pending == null) {
+      return new DailyFocusItem(date, dbMs, dbMs, 0L, FocusSaveStatus.SAVED);
+    }
+
+    // DB가 배치 결과를 이미 반영했다면 캐시의 이전 미저장분과 겹치는 시간을 한 번만 센다.
+    long baselineMs = pending.persistedMs().orElse(dbMs);
+    long savedMs = Math.max(dbMs, baselineMs);
+    long totalMs = Math.max(savedMs, Math.addExact(baselineMs, pending.unpersistedMs()));
+    long pendingMs = totalMs - savedMs;
+
+    // 여전히 미저장분이 남은 날짜에서 정기 저장 대기와 재시도 대기를 구분한다.
+    FocusSaveStatus pendingStatus = pending.retryPending()
+        ? FocusSaveStatus.RETRY_PENDING : FocusSaveStatus.PENDING;
+    FocusSaveStatus status = pendingMs == 0L ? FocusSaveStatus.SAVED : pendingStatus;
+    return new DailyFocusItem(date, totalMs, savedMs, pendingMs, status);
+  }
+
+  private GuestRole roleOf(GuestListRow row) {
+    return row.getManagerOperatorId() == null ? GuestRole.USER : GuestRole.MANAGER;
   }
 }
