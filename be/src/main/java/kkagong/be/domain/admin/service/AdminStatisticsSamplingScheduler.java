@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import kkagong.be.domain.admin.repository.DailyFocusStatisticsRepository;
 import kkagong.be.domain.admin.repository.DailyGuestRevisitRepository;
 import kkagong.be.domain.admin.repository.DailyServiceActivityPeakRepository;
 import kkagong.be.domain.admin.repository.ServiceActivitySampleRepository;
@@ -23,13 +24,14 @@ public class AdminStatisticsSamplingScheduler {
   private static final String SEOUL_TIME_ZONE = "Asia/Seoul";
   private static final ZoneId SEOUL_ZONE = ZoneId.of(SEOUL_TIME_ZONE);
   private static final Duration SAMPLE_RETENTION = Duration.ofDays(7);
-  private static final int DAILY_STATISTICS_RETENTION_DAYS = 90;
+  static final int DAILY_STATISTICS_RETENTION_DAYS = 90;
 
   private final RoomManager roomManager;
   private final GuestStompSessionRegistry guestSessions;
   private final ServiceActivitySampleRepository samples;
   private final DailyServiceActivityPeakRepository peaks;
   private final DailyGuestRevisitRepository revisits;
+  private final DailyFocusStatisticsRepository focusStatistics;
   private final Clock clock;
 
   @Scheduled(cron = "0 * * * * *", zone = SEOUL_TIME_ZONE, scheduler = "adminStatisticsTaskScheduler")
@@ -55,10 +57,11 @@ public class AdminStatisticsSamplingScheduler {
   @Scheduled(cron = "0 0 0 * * *", zone = SEOUL_TIME_ZONE, scheduler = "adminStatisticsTaskScheduler")
   @Transactional
   public void deleteExpiredDailyStatistics() {
-    // 서울 자정에 표본 일별 최고값과 재방문 합계의 90일 보관 기한을 확인한다.
+    // 서울 자정에 최고값·재방문·집중 통계의 90일 지난 행을 정리한다.
     LocalDate cutoff = LocalDate.ofInstant(clock.instant(), SEOUL_ZONE)
         .minusDays(DAILY_STATISTICS_RETENTION_DAYS);
     peaks.deleteThrough(cutoff);
     revisits.deleteThrough(cutoff);
+    focusStatistics.deleteThrough(cutoff);
   }
 }

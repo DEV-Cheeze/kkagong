@@ -1,5 +1,7 @@
 package kkagong.be.domain.guest.service;
 
+import static kkagong.be.domain.guest.service.FocusSettlementService.FOCUS_ZONE;
+
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
@@ -7,6 +9,7 @@ import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -17,6 +20,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import kkagong.be.domain.admin.service.DailyFocusStatisticsService;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
@@ -53,6 +58,7 @@ public class FocusSettlementScheduler {
   private final ChunkWriter chunkWriter;
   private final MeterRegistry meterRegistry;
   private final GuestStompSessionRegistry sessionRegistry;
+  private final DailyFocusStatisticsService focusStatistics;
 
   private final ReentrantLock persistenceLock = new ReentrantLock(); //재진입 가능 락 걸기
 
@@ -98,6 +104,7 @@ public class FocusSettlementScheduler {
         visitStore.trimPendingWrites();
         visitStore.clearExpiredFocusLossNotices();
       });
+      finalizeDailyStatistics();
     } finally {
       persistenceLock.unlock();
     }
@@ -109,16 +116,41 @@ public class FocusSettlementScheduler {
       return;
     }
     try {
-      meterRegistry.timer(BATCH_DURATION_METRIC, "kind", "retry").record(() -> {
-        Instant now = clock.instant();
-        List<DailyFocusSaveSnapshot> snapshots =
-            getSnapshots(visitStore.findDueRetryIds(now), WITHOUT_DEADLINE);
+      boolean attemptedRetry = meterRegistry.timer(BATCH_DURATION_METRIC, "kind", "retry").record(() -> {
+        List<DailyFocusId> dueIds = visitStore.findDueRetryIds(clock.instant());
+        List<DailyFocusSaveSnapshot> snapshots = getSnapshots(dueIds, WITHOUT_DEADLINE);
         persistChunks(snapshots, WITHOUT_DEADLINE);
+        return !dueIds.isEmpty();
       });
+      if (attemptedRetry) {
+        finalizeDailyStatistics();
+      }
     } finally {
       persistenceLock.unlock();
     }
     // dueIds의 최신 누적값으로 스냅샷을 만들고 청크별로 저장
+  }
+
+  private void finalizeDailyStatistics() {
+    Instant now = clock.instant();
+    LocalDate today = LocalDate.ofInstant(now, FOCUS_ZONE);
+
+    // 실행 중인 구간에서 아직 정산될 수 있는 날짜부터는 마감을 보류한다.
+    LocalDate readyBefore = timerStore.earliestUnsettledFocusAt()
+        .map(unsettledAt -> LocalDate.ofInstant(unsettledAt, FOCUS_ZONE))
+        .filter(date -> date.isBefore(today))
+        .orElse(today);
+
+    // 저장 락 안에서 청크 커밋 결과를 반영한 뒤에도 대기 중인 날짜를 제외한다.
+    Set<LocalDate> pendingDates = Stream.concat(visitStore.pendingWritesGuestIds().stream(),
+            visitStore.findAllRetryIds().stream())
+        .map(DailyFocusId::getFocusDate)
+        .collect(Collectors.toSet());
+    try {
+      focusStatistics.finalizePastDays(now, readyBefore, pendingDates);
+    } catch (DataAccessException | TransactionException exception) {
+      log.warn("일별 집중 통계 마감 실패 readyBefore={}", readyBefore, exception);
+    }
   }
 
   public void flushOnShutdown() throws InterruptedException {

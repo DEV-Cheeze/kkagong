@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
+import kkagong.be.domain.admin.service.DailyFocusStatisticsService;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
@@ -82,7 +83,8 @@ class FocusSettlementSchedulerTest {
       new FocusSettlementService(timerStore, visitStore);
   private final GuestStompSessionRegistry sessionRegistry = mock(GuestStompSessionRegistry.class);
   private final FocusSettlementScheduler scheduler = new FocusSettlementScheduler(
-      timerStore, visitStore, settlementService, clock, chunkWriter, meterRegistry, sessionRegistry);
+      timerStore, visitStore, settlementService, clock, chunkWriter, meterRegistry, sessionRegistry,
+      mock(DailyFocusStatisticsService.class));
 
   @BeforeEach
   void setUp() {
