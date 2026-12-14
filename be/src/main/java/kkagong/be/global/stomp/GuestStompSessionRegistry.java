@@ -119,11 +119,13 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       });
       return null;
     });
-    sessionsByGuestId.computeIfPresent(guestId, (id, sessions) -> {
-      sessions.forEach((sessionId, activity) -> {
-        activity.attributes().setAttribute(REVOKED_ATTRIBUTE, true);
-        roomSubscriptions.removeSubscriptions(sessionId);
-      });
+    sessionsByGuestId.compute(guestId, (id, sessions) -> {
+      if (sessions != null) {
+        sessions.forEach((sessionId, activity) -> {
+          activity.attributes().setAttribute(REVOKED_ATTRIBUTE, true);
+          roomSubscriptions.removeSubscriptions(sessionId);
+        });
+      }
       return null;
     });
 
@@ -239,6 +241,17 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     return sessionsByGuestId.values().stream()
         .flatMap(sessions -> sessions.values().stream())
         .filter(activity -> activity.isActiveAt(now))
+        .count();
+  }
+
+  public long connectedGuestCount(Instant now) {
+    // 유효한 탭이 하나라도 있는 게스트를 세고, 인증 만료 시각은 메모리에서 읽는다.
+    return sessionsByGuestId.values().stream()
+        .filter(sessions -> sessions.entrySet().stream().anyMatch(session -> {
+          SocketAuthentication authentication = authenticationBySessionId.get(session.getKey());
+          return session.getValue().isActiveAt(now) && authentication != null
+              && now.isBefore(authentication.expiresAt());
+        }))
         .count();
   }
 

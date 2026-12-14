@@ -43,6 +43,17 @@ public class InMemoryTimerStore {
     return Set.copyOf(runningFocusGuests);
   }
 
+  public Optional<Instant> earliestUnsettledFocusAt() {
+    // 종료 처리가 늦은 휴식도 예정 종료 시각부터 집중으로 자동 전환할 수 있다.
+    return timers.values().stream()
+        .map(timer -> timer.state)
+        .filter(state -> state != null && state.status() == Status.RUNNING)
+        .map(state -> state.phase() == Phase.FOCUS
+            ? Objects.requireNonNullElse(state.lastSettledAt(), state.runningSince())
+            : state.endsAt())
+        .min(Instant::compareTo);
+  }
+
   public long runningTimerCount() {
     return timers.values().stream()
         .map(timer -> timer.state)

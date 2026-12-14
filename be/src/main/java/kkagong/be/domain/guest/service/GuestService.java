@@ -1,7 +1,9 @@
 package kkagong.be.domain.guest.service;
 
 import jakarta.transaction.Transactional;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -26,6 +28,7 @@ import kkagong.be.domain.guest.entity.GuestSetting;
 import kkagong.be.domain.guest.entity.GuestSoundSetting;
 import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
 import kkagong.be.domain.guest.enums.SoundCodes;
+import kkagong.be.domain.guest.event.GuestAccessRecorded;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
 import kkagong.be.domain.room.event.GuestProfileChanged;
@@ -38,6 +41,8 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class GuestService {
+
+  private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
 
   private final SessionTokenGenerator sessionTokenGenerator;
   private final GuestRepository guestRepository;
@@ -60,13 +65,18 @@ public class GuestService {
     guestRepository.save(guest);
     guestSettingService.initialize(guest);
 
+    // 가입 발급일은 커밋이 성공한 뒤 집계 단계에서 정한다.
+    events.publishEvent(new GuestAccessRecorded.Issuance());
     return token;
   }
 
   @Transactional
   public GuestMeResponse getMeAndRenewVisit(Long guestId) {
-    // 갱신으로 게스트 행을 잠근 뒤 같은 트랜잭션에서 프로필과 설정을 읽는다.
-    renewGuestExpiration(guestId);
+    // 잠금 안에서 직전 접속을 읽고 현재 시각으로 정상 접속을 갱신한다.
+    LocalDateTime previousVisit = guestRepository.findLastSeenAtForUpdate(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
+    LocalDateTime now = LocalDateTime.now();
+    renewGuestExpiration(guestId, now);
 
     Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(
         ErrorCode.GUEST_NOT_FOUND));
@@ -76,16 +86,29 @@ public class GuestService {
     GuestSettings guestSettings = GuestSettings.from(guestSetting);
     GuestProfile guestProfile = GuestProfile.from(guest);
 
+    // 서울 날짜가 바뀐 첫 요청만 실제 재방문일에 집계한다.
+    LocalDate visitDate = toSeoulDate(now);
+    if (visitDate.isAfter(toSeoulDate(previousVisit))) {
+      events.publishEvent(new GuestAccessRecorded.Revisit(visitDate));
+    }
     return new GuestMeResponse(guestProfile, guestSettings);
   }
 
   @Transactional
   public void renewGuestExpiration(Long guestId) {
-    LocalDateTime now = LocalDateTime.now();
+    renewGuestExpiration(guestId, LocalDateTime.now());
+  }
+
+  private void renewGuestExpiration(Long guestId, LocalDateTime now) {
     int renewedCount = guestRepository.renewGuestExpiration(guestId, now, now.plusDays(30));
     if (renewedCount == 0) {
       throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
     }
+  }
+
+  private static LocalDate toSeoulDate(LocalDateTime serverLocalTime) {
+    return serverLocalTime.atZone(ZoneId.systemDefault()).withZoneSameInstant(SEOUL_ZONE)
+        .toLocalDate();
   }
 
   @Transactional
