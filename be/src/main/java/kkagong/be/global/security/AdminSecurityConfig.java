@@ -73,6 +73,9 @@ public class AdminSecurityConfig {
             // 본인 정보 조회에는 인증된 관리자 또는 매니저 세션이 필요하다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
+            // 문의 목록의 GET과 HEAD는 관리자와 매니저의 운영 세션에 허용한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/inquiries").hasAnyRole("ADMIN", "MANAGER")
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/inquiries").hasAnyRole("ADMIN", "MANAGER")
             // 운영 변경 요청에는 기존 CSRF 검증과 관리자 역할을 적용한다.
             .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role",
                 "/api/v1/admin/guests/{guestId}/retention",
