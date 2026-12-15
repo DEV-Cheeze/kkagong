@@ -38,6 +38,10 @@ public class ClientIpResolver {
     return resolve(request.getRemoteAddr(), headers == null ? List.of() : Collections.list(headers));
   }
 
+  public static Optional<String> normalizeAddress(String address) {
+    return Optional.ofNullable(parseLiteral(address)).map(InetAddress::getHostAddress);
+  }
+
   // HTTP 요청과 STOMP 핸드셰이크의 원격 주소 및 헤더 값에 같은 판정 규칙을 적용한다.
   public Optional<String> resolve(String remoteAddress, List<String> forwardedForHeaders) {
     InetAddress peer = parseLiteral(remoteAddress);

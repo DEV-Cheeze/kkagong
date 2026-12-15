@@ -3,6 +3,7 @@ package kkagong.be.domain.guest.controller;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
@@ -103,6 +104,8 @@ class GuestLastAccessIpPostgresIntegrationTest {
   private static final String ME_PATH = "/api/v1/guests/me";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_GUESTS_PATH = "/api/v1/admin/guests";
+  private static final String ADMIN_IP_BLOCKS_PATH = "/api/v1/admin/ip-blocks";
+  private static final String IP_BLOCK_HISTORY_PATH = ADMIN_IP_BLOCKS_PATH + "/history";
   private static final String IP_REVEAL_PATH = ADMIN_GUESTS_PATH + "/{guestId}/last-access-ip/reveal";
   private static final String ADMIN_LOGIN_ID = "access-ip-detail-admin";
   private static final String ADMIN_PASSWORD = "access-ip-detail-test-password";
@@ -494,11 +497,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
     mvc.perform(revealIpRequest(anonymous, guestId).header(anonymousCsrf.name(), anonymousCsrf.token()))
         .andExpect(status().isUnauthorized());
 
-    String managerLoginId = "access-ip-test-manager";
-    var managerAccount = OperatorAccount.createManager(guestId);
-    managerAccount.registerManagerCredentials(managerLoginId, passwordEncoder.encode(ADMIN_PASSWORD));
-    operatorAccounts.saveAndFlush(managerAccount);
-    var manager = loginAsOperator(managerLoginId, ADMIN_PASSWORD);
+    var manager = loginAsManager(guestId, "access-ip-test-manager");
     var managerCsrf = getOperatorCsrf(manager);
     mvc.perform(revealIpRequest(manager, guestId).header(managerCsrf.name(), managerCsrf.token()))
         .andExpect(status().isForbidden());
@@ -647,8 +646,110 @@ class GuestLastAccessIpPostgresIntegrationTest {
     }
   }
 
+  @Test
+  @DisplayName("IP 차단 이력 조회는 관리자에게만 허용한다")
+  void requiresAdministratorToReadIpBlockHistory() throws Exception {
+    var guest = signUp("차단 이력 매니저", IPV4);
+    var manager = loginAsManager(guest.guestId(), "ip-block-history-manager");
+
+    mvc.perform(get(IP_BLOCK_HISTORY_PATH).secure(true)).andExpect(status().isUnauthorized());
+    mvc.perform(get(IP_BLOCK_HISTORY_PATH).secure(true).session(manager)).andExpect(status().isForbidden());
+    mvc.perform(get(IP_BLOCK_HISTORY_PATH).secure(true).session(loginAsAdministrator()))
+        .andExpect(status().isOk())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(jsonPath("$.data.page").value(0))
+        .andExpect(jsonPath("$.data.size").value(20));
+  }
+
+  @Test
+  @DisplayName("V20에서 3일 차단과 해제 감사 이력을 최신순으로 페이지 조회한다")
+  void readsThreeDayBlockAndReleaseAuditsInHistoryPages() throws Exception {
+    assertThat(jdbc.queryForObject("""
+        SELECT success FROM flyway_schema_history WHERE version = '20'
+        """, Boolean.class)).isTrue();
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    long operatorId = jdbc.queryForObject("SELECT id FROM operator_account WHERE login_id = ?",
+        Long.class, ADMIN_LOGIN_ID);
+    Instant blockedAt = Instant.parse("2026-12-01T01:02:03.123456Z");
+    Instant releasedAt = blockedAt.plus(Duration.ofMinutes(30));
+    Instant expiresAt = blockedAt.plus(Duration.ofDays(3));
+    String blockReason = "공개할 일 제목에 광고 반복";
+    String releaseReason = "신고 재검토 후 해제";
+
+    doReturn(blockedAt).when(clock).instant();
+    long blockId = blockIp(admin, csrf, IPV4, blockReason, Duration.ofDays(3).toMinutes());
+
+    doReturn(releasedAt).when(clock).instant();
+    mvc.perform(post(ADMIN_IP_BLOCKS_PATH + "/{blockId}/release", blockId).secure(true).session(admin)
+            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(Map.of("reason", releaseReason))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.releasedAt").value(releasedAt.toString()))
+        .andExpect(jsonPath("$.data.expiresAt").value(expiresAt.toString()));
+
+    // ID가 더 큰 조치의 처리 시각을 앞선 차단과 같게 두어 정렬 기준 두 가지를 검증한다.
+    doReturn(blockedAt).when(clock).instant();
+    long anotherBlockId = blockIp(admin, csrf, IPV6, "다른 주소 차단", 60L);
+
+    mvc.perform(get(IP_BLOCK_HISTORY_PATH).secure(true).session(admin).param("page", "0").param("size", "2"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.page").value(0))
+        .andExpect(jsonPath("$.data.size").value(2))
+        .andExpect(jsonPath("$.data.totalElements").value(3))
+        .andExpect(jsonPath("$.data.totalPages").value(2))
+        .andExpect(jsonPath("$.data.audits.length()").value(2))
+        .andExpect(jsonPath("$.data.audits[0].blockId").value(blockId))
+        .andExpect(jsonPath("$.data.audits[0].actorOperatorId").value(operatorId))
+        .andExpect(jsonPath("$.data.audits[0].actorRole").value(OperatorRole.ADMIN.name()))
+        .andExpect(jsonPath("$.data.audits[0].action").value("RELEASE"))
+        .andExpect(jsonPath("$.data.audits[0].reason").value(releaseReason))
+        .andExpect(jsonPath("$.data.audits[0].createdAt").value(releasedAt.toString()))
+        .andExpect(jsonPath("$.data.audits[0].previousBlocked").value(true))
+        .andExpect(jsonPath("$.data.audits[0].newBlocked").value(false))
+        .andExpect(jsonPath("$.data.audits[0].previousExpiresAt").value(expiresAt.toString()))
+        .andExpect(jsonPath("$.data.audits[0].newExpiresAt").value(expiresAt.toString()))
+        .andExpect(jsonPath("$.data.audits[1].blockId").value(anotherBlockId));
+
+    mvc.perform(get(IP_BLOCK_HISTORY_PATH).secure(true).session(admin).param("page", "1").param("size", "2"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.page").value(1))
+        .andExpect(jsonPath("$.data.size").value(2))
+        .andExpect(jsonPath("$.data.totalElements").value(3))
+        .andExpect(jsonPath("$.data.totalPages").value(2))
+        .andExpect(jsonPath("$.data.audits.length()").value(1))
+        .andExpect(jsonPath("$.data.audits[0].blockId").value(blockId))
+        .andExpect(jsonPath("$.data.audits[0].actorOperatorId").value(operatorId))
+        .andExpect(jsonPath("$.data.audits[0].actorRole").value(OperatorRole.ADMIN.name()))
+        .andExpect(jsonPath("$.data.audits[0].action").value("BLOCK"))
+        .andExpect(jsonPath("$.data.audits[0].reason").value(blockReason))
+        .andExpect(jsonPath("$.data.audits[0].createdAt").value(blockedAt.toString()))
+        .andExpect(jsonPath("$.data.audits[0].previousBlocked").value(false))
+        .andExpect(jsonPath("$.data.audits[0].newBlocked").value(true))
+        .andExpect(jsonPath("$.data.audits[0].previousExpiresAt").value(nullValue()))
+        .andExpect(jsonPath("$.data.audits[0].newExpiresAt").value(expiresAt.toString()));
+  }
+
+  private long blockIp(MockHttpSession admin, CsrfHeader csrf, String address, String reason, long durationMinutes)
+      throws Exception {
+    var response = mvc.perform(post(ADMIN_IP_BLOCKS_PATH).secure(true).session(admin)
+            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(Map.of(
+                "ipAddress", address, "reason", reason, "durationMinutes", durationMinutes))))
+        .andExpect(status().isCreated())
+        .andReturn().getResponse();
+    return objectMapper.readTree(response.getContentAsString()).path("data").path("blockId").asLong();
+  }
+
   private MockHttpSession loginAsAdministrator() throws Exception {
     return loginAsOperator(ADMIN_LOGIN_ID, ADMIN_PASSWORD);
+  }
+
+  private MockHttpSession loginAsManager(long guestId, String loginId) throws Exception {
+    var manager = OperatorAccount.createManager(guestId);
+    manager.registerManagerCredentials(loginId, passwordEncoder.encode(ADMIN_PASSWORD));
+    operatorAccounts.saveAndFlush(manager);
+    return loginAsOperator(loginId, ADMIN_PASSWORD);
   }
 
   private MockHttpSession loginAsOperator(String loginId, String password) throws Exception {

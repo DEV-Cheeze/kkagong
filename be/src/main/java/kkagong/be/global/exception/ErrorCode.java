@@ -21,6 +21,10 @@ public enum ErrorCode {
   //Business Error
   ADMIN_TARGET_GUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 게스트를 찾을 수 없습니다."),
   ADMIN_GUEST_ACCESS_IP_NOT_FOUND(HttpStatus.NOT_FOUND, "열람할 수 있는 접속 IP가 없습니다."),
+  ADMIN_IP_BLOCK_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 IP 차단 규칙을 찾을 수 없습니다."),
+  ADMIN_IP_BLOCK_ALREADY_ACTIVE(HttpStatus.CONFLICT, "이미 차단 중인 IP입니다."),
+  ADMIN_IP_BLOCK_NOT_ACTIVE(HttpStatus.CONFLICT, "현재 적용 중인 IP 차단만 해제할 수 있습니다."),
+  INVALID_IP_BLOCK_DURATION(HttpStatus.BAD_REQUEST, "차단 기간은 저장 가능한 만료 시각을 갖는 양의 정수 분으로 입력해 주세요."),
   INVALID_GUEST_RETENTION_EXTENSION(HttpStatus.BAD_REQUEST, "새 만료 시각은 기존 보관 기한보다 늦어야 합니다."),
   MANAGER_INVITATION_UNAVAILABLE(HttpStatus.CONFLICT, "현재 상태에서는 매니저 초대를 발급할 수 없습니다."),
   MANAGER_INVITATION_INVALID(HttpStatus.FORBIDDEN, "사용할 수 없는 매니저 초대입니다."),

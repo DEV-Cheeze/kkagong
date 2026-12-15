@@ -157,10 +157,10 @@ class GuestDeletionPostgresIntegrationTest {
 
   @ParameterizedTest(name = "{0} (/{2})")
   @CsvSource({"192.0.2.17, 4, 32", "2001:db8::17, 6, 128"})
-  @DisplayName("V19는 단일 IPv4·IPv6 주소를 최대 24시간 차단 규칙으로 저장한다")
-  void storesSingleAddressBlockForTwentyFourHours(String address, int family, int maskLength) {
+  @DisplayName("V20은 단일 IPv4·IPv6 주소에 3일 차단 규칙을 저장한다")
+  void storesSingleAddressBlockForThreeDays(String address, int family, int maskLength) {
     OffsetDateTime startedAt = OffsetDateTime.parse("2026-06-01T00:00:00Z");
-    OffsetDateTime expiresAt = startedAt.plusHours(24);
+    OffsetDateTime expiresAt = startedAt.plusDays(3);
     var transaction = new TransactionTemplate(transactionManager);
     long blockId = transaction.execute(status -> insertIpBlock(address, startedAt, expiresAt));
 
@@ -175,7 +175,7 @@ class GuestDeletionPostgresIntegrationTest {
 
   @ParameterizedTest(name = "{0}")
   @ValueSource(strings = {"192.0.2.0/24", "2001:db8::/48"})
-  @DisplayName("V19는 IPv4·IPv6 대역의 차단을 거부한다")
+  @DisplayName("IPv4·IPv6 대역의 차단을 거부한다")
   void rejectsNetworkBlock(String network) {
     OffsetDateTime startedAt = OffsetDateTime.parse("2026-06-01T00:00:00Z");
     var transaction = new TransactionTemplate(transactionManager);
@@ -185,14 +185,17 @@ class GuestDeletionPostgresIntegrationTest {
         .hasMessageContaining("ip_block_single_address");
   }
 
-  @Test
-  @DisplayName("V19는 24시간을 초과하는 차단을 거부한다")
-  void rejectsBlockLongerThanTwentyFourHours() {
+  @ParameterizedTest(name = "만료 시각 {0}")
+  @ValueSource(strings = {"2026-06-01T00:00:00Z", "2026-05-31T23:59:59Z", "infinity"})
+  @DisplayName("V20은 시작 이후의 유한한 만료 시각만 허용한다")
+  void rejectsInvalidIpBlockExpiration(String expiresAt) {
     OffsetDateTime startedAt = OffsetDateTime.parse("2026-06-01T00:00:00Z");
-    OffsetDateTime expiresAt = startedAt.plusHours(24).plusSeconds(1);
     var transaction = new TransactionTemplate(transactionManager);
 
-    assertThatThrownBy(() -> transaction.execute(status -> insertIpBlock(IPV4_ADDRESS, startedAt, expiresAt)))
+    assertThatThrownBy(() -> transaction.executeWithoutResult(status -> jdbcTemplate.update("""
+        INSERT INTO ip_block (ip_address, started_at, expires_at)
+        VALUES (CAST(? AS inet), ?, CAST(? AS timestamptz))
+        """, IPV4_ADDRESS, startedAt, expiresAt)))
         .isInstanceOf(DataIntegrityViolationException.class)
         .hasMessageContaining("ip_block_duration");
   }
