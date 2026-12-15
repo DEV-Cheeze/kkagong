@@ -1,6 +1,8 @@
 package kkagong.be.domain.admin.controller;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -10,6 +12,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -24,7 +27,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.concurrent.Executors;
 import kkagong.be.domain.admin.entity.OperatorAccount;
+import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
@@ -32,11 +37,13 @@ import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
+import kkagong.be.domain.inquiry.enums.InquiryStatus;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.entity.TimerState.Phase;
 import kkagong.be.domain.timer.entity.TimerState.Status;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.global.exception.ErrorCode;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -44,11 +51,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -61,6 +70,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -90,6 +100,7 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String SCHEMA = "admin_inquiry_test_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/admin/inquiries";
   private static final String DOWNLOAD_PATH = PATH + "/{inquiryId}/attachments/{attachmentId}";
+  private static final String ASSIGNMENT_PATH = PATH + "/{inquiryId}/assignee";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "inquiry-initial-admin";
   private static final String OPERATOR_PASSWORD = "inquiry-test-password";
@@ -334,7 +345,7 @@ class AdminInquiryPostgresIntegrationTest {
   void returnsDraftAndFinalReplyAccordingToInquiryStatus() throws Exception {
     var author = signUp("문의 작성자");
     long inquiryId = insertInquiry(author.id(), "답변 상태 문의");
-    long adminId = operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow().getOperatorId();
+    long adminId = adminOperatorId();
     var admin = login(ADMIN_LOGIN_ID);
 
     mvc.perform(detail(admin, inquiryId))
@@ -500,6 +511,132 @@ class AdminInquiryPostgresIntegrationTest {
     verifyNoInteractions(s3);
   }
 
+  @ParameterizedTest
+  @EnumSource(OperatorRole.class)
+  @DisplayName("관리자와 매니저가 접수 문의를 본인에게 배정하고 재요청하면 배정 시각을 유지한다")
+  void assignsReceivedInquiryToSelfAndPreservesAssignedAtOnRetry(OperatorRole role) throws Exception {
+    var author = signUp("문의 작성자");
+    long inquiryId = insertInquiry(author.id(), "본인에게 배정할 문의");
+    String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "inquiry-self-assign-manager";
+    long operatorId = role == OperatorRole.ADMIN ? adminOperatorId()
+        : registerManager(signUp("배정 매니저").id(), loginId);
+    var session = login(loginId);
+    var csrf = readCsrf(session);
+
+    var first = mvc.perform(assignToSelf(session, csrf, inquiryId)).andReturn();
+    Instant assignedAt = assertAssignmentResponse(first, inquiryId, operatorId);
+    var expected = new StoredAssignment(InquiryStatus.IN_PROGRESS, operatorId, assignedAt);
+    assertThat(readAssignment(inquiryId)).isEqualTo(expected);
+
+    var retry = mvc.perform(assignToSelf(session, csrf, inquiryId)).andReturn();
+    assertThat(assertAssignmentResponse(retry, inquiryId, operatorId)).isEqualTo(assignedAt);
+    assertThat(readAssignment(inquiryId)).isEqualTo(expected);
+  }
+
+  @Test
+  @DisplayName("서로 다른 운영자가 같은 문의를 동시에 배정하면 한 명만 성공하고 담당자로 저장된다")
+  void persistsOnlyTheWinnerOfConcurrentSelfAssignments() throws Exception {
+    var author = signUp("문의 작성자");
+    long inquiryId = insertInquiry(author.id(), "동시 배정 문의");
+    long adminId = adminOperatorId();
+    String managerLogin = "inquiry-concurrent-assign-manager";
+    long managerId = registerManager(signUp("배정 매니저").id(), managerLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var manager = login(managerLogin);
+    var adminRequest = assignToSelf(admin, readCsrf(admin), inquiryId);
+    var managerRequest = assignToSelf(manager, readCsrf(manager), inquiryId);
+
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var requests = transaction().execute(ignored -> {
+        // 테스트가 문의 행을 먼저 잠그고 두 HTTP 요청이 모두 잠금 대기에 들어간 뒤 해제한다.
+        jdbc.queryForObject("SELECT id FROM inquiry WHERE id = ? FOR UPDATE", Long.class, inquiryId);
+        var adminFuture = executor.submit(() -> mvc.perform(adminRequest).andReturn());
+        var managerFuture = executor.submit(() -> mvc.perform(managerRequest).andReturn());
+        await("두 본인 배정 요청의 문의 행 잠금 대기").pollInSameThread().atMost(10, SECONDS)
+            .until(() -> countRequestsWaitingForInquiryLock() == 2L);
+        return List.of(adminFuture, managerFuture);
+      });
+
+      var adminResult = requests.get(0).get(10, SECONDS);
+      var managerResult = requests.get(1).get(10, SECONDS);
+      int adminStatus = adminResult.getResponse().getStatus();
+      int managerStatus = managerResult.getResponse().getStatus();
+      assertThat(new int[]{adminStatus, managerStatus}).containsExactlyInAnyOrder(200, 409);
+
+      boolean adminWon = adminStatus == HttpStatus.OK.value();
+      long winnerId = adminWon ? adminId : managerId;
+      Instant assignedAt = assertAssignmentResponse(adminWon ? adminResult : managerResult, inquiryId, winnerId);
+      jsonPath("$.message").value(ErrorCode.INQUIRY_ASSIGNMENT_CONFLICT.getMessage())
+          .match(adminWon ? managerResult : adminResult);
+      assertThat(readAssignment(inquiryId))
+          .isEqualTo(new StoredAssignment(InquiryStatus.IN_PROGRESS, winnerId, assignedAt));
+    }
+  }
+
+  @Test
+  @DisplayName("CSRF 토큰이 없거나 다른 세션의 토큰이면 403을 반환하고 문의를 변경하지 않는다")
+  void rejectsSelfAssignmentWithoutMatchingCsrf() throws Exception {
+    var author = signUp("문의 작성자");
+    long inquiryId = insertInquiry(author.id(), "CSRF 검증 문의");
+    var admin = login(ADMIN_LOGIN_ID);
+    readCsrf(admin);
+    var otherSessionCsrf = readCsrf(new MockHttpSession());
+
+    mvc.perform(put(ASSIGNMENT_PATH, inquiryId).secure(true).session(admin))
+        .andExpect(status().isForbidden());
+    mvc.perform(assignToSelf(admin, otherSessionCsrf, inquiryId))
+        .andExpect(status().isForbidden());
+    assertThat(readAssignment(inquiryId)).isEqualTo(new StoredAssignment(InquiryStatus.RECEIVED, null, null));
+  }
+
+  @Test
+  @DisplayName("없는 문의를 본인에게 배정하면 404를 반환한다")
+  void rejectsSelfAssignmentForMissingInquiry() throws Exception {
+    var admin = login(ADMIN_LOGIN_ID);
+
+    mvc.perform(assignToSelf(admin, readCsrf(admin), Long.MAX_VALUE))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_NOT_FOUND.getMessage()));
+  }
+
+  private MockHttpServletRequestBuilder assignToSelf(MockHttpSession session, CsrfHeader csrf, long inquiryId) {
+    return put(ASSIGNMENT_PATH, inquiryId).secure(true).session(session).header(csrf.name(), csrf.token());
+  }
+
+  private Instant assertAssignmentResponse(MvcResult result, long inquiryId, long operatorId) throws Exception {
+    status().isOk().match(result);
+    jsonPath("$.data.inquiryId").value(inquiryId).match(result);
+    jsonPath("$.data.status").value("IN_PROGRESS").match(result);
+    jsonPath("$.data.assigneeOperatorId").value(operatorId).match(result);
+    return Instant.parse(objectMapper.readTree(result.getResponse().getContentAsByteArray())
+        .path("data").path("assignedAt").asString());
+  }
+
+  private StoredAssignment readAssignment(long inquiryId) {
+    return jdbc.queryForObject("""
+        SELECT status, assignee_operator_id, assigned_at FROM inquiry WHERE id = ?
+        """, (row, index) -> {
+      var assignedAt = row.getObject("assigned_at", OffsetDateTime.class);
+      return new StoredAssignment(InquiryStatus.valueOf(row.getString("status")),
+          row.getObject("assignee_operator_id", Long.class), assignedAt == null ? null : assignedAt.toInstant());
+    }, inquiryId);
+  }
+
+  private long countRequestsWaitingForInquiryLock() {
+    // 두 번째 요청이 첫 번째 요청 뒤에서 대기하는 경우도 잠금 대기 사슬에 포함한다.
+    return jdbc.queryForObject("""
+        WITH RECURSIVE waiting(pid) AS (
+          SELECT pg_backend_pid()
+          UNION
+          SELECT locks.pid
+          FROM pg_locks locks
+          JOIN waiting ON waiting.pid = ANY (pg_blocking_pids(locks.pid))
+          WHERE NOT locks.granted AND locks.pid IS NOT NULL
+        )
+        SELECT count(*) - 1 FROM waiting
+        """, Long.class);
+  }
+
   private void assertDownloadHeaders(MockHttpServletResponse response) {
     assertThat(response.getContentType()).isEqualTo(MediaType.IMAGE_PNG_VALUE);
     assertThat(response.getHeader(HttpHeaders.CONTENT_LENGTH)).isEqualTo(String.valueOf(DOWNLOAD_BYTES.length));
@@ -550,15 +687,24 @@ class AdminInquiryPostgresIntegrationTest {
 
   private MockHttpSession login(String loginId) throws Exception {
     var session = new MockHttpSession();
-    var csrfResponse = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true).session(session))
-        .andExpect(status().isOk()).andReturn().getResponse();
-    var csrf = objectMapper.readTree(csrfResponse.getContentAsString()).path("data");
+    var csrf = readCsrf(session);
     var result = mvc.perform(post(ADMIN_AUTH_PATH + "/login").secure(true).session(session)
-            .header(csrf.path("headerName").asString(), csrf.path("token").asString())
+            .header(csrf.name(), csrf.token())
             .contentType(MediaType.APPLICATION_JSON)
             .content(objectMapper.writeValueAsString(Map.of("loginId", loginId, "password", OPERATOR_PASSWORD))))
         .andExpect(status().isNoContent()).andReturn();
     return (MockHttpSession) result.getRequest().getSession(false);
+  }
+
+  private CsrfHeader readCsrf(MockHttpSession session) throws Exception {
+    var response = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true).session(session))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    var data = objectMapper.readTree(response.getContentAsByteArray()).path("data");
+    return new CsrfHeader(data.path("headerName").asString(), data.path("token").asString());
+  }
+
+  private long adminOperatorId() {
+    return operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow().getOperatorId();
   }
 
   private long registerManager(long guestId, String loginId) {
@@ -629,5 +775,11 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   private record AttachmentFixture(long id, String objectKey) {
+  }
+
+  private record CsrfHeader(String name, String token) {
+  }
+
+  private record StoredAssignment(InquiryStatus status, Long assigneeOperatorId, Instant assignedAt) {
   }
 }

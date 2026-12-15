@@ -80,6 +80,22 @@ public class Inquiry extends BaseEntity {
     this.status = InquiryStatus.RECEIVED;
   }
 
+  public void assignTo(OperatorAccount operator, Instant assignedAt) {
+    // 현재 담당자의 재요청이면 기존 배정 시각과 문의 상태를 유지한다.
+    Long operatorId = Objects.requireNonNull(operator.getOperatorId());
+    if (assignee != null && operatorId.equals(assignee.getOperatorId())) {
+      return;
+    }
+
+    // 접수 상태에서만 최초 배정을 확정하고 담당자·배정 시각과 함께 처리 중으로 전환한다.
+    if (status != InquiryStatus.RECEIVED) {
+      throw new ErrorException(ErrorCode.INQUIRY_ASSIGNMENT_CONFLICT);
+    }
+    this.assignedAt = Objects.requireNonNull(assignedAt);
+    this.assignee = operator;
+    this.status = InquiryStatus.IN_PROGRESS;
+  }
+
   private static String normalizeText(String text, int maxLength) {
     // 앞뒤 공백을 제거한 뒤 문자 수를 검사한다. 본문의 내부 줄바꿈은 보존한다.
     String normalized = text == null ? "" : text.strip();

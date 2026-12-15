@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
+import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
 import kkagong.be.domain.admin.service.AdminInquiryService;
@@ -14,6 +15,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -43,6 +45,13 @@ public class AdminInquiryController {
       @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId) {
     // 운영 세션의 운영자 ID와 역할로 문의 상세의 열람 권한을 확인한다.
     return ApiResponse.ok(adminInquiries.getInquiry(inquiryId, operator.getOperatorId(), operator.getRole()));
+  }
+
+  @PutMapping("/{inquiryId}/assignee")
+  public ApiResponse<AdminInquiryAssignmentResponse> assignToSelf(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId) {
+    // 운영 세션에 인증된 운영자를 최초 담당자로 지정한다.
+    return ApiResponse.ok(adminInquiries.assignToSelf(inquiryId, operator.getOperatorId(), operator.getSessionVersion()));
   }
 
   @GetMapping("/{inquiryId}/attachments/{attachmentId}")

@@ -82,6 +82,9 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}",
                 INQUIRY_ATTACHMENT_PATH)
                 .hasAnyRole("ADMIN", "MANAGER")
+            // 문의 본인 배정에는 관리자·매니저 세션과 운영 CSRF 검증을 적용한다.
+            .requestMatchers(HttpMethod.PUT, "/api/v1/admin/inquiries/{inquiryId}/assignee")
+                .hasAnyRole("ADMIN", "MANAGER")
             // 운영 변경 요청에는 기존 CSRF 검증과 관리자 역할을 적용한다.
             .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role",
                 "/api/v1/admin/guests/{guestId}/retention",
