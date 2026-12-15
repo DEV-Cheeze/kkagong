@@ -105,6 +105,7 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String ASSIGNMENT_PATH = PATH + "/{inquiryId}/assignee";
   private static final String ANSWER_DRAFT_PATH = PATH + "/{inquiryId}/answer-draft";
   private static final String INTERNAL_MEMO_PATH = PATH + "/{inquiryId}/internal-memo";
+  private static final String ANSWER_CONFIRMATION_PATH = PATH + "/{inquiryId}/answer/confirm";
   private static final String GUEST_DETAIL_PATH = "/api/v1/inquiries/{inquiryId}";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "inquiry-initial-admin";
@@ -906,6 +907,128 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.internalMemo").doesNotHaveJsonPath());
   }
 
+  @ParameterizedTest
+  @EnumSource(OperatorRole.class)
+  @DisplayName("확정한 답변과 완료 시각은 DB에 저장되고 재요청과 게스트 조회에 동일하게 반환된다")
+  void confirmsSavedDraftAndKeepsTheSameResultOnRetry(OperatorRole role) throws Exception {
+    var author = signUp("문의 작성자");
+    String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "inquiry-answer-confirm-manager";
+    long operatorId = role == OperatorRole.ADMIN ? adminOperatorId()
+        : registerManager(signUp("답변 담당자").id(), loginId);
+    long inquiryId = insertInquiry(author.id(), "답변 확정 문의", operatorId, CREATED_AT);
+    var session = login(loginId);
+    var csrf = readCsrf(session);
+    String draft = "원인을 확인했습니다.\n다시 접속하면 정상적으로 사용할 수 있습니다.";
+    mvc.perform(saveAnswerDraft(session, csrf, inquiryId, draft)).andExpect(status().isOk());
+
+    mvc.perform(get(GUEST_DETAIL_PATH, inquiryId).secure(true).cookie(author.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()));
+
+    var first = mvc.perform(confirmAnswer(session, csrf, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.inquiryId").value(inquiryId))
+        .andExpect(jsonPath("$.data.status").value("ANSWERED"))
+        .andExpect(jsonPath("$.data.publicAnswer").value(draft))
+        .andReturn().getResponse();
+    var firstPayload = objectMapper.readTree(first.getContentAsByteArray());
+    var answeredAt = Instant.parse(firstPayload.path("data").path("answeredAt").asString());
+    var confirmed = new StoredAnswerState(InquiryStatus.ANSWERED, draft, answeredAt);
+    assertThat(readAnswerState(inquiryId)).isEqualTo(confirmed);
+
+    var retry = mvc.perform(confirmAnswer(session, csrf, inquiryId))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    assertThat(objectMapper.readTree(retry.getContentAsByteArray())).isEqualTo(firstPayload);
+    assertThat(readAnswerState(inquiryId)).isEqualTo(confirmed);
+    assertThat(readInquiryText(inquiryId).internalMemo()).isEqualTo(INTERNAL_MEMO);
+
+    mvc.perform(get(GUEST_DETAIL_PATH, inquiryId).secure(true).cookie(author.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("ANSWERED"))
+        .andExpect(jsonPath("$.data.publicAnswer").value(draft))
+        .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toString()))
+        .andExpect(jsonPath("$.data.answerDraft").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.data.internalMemo").doesNotHaveJsonPath());
+  }
+
+  @Test
+  @DisplayName("초안이 없거나 공백만 저장돼 있으면 409이고 처리 중 상태를 유지한다")
+  void rejectsConfirmationWithEmptyDraft() throws Exception {
+    var author = signUp("문의 작성자");
+    long inquiryId = insertInquiry(author.id(), "빈 초안 확인 문의", adminOperatorId(), CREATED_AT);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+
+    mvc.perform(confirmAnswer(admin, csrf, inquiryId))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_ANSWER_DRAFT_REQUIRED.getMessage()));
+    assertThat(readAnswerState(inquiryId)).isEqualTo(new StoredAnswerState(InquiryStatus.IN_PROGRESS, null, null));
+
+    // 기존 데이터에 공백만 담긴 초안이 있어도 확정 단계에서 차단한다.
+    String blankDraft = " \t\n ";
+    transaction().executeWithoutResult(ignored ->
+        jdbc.update("UPDATE inquiry SET public_answer = ? WHERE id = ?", blankDraft, inquiryId));
+    mvc.perform(confirmAnswer(admin, csrf, inquiryId))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_ANSWER_DRAFT_REQUIRED.getMessage()));
+    assertThat(readAnswerState(inquiryId)).isEqualTo(new StoredAnswerState(InquiryStatus.IN_PROGRESS, blankDraft, null));
+  }
+
+  @Test
+  @DisplayName("비담당 운영자와 CSRF 토큰 누락·불일치 요청은 403이고 답변을 확정하지 않는다")
+  void rejectsConfirmationWithoutAssignmentOrMatchingCsrf() throws Exception {
+    var author = signUp("문의 작성자");
+    String managerLogin = "inquiry-answer-confirm-csrf";
+    long managerId = registerManager(signUp("현재 담당자").id(), managerLogin);
+    long inquiryId = insertInquiry(author.id(), "확정 권한과 CSRF 확인 문의", managerId, CREATED_AT);
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    String draft = "아직 확정하기 전인 답변";
+    mvc.perform(saveAnswerDraft(manager, managerCsrf, inquiryId, draft)).andExpect(status().isOk());
+
+    mvc.perform(confirmAnswer(admin, adminCsrf, inquiryId)).andExpect(status().isForbidden());
+    mvc.perform(post(ANSWER_CONFIRMATION_PATH, inquiryId).secure(true).session(manager))
+        .andExpect(status().isForbidden());
+    mvc.perform(confirmAnswer(manager, adminCsrf, inquiryId)).andExpect(status().isForbidden());
+    assertThat(readAnswerState(inquiryId)).isEqualTo(new StoredAnswerState(InquiryStatus.IN_PROGRESS, draft, null));
+  }
+
+  @Test
+  @DisplayName("재배정하면 새 담당자만 이전에 작성된 초안을 확정할 수 있다")
+  void transfersAnswerConfirmationRightsOnReassignment() throws Exception {
+    var author = signUp("문의 작성자");
+    String previousLogin = "inquiry-answer-confirm-previous";
+    String nextLogin = "inquiry-answer-confirm-next";
+    long previousId = registerManager(signUp("이전 담당자").id(), previousLogin);
+    long nextId = registerManager(signUp("새 담당자").id(), nextLogin);
+    long inquiryId = insertInquiry(author.id(), "담당자 교체 이후 확정 문의", previousId, CREATED_AT);
+    var previous = login(previousLogin);
+    var previousCsrf = readCsrf(previous);
+    var next = login(nextLogin);
+    var nextCsrf = readCsrf(next);
+    var admin = login(ADMIN_LOGIN_ID);
+    String draft = "이전 담당자가 남긴 답변 초안";
+
+    mvc.perform(saveAnswerDraft(previous, previousCsrf, inquiryId, draft)).andExpect(status().isOk());
+    mvc.perform(confirmAnswer(next, nextCsrf, inquiryId)).andExpect(status().isForbidden());
+    mvc.perform(reassign(admin, readCsrf(admin), inquiryId, nextId, "담당 업무 변경")).andExpect(status().isOk());
+
+    mvc.perform(confirmAnswer(previous, previousCsrf, inquiryId)).andExpect(status().isForbidden());
+    assertThat(readAnswerState(inquiryId)).isEqualTo(new StoredAnswerState(InquiryStatus.IN_PROGRESS, draft, null));
+
+    mvc.perform(confirmAnswer(next, nextCsrf, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("ANSWERED"))
+        .andExpect(jsonPath("$.data.publicAnswer").value(draft));
+    // 확정된 결과의 재요청도 현재 담당자에게만 허용한다.
+    mvc.perform(confirmAnswer(previous, previousCsrf, inquiryId)).andExpect(status().isForbidden());
+    var storedAssignment = readAssignment(inquiryId);
+    assertThat(storedAssignment.assigneeOperatorId()).isEqualTo(nextId);
+    assertThat(storedAssignment.status()).isEqualTo(InquiryStatus.ANSWERED);
+  }
+
   private MockHttpServletRequestBuilder assignToSelf(MockHttpSession session, CsrfHeader csrf, long inquiryId) {
     return put(ASSIGNMENT_PATH, inquiryId).secure(true).session(session).header(csrf.name(), csrf.token());
   }
@@ -932,6 +1055,10 @@ class AdminInquiryPostgresIntegrationTest {
       String memo) {
     return patchInquiry(session, INTERNAL_MEMO_PATH, inquiryId, Map.of("internalMemo", memo))
         .header(csrf.name(), csrf.token());
+  }
+
+  private MockHttpServletRequestBuilder confirmAnswer(MockHttpSession session, CsrfHeader csrf, long inquiryId) {
+    return post(ANSWER_CONFIRMATION_PATH, inquiryId).secure(true).session(session).header(csrf.name(), csrf.token());
   }
 
   private Instant assertAssignmentResponse(MvcResult result, long inquiryId, long operatorId) throws Exception {
@@ -967,6 +1094,16 @@ class AdminInquiryPostgresIntegrationTest {
         SELECT public_answer, internal_memo FROM inquiry WHERE id = ?
         """, (row, index) -> new StoredInquiryText(row.getString("public_answer"), row.getString("internal_memo")),
         inquiryId);
+  }
+
+  private StoredAnswerState readAnswerState(long inquiryId) {
+    return jdbc.queryForObject("""
+        SELECT status, public_answer, answered_at FROM inquiry WHERE id = ?
+        """, (row, index) -> {
+      var answeredAt = row.getObject("answered_at", OffsetDateTime.class);
+      return new StoredAnswerState(InquiryStatus.valueOf(row.getString("status")), row.getString("public_answer"),
+          answeredAt == null ? null : answeredAt.toInstant());
+    }, inquiryId);
   }
 
   private long countRequestsWaitingForInquiryLock() {
@@ -1141,5 +1278,8 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   private record StoredInquiryText(String publicAnswer, String internalMemo) {
+  }
+
+  private record StoredAnswerState(InquiryStatus status, String publicAnswer, Instant answeredAt) {
   }
 }

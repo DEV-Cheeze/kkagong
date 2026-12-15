@@ -5,6 +5,7 @@ import jakarta.validation.Valid;
 import kkagong.be.domain.admin.dto.request.AdminInquiryAnswerDraftRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryInternalMemoRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryReassignmentRequest;
+import kkagong.be.domain.admin.dto.response.AdminInquiryAnswerConfirmationResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
@@ -20,6 +21,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -87,6 +89,14 @@ public class AdminInquiryController {
     adminInquiries.saveInternalMemo(inquiryId, operator.getOperatorId(), operator.getSessionVersion(),
         request.internalMemo());
     return ApiResponse.ok_noContent();
+  }
+
+  @PostMapping("/{inquiryId}/answer/confirm")
+  public ApiResponse<AdminInquiryAnswerConfirmationResponse> confirmAnswer(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId) {
+    // 운영 세션의 담당자가 이미 저장한 초안을 확정하고 최종 답변을 반환한다.
+    return ApiResponse.ok(adminInquiries.confirmAnswer(inquiryId, operator.getOperatorId(),
+        operator.getSessionVersion()));
   }
 
   @GetMapping("/{inquiryId}/attachments/{attachmentId}")

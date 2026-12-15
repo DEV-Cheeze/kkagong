@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import kkagong.be.domain.admin.dto.response.AdminInquiryAnswerConfirmationResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
@@ -131,6 +132,18 @@ public class AdminInquiryService {
     var inquiry = lockInquiry(inquiryId);
     var operator = requireSessionOperator(operatorId, sessionVersion);
     inquiry.saveInternalMemo(operator, internalMemo);
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public AdminInquiryAnswerConfirmationResponse confirmAnswer(Long inquiryId, Long operatorId, long sessionVersion) {
+    // 배정·초안 저장과 동일한 행을 잠근 뒤 최신 문의와 운영 세션을 확인한다.
+    var inquiry = lockInquiry(inquiryId);
+    var operator = requireSessionOperator(operatorId, sessionVersion);
+
+    // 첫 응답과 재요청의 완료 시각이 일치하도록 DB와 같은 마이크로초 정밀도로 넘긴다.
+    inquiry.confirmAnswer(operator, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    return new AdminInquiryAnswerConfirmationResponse(inquiry.getInquiryId(), inquiry.getStatus(),
+        inquiry.getPublicAnswer(), inquiry.getAnsweredAt());
   }
 
   private Inquiry lockInquiry(Long inquiryId) {

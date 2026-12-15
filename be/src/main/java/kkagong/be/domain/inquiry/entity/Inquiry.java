@@ -120,13 +120,38 @@ public class Inquiry extends BaseEntity {
     this.internalMemo = draftOrMemoText(internalMemo);
   }
 
-  private void requireEditableBy(OperatorAccount operator) {
-    // 관리자도 현재 담당자인 경우에만 처리 중인 문의의 초안과 메모를 수정할 수 있다.
-    if (!isAssignedTo(operator)) {
-      throw new ErrorException(ErrorCode.FORBIDDEN);
+  public void confirmAnswer(OperatorAccount operator, Instant answeredAt) {
+    requireAssignee(operator);
+
+    // 담당자가 확정 요청을 다시 보내면 이미 저장된 답변과 완료 시각을 유지한다.
+    if (status == InquiryStatus.ANSWERED) {
+      return;
     }
+
+    // 최초 확정에는 처리 중 상태와 저장된 답변 초안이 필요하다.
+    if (status != InquiryStatus.IN_PROGRESS) {
+      throw new ErrorException(ErrorCode.INQUIRY_ANSWER_CONFIRMATION_CONFLICT);
+    }
+    if (publicAnswer == null || publicAnswer.isBlank()) {
+      throw new ErrorException(ErrorCode.INQUIRY_ANSWER_DRAFT_REQUIRED);
+    }
+
+    // 초안이 담긴 답변 컬럼을 그대로 쓰고 상태와 완료 시각을 한 번에 확정한다.
+    this.answeredAt = Objects.requireNonNull(answeredAt);
+    this.status = InquiryStatus.ANSWERED;
+  }
+
+  private void requireEditableBy(OperatorAccount operator) {
+    requireAssignee(operator);
     if (status != InquiryStatus.IN_PROGRESS) {
       throw new ErrorException(ErrorCode.INQUIRY_EDIT_CONFLICT);
+    }
+  }
+
+  private void requireAssignee(OperatorAccount operator) {
+    // 관리자도 현재 담당자인 경우에만 문의 답변과 메모를 변경할 수 있다.
+    if (!isAssignedTo(operator)) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
     }
   }
 
