@@ -1,16 +1,26 @@
 package kkagong.be.domain.admin.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayInputStream;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.UUID;
@@ -37,9 +47,12 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -52,6 +65,10 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
@@ -72,9 +89,14 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String POSTGRES_PASSWORD = System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
   private static final String SCHEMA = "admin_inquiry_test_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/admin/inquiries";
+  private static final String DOWNLOAD_PATH = PATH + "/{inquiryId}/attachments/{attachmentId}";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "inquiry-initial-admin";
   private static final String OPERATOR_PASSWORD = "inquiry-test-password";
+  private static final String ATTACHMENT_BUCKET = "admin-inquiry-download-test";
+  private static final String DOWNLOAD_FILENAME = "문의 화면 캡처.png";
+  private static final byte[] DOWNLOAD_BYTES = Base64.getDecoder().decode(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZfkAAAAASUVORK5CYII=");
   private static final String INQUIRY_BODY = "타이머가 멈췄어요.\n재접속해도 잔여시간이 돌아오지 않아요.";
   private static final String INTERNAL_MEMO = "재접속 직전 상태 확인 중";
   private static final TimerDurations TIMER_DURATIONS = new TimerDurations(25, 5, 15);
@@ -113,6 +135,9 @@ class AdminInquiryPostgresIntegrationTest {
   @Autowired
   private ObjectMapper objectMapper;
 
+  @MockitoBean(name = "inquiryS3Client", enforceOverride = true)
+  private S3Client s3;
+
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
     registry.add("spring.datasource.url", AdminInquiryPostgresIntegrationTest::jdbcUrl);
@@ -121,6 +146,7 @@ class AdminInquiryPostgresIntegrationTest {
     registry.add("spring.flyway.schemas", () -> SCHEMA);
     registry.add("kkagong.admin.bootstrap.login-id", () -> ADMIN_LOGIN_ID);
     registry.add("kkagong.admin.bootstrap.password", () -> OPERATOR_PASSWORD);
+    registry.add("kkagong.inquiry.s3.bucket", () -> ATTACHMENT_BUCKET);
   }
 
   @BeforeEach
@@ -283,8 +309,8 @@ class AdminInquiryPostgresIntegrationTest {
     insertAttachment(anotherInquiry, 1, "unrelated.png", "image/png", 900);
 
     // 생성된 행 ID와 등록 순서가 다른 상태에서 첨부 목록을 조회한다.
-    long secondAttachment = insertAttachment(inquiryId, 2, "두 번째.jpeg", "image/jpeg", 200);
-    long firstAttachment = insertAttachment(inquiryId, 1, "첫 번째.png", "image/png", 100);
+    var secondAttachment = insertAttachment(inquiryId, 2, "두 번째.jpeg", "image/jpeg", 200);
+    var firstAttachment = insertAttachment(inquiryId, 1, "첫 번째.png", "image/png", 100);
 
     mvc.perform(detail(login(ADMIN_LOGIN_ID), inquiryId))
         .andExpect(status().isOk())
@@ -294,12 +320,12 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.author.guestId").value(author.id()))
         .andExpect(jsonPath("$.data.assignee").value(nullValue()))
         .andExpect(jsonPath("$.data.attachments.length()").value(2))
-        .andExpect(jsonPath("$.data.attachments[0].attachmentId").value(firstAttachment))
+        .andExpect(jsonPath("$.data.attachments[0].attachmentId").value(firstAttachment.id()))
         .andExpect(jsonPath("$.data.attachments[0].originalFilename").value("첫 번째.png"))
         .andExpect(jsonPath("$.data.attachments[0].contentType").value("image/png"))
         .andExpect(jsonPath("$.data.attachments[0].sizeBytes").value(100))
         .andExpect(jsonPath("$.data.attachments[0].objectKey").doesNotHaveJsonPath())
-        .andExpect(jsonPath("$.data.attachments[1].attachmentId").value(secondAttachment))
+        .andExpect(jsonPath("$.data.attachments[1].attachmentId").value(secondAttachment.id()))
         .andExpect(jsonPath("$.data.dailyFocus").value(nullValue()));
   }
 
@@ -376,6 +402,112 @@ class AdminInquiryPostgresIntegrationTest {
         visitStore.clearRetryableFailure(afterFocus);
       });
     }
+  }
+
+  @Test
+  @DisplayName("관리자와 담당 매니저는 첨부를 다운로드하고 HEAD에서는 S3 호출 없이 헤더만 받는다")
+  void downloadsAttachmentForAdministratorAndCurrentAssignee() throws Exception {
+    var author = signUp("문의 작성자");
+    String assigneeLogin = "inquiry-download-assignee";
+    long assigneeId = registerManager(signUp("담당 매니저").id(), assigneeLogin);
+    long inquiryId = insertInquiry(author.id(), "배정된 첨부 문의", assigneeId, CREATED_AT);
+    var attachment = insertDownloadableAttachment(inquiryId);
+    var sessions = List.of(login(ADMIN_LOGIN_ID), login(assigneeLogin));
+
+    for (var session : sessions) {
+      var response = mvc.perform(head(DOWNLOAD_PATH, inquiryId, attachment.id()).secure(true).session(session))
+          .andExpect(status().isOk())
+          .andExpect(content().bytes(new byte[0]))
+          .andReturn().getResponse();
+      assertDownloadHeaders(response);
+    }
+    verifyNoInteractions(s3);
+
+    // 두 GET 요청에서 각각 새 스트림을 열어 실제 응답 바이트와 DB 객체 키 사용을 확인한다.
+    var request = GetObjectRequest.builder().bucket(ATTACHMENT_BUCKET).key(attachment.objectKey()).build();
+    var object = GetObjectResponse.builder()
+        .contentType(MediaType.IMAGE_PNG_VALUE)
+        .contentLength((long) DOWNLOAD_BYTES.length)
+        .build();
+    when(s3.getObject(request)).thenAnswer(invocation ->
+        new ResponseInputStream<>(object, new ByteArrayInputStream(DOWNLOAD_BYTES)));
+
+    for (var session : sessions) {
+      var response = mvc.perform(get(DOWNLOAD_PATH, inquiryId, attachment.id()).secure(true).session(session))
+          .andExpect(status().isOk())
+          .andExpect(content().bytes(DOWNLOAD_BYTES))
+          .andReturn().getResponse();
+      assertDownloadHeaders(response);
+    }
+    verify(s3, times(2)).getObject(request);
+    verifyNoMoreInteractions(s3);
+  }
+
+  @Test
+  @DisplayName("비담당 매니저와 미배정 문의의 첨부 요청은 S3 호출 없이 403을 반환한다")
+  void forbidsDownloadsForManagersWithoutAssignment() throws Exception {
+    var author = signUp("문의 작성자");
+    String otherLogin = "inquiry-download-other";
+    long assigneeId = registerManager(signUp("담당 매니저").id(), "inquiry-download-assigned-manager");
+    registerManager(signUp("다른 매니저").id(), otherLogin);
+    var other = login(otherLogin);
+    long assignedInquiry = insertInquiry(author.id(), "배정된 문의", assigneeId, CREATED_AT);
+    long unassignedInquiry = insertInquiry(author.id(), "미배정 문의");
+    var assignedAttachment = insertDownloadableAttachment(assignedInquiry);
+    var unassignedAttachment = insertDownloadableAttachment(unassignedInquiry);
+
+    mvc.perform(get(DOWNLOAD_PATH, assignedInquiry, assignedAttachment.id()).secure(true).session(other))
+        .andExpect(status().isForbidden());
+    mvc.perform(head(DOWNLOAD_PATH, assignedInquiry, assignedAttachment.id()).secure(true).session(other))
+        .andExpect(status().isForbidden());
+    mvc.perform(get(DOWNLOAD_PATH, unassignedInquiry, unassignedAttachment.id()).secure(true).session(other))
+        .andExpect(status().isForbidden());
+    verifyNoInteractions(s3);
+  }
+
+  @Test
+  @DisplayName("운영 세션 없이 첨부를 요청하면 S3 호출 없이 401을 반환한다")
+  void requiresOperatorSessionForAttachmentDownload() throws Exception {
+    var author = signUp("문의 작성자");
+    long inquiryId = insertInquiry(author.id(), "인증이 필요한 첨부 문의");
+    var attachment = insertDownloadableAttachment(inquiryId);
+
+    mvc.perform(get(DOWNLOAD_PATH, inquiryId, attachment.id()).secure(true)).andExpect(status().isUnauthorized());
+    mvc.perform(get(DOWNLOAD_PATH, inquiryId, attachment.id()).secure(true).cookie(author.cookie()))
+        .andExpect(status().isUnauthorized());
+    mvc.perform(head(DOWNLOAD_PATH, inquiryId, attachment.id()).secure(true)).andExpect(status().isUnauthorized());
+    verifyNoInteractions(s3);
+  }
+
+  @Test
+  @DisplayName("없는 문의와 다른 문의의 첨부, 없는 첨부는 S3 호출 없이 404를 반환한다")
+  void rejectsDownloadsWithMissingInquiryOrMismatchedAttachment() throws Exception {
+    var author = signUp("문의 작성자");
+    String assigneeLogin = "inquiry-download-scope-manager";
+    long assigneeId = registerManager(signUp("담당 매니저").id(), assigneeLogin);
+    long inquiryId = insertInquiry(author.id(), "조회 가능한 문의", assigneeId, CREATED_AT);
+    long otherInquiry = insertInquiry(author.id(), "다른 문의");
+    var otherAttachment = insertDownloadableAttachment(otherInquiry);
+
+    for (var session : List.of(login(ADMIN_LOGIN_ID), login(assigneeLogin))) {
+      mvc.perform(get(DOWNLOAD_PATH, Long.MAX_VALUE, otherAttachment.id()).secure(true).session(session))
+          .andExpect(status().isNotFound());
+      mvc.perform(get(DOWNLOAD_PATH, inquiryId, otherAttachment.id()).secure(true).session(session))
+          .andExpect(status().isNotFound());
+      mvc.perform(get(DOWNLOAD_PATH, inquiryId, Long.MAX_VALUE).secure(true).session(session))
+          .andExpect(status().isNotFound());
+    }
+    verifyNoInteractions(s3);
+  }
+
+  private void assertDownloadHeaders(MockHttpServletResponse response) {
+    assertThat(response.getContentType()).isEqualTo(MediaType.IMAGE_PNG_VALUE);
+    assertThat(response.getHeader(HttpHeaders.CONTENT_LENGTH)).isEqualTo(String.valueOf(DOWNLOAD_BYTES.length));
+    assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+
+    var disposition = ContentDisposition.parse(response.getHeader(HttpHeaders.CONTENT_DISPOSITION));
+    assertThat(disposition.isAttachment()).isTrue();
+    assertThat(disposition.getFilename()).isEqualTo(DOWNLOAD_FILENAME);
   }
 
   private void assertFilteredPage(MockHttpSession session, int page, long... ids) throws Exception {
@@ -455,13 +587,20 @@ class AdminInquiryPostgresIntegrationTest {
         """, Long.class, authorId, assigneeId, title, INQUIRY_BODY, INTERNAL_MEMO, inquiryStatus, createdAt, assignedAt));
   }
 
-  private long insertAttachment(long inquiryId, int order, String filename, String contentType, long sizeBytes) {
-    return transaction().execute(ignored -> jdbc.queryForObject("""
+  private AttachmentFixture insertDownloadableAttachment(long inquiryId) {
+    return insertAttachment(inquiryId, 1, DOWNLOAD_FILENAME, MediaType.IMAGE_PNG_VALUE, DOWNLOAD_BYTES.length);
+  }
+
+  private AttachmentFixture insertAttachment(long inquiryId, int order, String filename, String contentType,
+      long sizeBytes) {
+    String objectKey = "inquiries/" + UUID.randomUUID();
+    long id = transaction().execute(ignored -> jdbc.queryForObject("""
         INSERT INTO inquiry_attachment (inquiry_id, object_key, original_filename, content_type, size_bytes,
             attachment_order)
         VALUES (?, ?, ?, ?, ?, ?)
         RETURNING id
-        """, Long.class, inquiryId, "inquiries/" + UUID.randomUUID(), filename, contentType, sizeBytes, order));
+        """, Long.class, inquiryId, objectKey, filename, contentType, sizeBytes, order));
+    return new AttachmentFixture(id, objectKey);
   }
 
   private void insertDailyFocus(DailyFocusId focusId, long totalMs) {
@@ -487,5 +626,8 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   private record GuestSession(long id, Cookie cookie) {
+  }
+
+  private record AttachmentFixture(long id, String objectKey) {
   }
 }

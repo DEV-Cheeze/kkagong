@@ -42,6 +42,8 @@ import tools.jackson.databind.ObjectMapper;
 @Configuration(proxyBeanMethods = false)
 public class AdminSecurityConfig {
 
+  private static final String INQUIRY_ATTACHMENT_PATH = "/api/v1/admin/inquiries/{inquiryId}/attachments/{attachmentId}";
+
   @Bean
   @Order(1)
   SecurityFilterChain adminFilterChain(HttpSecurity http, ObjectMapper objectMapper,
@@ -73,10 +75,12 @@ public class AdminSecurityConfig {
             // 본인 정보 조회에는 인증된 관리자 또는 매니저 세션이 필요하다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
-            // 관리자·매니저 세션을 확인하고, 문의 상세에서는 서비스가 현재 담당자를 검사한다.
-            .requestMatchers(HttpMethod.GET, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}")
+            // 관리자·매니저 세션을 확인하고, 상세와 첨부 조회는 서비스에서 현재 담당자를 검사한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}",
+                INQUIRY_ATTACHMENT_PATH)
                 .hasAnyRole("ADMIN", "MANAGER")
-            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}")
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}",
+                INQUIRY_ATTACHMENT_PATH)
                 .hasAnyRole("ADMIN", "MANAGER")
             // 운영 변경 요청에는 기존 CSRF 검증과 관리자 역할을 적용한다.
             .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role",

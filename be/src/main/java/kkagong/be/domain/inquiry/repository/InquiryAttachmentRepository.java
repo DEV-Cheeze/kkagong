@@ -23,4 +23,22 @@ public interface InquiryAttachmentRepository extends JpaRepository<InquiryAttach
       """)
   Optional<InquiryAttachment> findOwnedAttachment(@Param("guestId") Long guestId, @Param("inquiryId") Long inquiryId,
       @Param("attachmentId") Long attachmentId);
+
+  // 현재 담당자와 요청한 첨부를 같은 조회에서 확인한다. 첨부가 일치하지 않아도 문의 행은 반환한다.
+  @Query("""
+      SELECT CASE WHEN assignee.operatorId = :operatorId THEN TRUE ELSE FALSE END AS assignedToOperator,
+          attachment AS attachment
+      FROM Inquiry i
+      LEFT JOIN i.assignee assignee
+      LEFT JOIN InquiryAttachment attachment ON attachment.inquiry = i AND attachment.attachmentId = :attachmentId
+      WHERE i.inquiryId = :inquiryId
+      """)
+  Optional<OperatorAttachmentRow> findAttachmentForOperator(@Param("operatorId") Long operatorId,
+      @Param("inquiryId") Long inquiryId, @Param("attachmentId") Long attachmentId);
+
+  interface OperatorAttachmentRow {
+    boolean isAssignedToOperator();
+
+    InquiryAttachment getAttachment();
+  }
 }

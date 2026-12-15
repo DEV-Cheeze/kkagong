@@ -1,11 +1,16 @@
 package kkagong.be.domain.admin.controller;
 
+import jakarta.servlet.http.HttpServletRequest;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
 import kkagong.be.domain.admin.service.AdminInquiryService;
+import kkagong.be.domain.inquiry.controller.InquiryAttachmentDownloadResponse;
+import kkagong.be.domain.inquiry.service.InquiryAttachmentDownloadService;
 import kkagong.be.global.response.ApiResponse;
 import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +24,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminInquiryController {
 
   private final AdminInquiryService adminInquiries;
+  private final InquiryAttachmentDownloadService attachmentDownloads;
+  private final InquiryAttachmentDownloadResponse attachmentResponses;
 
   @GetMapping
   public ApiResponse<AdminInquiryListResponse> getInquiries(
@@ -36,5 +43,17 @@ public class AdminInquiryController {
       @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId) {
     // 운영 세션의 운영자 ID와 역할로 문의 상세의 열람 권한을 확인한다.
     return ApiResponse.ok(adminInquiries.getInquiry(inquiryId, operator.getOperatorId(), operator.getRole()));
+  }
+
+  @GetMapping("/{inquiryId}/attachments/{attachmentId}")
+  public ResponseEntity<InputStreamResource> downloadAttachment(
+      @AuthenticationPrincipal OperatorPrincipal operator,
+      @PathVariable("inquiryId") Long inquiryId,
+      @PathVariable("attachmentId") Long attachmentId,
+      HttpServletRequest request) {
+    // 운영 세션의 역할과 현재 담당자로 열람 권한을 확인한 뒤 문의에 속한 첨부만 스트리밍한다.
+    var attachment = attachmentDownloads.getOperatorAttachment(inquiryId, attachmentId,
+        operator.getOperatorId(), operator.getRole());
+    return attachmentResponses.create(attachment, request.getMethod());
   }
 }
