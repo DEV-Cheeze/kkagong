@@ -2,6 +2,8 @@ package kkagong.be.domain.admin.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import kkagong.be.domain.admin.dto.request.AdminInquiryAnswerDraftRequest;
+import kkagong.be.domain.admin.dto.request.AdminInquiryInternalMemoRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryReassignmentRequest;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
@@ -65,6 +67,26 @@ public class AdminInquiryController {
     // 조치한 관리자는 운영 세션에서 확인하고, 요청에서 새 담당자와 필수 사유를 받는다.
     return ApiResponse.ok(adminInquiries.reassign(inquiryId, administrator.getOperatorId(), administrator.getRole(),
         administrator.getSessionVersion(), request.assigneeOperatorId(), request.reason()));
+  }
+
+  @PatchMapping("/{inquiryId}/answer-draft")
+  public ApiResponse<Void> saveAnswerDraft(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId,
+      @Valid @RequestBody AdminInquiryAnswerDraftRequest request) {
+    // 운영 세션의 운영자 ID로 현재 담당자를 확인하고 검증한 초안만 넘긴다.
+    adminInquiries.saveAnswerDraft(inquiryId, operator.getOperatorId(), operator.getSessionVersion(),
+        request.answerDraft());
+    return ApiResponse.ok_noContent();
+  }
+
+  @PatchMapping("/{inquiryId}/internal-memo")
+  public ApiResponse<Void> saveInternalMemo(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId,
+      @Valid @RequestBody AdminInquiryInternalMemoRequest request) {
+    // 내부 메모 저장은 별도 요청으로 처리해 답변 초안과 독립적으로 갱신한다.
+    adminInquiries.saveInternalMemo(inquiryId, operator.getOperatorId(), operator.getSessionVersion(),
+        request.internalMemo());
+    return ApiResponse.ok_noContent();
   }
 
   @GetMapping("/{inquiryId}/attachments/{attachmentId}")

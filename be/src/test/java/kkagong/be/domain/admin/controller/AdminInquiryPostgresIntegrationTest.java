@@ -103,6 +103,9 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String PATH = "/api/v1/admin/inquiries";
   private static final String DOWNLOAD_PATH = PATH + "/{inquiryId}/attachments/{attachmentId}";
   private static final String ASSIGNMENT_PATH = PATH + "/{inquiryId}/assignee";
+  private static final String ANSWER_DRAFT_PATH = PATH + "/{inquiryId}/answer-draft";
+  private static final String INTERNAL_MEMO_PATH = PATH + "/{inquiryId}/internal-memo";
+  private static final String GUEST_DETAIL_PATH = "/api/v1/inquiries/{inquiryId}";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "inquiry-initial-admin";
   private static final String OPERATOR_PASSWORD = "inquiry-test-password";
@@ -371,9 +374,7 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.answeredAt").value(nullValue()));
 
     var answeredAt = CREATED_AT.plusMinutes(10);
-    transaction().executeWithoutResult(ignored -> jdbc.update("""
-        UPDATE inquiry SET status = 'ANSWERED', answered_at = ?, public_answer = ? WHERE id = ?
-        """, answeredAt, "잔여시간 복구 문제를 수정했습니다.", inquiryId));
+    setAnswered(inquiryId, "잔여시간 복구 문제를 수정했습니다.", answeredAt);
     mvc.perform(detail(admin, inquiryId))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.status").value("ANSWERED"))
@@ -659,7 +660,7 @@ class AdminInquiryPostgresIntegrationTest {
     mvc.perform(reassign(manager, readCsrf(manager), inquiryId, targetId, reason))
         .andExpect(status().isForbidden());
     readCsrf(admin);
-    mvc.perform(patchAssignee(admin, inquiryId, Map.of("assigneeOperatorId", targetId, "reason", reason)))
+    mvc.perform(patchInquiry(admin, ASSIGNMENT_PATH, inquiryId, Map.of("assigneeOperatorId", targetId, "reason", reason)))
         .andExpect(status().isForbidden());
     mvc.perform(reassign(admin, readCsrf(manager), inquiryId, targetId, reason))
         .andExpect(status().isForbidden());
@@ -678,7 +679,7 @@ class AdminInquiryPostgresIntegrationTest {
     var csrf = readCsrf(admin);
     long targetId = adminOperatorId();
 
-    mvc.perform(patchAssignee(admin, inquiryId, Map.of("assigneeOperatorId", targetId))
+    mvc.perform(patchInquiry(admin, ASSIGNMENT_PATH, inquiryId, Map.of("assigneeOperatorId", targetId))
             .header(csrf.name(), csrf.token()))
         .andExpect(status().isBadRequest());
     mvc.perform(reassign(admin, csrf, inquiryId, targetId, " \t "))
@@ -694,9 +695,7 @@ class AdminInquiryPostgresIntegrationTest {
     long previousId = registerManager(signUp("현재 담당자").id(), "inquiry-reassign-status-manager");
     long received = insertInquiry(author.id(), "접수 상태 문의");
     long answered = insertInquiry(author.id(), "답변 완료 문의", previousId, CREATED_AT);
-    transaction().executeWithoutResult(ignored -> jdbc.update("""
-        UPDATE inquiry SET status = 'ANSWERED', answered_at = ?, public_answer = ? WHERE id = ?
-        """, CREATED_AT.plusMinutes(2), "답변을 완료했습니다.", answered));
+    setAnswered(answered, "답변을 완료했습니다.", CREATED_AT.plusMinutes(2));
     var admin = login(ADMIN_LOGIN_ID);
     var csrf = readCsrf(admin);
     long targetId = adminOperatorId();
@@ -774,18 +773,164 @@ class AdminInquiryPostgresIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @EnumSource(OperatorRole.class)
+  @DisplayName("담당 운영자는 답변 초안과 내부 메모를 서로 독립적으로 저장하고 비운다")
+  void savesAndClearsOnlyTheRequestedInquiryField(OperatorRole role) throws Exception {
+    var author = signUp("문의 작성자");
+    String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "inquiry-edit-assignee";
+    long operatorId = role == OperatorRole.ADMIN ? adminOperatorId()
+        : registerManager(signUp("현재 담당자").id(), loginId);
+    long inquiryId = insertInquiry(author.id(), "초안과 메모 저장 문의", operatorId, CREATED_AT);
+    var session = login(loginId);
+    var csrf = readCsrf(session);
+    String draft = "답변을 준비하고 있습니다.\n확인한 내용을 다시 알려드리겠습니다.";
+    String memo = "재현 환경 확인\n서버 로그 검토 중";
+
+    mvc.perform(saveAnswerDraft(session, csrf, inquiryId, draft)).andExpect(status().isOk());
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(draft, INTERNAL_MEMO));
+
+    mvc.perform(saveInternalMemo(session, csrf, inquiryId, memo)).andExpect(status().isOk());
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(draft, memo));
+    mvc.perform(detail(session, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"))
+        .andExpect(jsonPath("$.data.answerDraft").value(draft))
+        .andExpect(jsonPath("$.data.internalMemo").value(memo))
+        .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()));
+
+    mvc.perform(saveAnswerDraft(session, csrf, inquiryId, "")).andExpect(status().isOk());
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(null, memo));
+    mvc.perform(saveAnswerDraft(session, csrf, inquiryId, draft)).andExpect(status().isOk());
+    mvc.perform(saveInternalMemo(session, csrf, inquiryId, " \t\n ")).andExpect(status().isOk());
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(draft, null));
+  }
+
+  @Test
+  @DisplayName("재배정 후에는 새 담당자만 초안과 내부 메모를 저장한다")
+  void transfersInquiryEditingRightsOnReassignment() throws Exception {
+    var author = signUp("문의 작성자");
+    String previousLogin = "inquiry-edit-previous";
+    String nextLogin = "inquiry-edit-next";
+    long previousId = registerManager(signUp("이전 담당자").id(), previousLogin);
+    long nextId = registerManager(signUp("새 담당자").id(), nextLogin);
+    long inquiryId = insertInquiry(author.id(), "편집 권한 이전 문의", previousId, CREATED_AT);
+    var previous = login(previousLogin);
+    var previousCsrf = readCsrf(previous);
+    var next = login(nextLogin);
+    var nextCsrf = readCsrf(next);
+    var admin = login(ADMIN_LOGIN_ID);
+
+    String originalDraft = "기존 담당자의 초안";
+    mvc.perform(saveAnswerDraft(previous, previousCsrf, inquiryId, originalDraft)).andExpect(status().isOk());
+    mvc.perform(reassign(admin, readCsrf(admin), inquiryId, nextId, "담당 업무 변경")).andExpect(status().isOk());
+
+    // 이미 로그인한 세션이라도 이전 담당자의 요청은 막고 새 담당자의 요청은 반영한다.
+    mvc.perform(saveAnswerDraft(previous, previousCsrf, inquiryId, "권한 없는 초안")).andExpect(status().isForbidden());
+    mvc.perform(saveInternalMemo(previous, previousCsrf, inquiryId, "권한 없는 메모")).andExpect(status().isForbidden());
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(originalDraft, INTERNAL_MEMO));
+
+    String newDraft = "새 담당자의 초안";
+    String newMemo = "새 담당자의 내부 메모";
+    mvc.perform(saveAnswerDraft(next, nextCsrf, inquiryId, newDraft)).andExpect(status().isOk());
+    mvc.perform(saveInternalMemo(next, nextCsrf, inquiryId, newMemo)).andExpect(status().isOk());
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(newDraft, newMemo));
+  }
+
+  @Test
+  @DisplayName("비담당 운영자와 CSRF 토큰이 없거나 일치하지 않는 요청은 두 저장 API에서 403이다")
+  void rejectsInquiryEditsWithoutAssignmentOrMatchingCsrf() throws Exception {
+    var author = signUp("문의 작성자");
+    String managerLogin = "inquiry-edit-csrf-manager";
+    long managerId = registerManager(signUp("현재 담당자").id(), managerLogin);
+    long inquiryId = insertInquiry(author.id(), "편집 권한과 CSRF 확인 문의", managerId, CREATED_AT);
+    var manager = login(managerLogin);
+    readCsrf(manager);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    var edits = Map.of(ANSWER_DRAFT_PATH, Map.of("answerDraft", "저장되면 안 되는 초안"),
+        INTERNAL_MEMO_PATH, Map.of("internalMemo", "저장되면 안 되는 메모"));
+
+    for (var edit : edits.entrySet()) {
+      var path = edit.getKey();
+      var body = edit.getValue();
+      mvc.perform(patchInquiry(admin, path, inquiryId, body).header(adminCsrf.name(), adminCsrf.token()))
+          .andExpect(status().isForbidden());
+      mvc.perform(patchInquiry(manager, path, inquiryId, body)).andExpect(status().isForbidden());
+      mvc.perform(patchInquiry(manager, path, inquiryId, body).header(adminCsrf.name(), adminCsrf.token()))
+          .andExpect(status().isForbidden());
+    }
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(null, INTERNAL_MEMO));
+  }
+
+  @Test
+  @DisplayName("게스트에게는 확정 답변만 공개하고 완료한 문의의 초안·메모 변경은 409로 거부한다")
+  void exposesOnlyFinalAnswerAndRejectsEditsAfterCompletion() throws Exception {
+    var author = signUp("문의 작성자");
+    String managerLogin = "inquiry-edit-completed-manager";
+    long managerId = registerManager(signUp("답변 담당자").id(), managerLogin);
+    long inquiryId = insertInquiry(author.id(), "공개 답변 확인 문의", managerId, CREATED_AT);
+    var session = login(managerLogin);
+    var csrf = readCsrf(session);
+    String draft = "운영자만 읽을 수 있는 초안";
+    String memo = "운영자만 읽을 수 있는 내부 메모";
+
+    mvc.perform(saveAnswerDraft(session, csrf, inquiryId, draft)).andExpect(status().isOk());
+    mvc.perform(saveInternalMemo(session, csrf, inquiryId, memo)).andExpect(status().isOk());
+    mvc.perform(get(GUEST_DETAIL_PATH, inquiryId).secure(true).cookie(author.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"))
+        .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()))
+        .andExpect(jsonPath("$.data.answeredAt").value(nullValue()))
+        .andExpect(jsonPath("$.data.answerDraft").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.data.internalMemo").doesNotHaveJsonPath());
+
+    // 확정 상태를 DB에 준비해 편집 API의 상태 검증과 게스트 상세의 공개 범위를 확인한다.
+    String finalAnswer = "확인한 문제를 수정했습니다.";
+    var answeredAt = CREATED_AT.plusMinutes(10);
+    setAnswered(inquiryId, finalAnswer, answeredAt);
+    mvc.perform(saveAnswerDraft(session, csrf, inquiryId, "완료 후 수정 요청"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_EDIT_CONFLICT.getMessage()));
+    mvc.perform(saveInternalMemo(session, csrf, inquiryId, "완료 후 메모 요청"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_EDIT_CONFLICT.getMessage()));
+    assertThat(readInquiryText(inquiryId)).isEqualTo(new StoredInquiryText(finalAnswer, memo));
+
+    mvc.perform(get(GUEST_DETAIL_PATH, inquiryId).secure(true).cookie(author.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("ANSWERED"))
+        .andExpect(jsonPath("$.data.publicAnswer").value(finalAnswer))
+        .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toInstant().toString()))
+        .andExpect(jsonPath("$.data.answerDraft").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.data.internalMemo").doesNotHaveJsonPath());
+  }
+
   private MockHttpServletRequestBuilder assignToSelf(MockHttpSession session, CsrfHeader csrf, long inquiryId) {
     return put(ASSIGNMENT_PATH, inquiryId).secure(true).session(session).header(csrf.name(), csrf.token());
   }
 
-  private MockHttpServletRequestBuilder patchAssignee(MockHttpSession session, long inquiryId, Map<String, ?> body) {
-    return patch(ASSIGNMENT_PATH, inquiryId).secure(true).session(session).contentType(MediaType.APPLICATION_JSON)
+  private MockHttpServletRequestBuilder patchInquiry(MockHttpSession session, String path, long inquiryId,
+      Map<String, ?> body) {
+    return patch(path, inquiryId).secure(true).session(session).contentType(MediaType.APPLICATION_JSON)
         .content(objectMapper.writeValueAsString(body));
   }
 
   private MockHttpServletRequestBuilder reassign(MockHttpSession session, CsrfHeader csrf, long inquiryId,
       long assigneeOperatorId, String reason) {
-    return patchAssignee(session, inquiryId, Map.of("assigneeOperatorId", assigneeOperatorId, "reason", reason))
+    return patchInquiry(session, ASSIGNMENT_PATH, inquiryId, Map.of("assigneeOperatorId", assigneeOperatorId, "reason", reason))
+        .header(csrf.name(), csrf.token());
+  }
+
+  private MockHttpServletRequestBuilder saveAnswerDraft(MockHttpSession session, CsrfHeader csrf, long inquiryId,
+      String draft) {
+    return patchInquiry(session, ANSWER_DRAFT_PATH, inquiryId, Map.of("answerDraft", draft))
+        .header(csrf.name(), csrf.token());
+  }
+
+  private MockHttpServletRequestBuilder saveInternalMemo(MockHttpSession session, CsrfHeader csrf, long inquiryId,
+      String memo) {
+    return patchInquiry(session, INTERNAL_MEMO_PATH, inquiryId, Map.of("internalMemo", memo))
         .header(csrf.name(), csrf.token());
   }
 
@@ -815,6 +960,13 @@ class AdminInquiryPostgresIntegrationTest {
         """, (row, index) -> new StoredReassignmentAudit(row.getLong("actor_operator_id"),
         row.getObject("previous_assignee_operator_id", Long.class), row.getLong("new_assignee_operator_id"),
         row.getString("reason"), row.getObject("created_at", OffsetDateTime.class).toInstant()), inquiryId);
+  }
+
+  private StoredInquiryText readInquiryText(long inquiryId) {
+    return jdbc.queryForObject("""
+        SELECT public_answer, internal_memo FROM inquiry WHERE id = ?
+        """, (row, index) -> new StoredInquiryText(row.getString("public_answer"), row.getString("internal_memo")),
+        inquiryId);
   }
 
   private long countRequestsWaitingForInquiryLock() {
@@ -928,6 +1080,12 @@ class AdminInquiryPostgresIntegrationTest {
         """, Long.class, authorId, assigneeId, title, INQUIRY_BODY, INTERNAL_MEMO, inquiryStatus, createdAt, assignedAt));
   }
 
+  private void setAnswered(long inquiryId, String answer, OffsetDateTime answeredAt) {
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE inquiry SET status = 'ANSWERED', answered_at = ?, public_answer = ? WHERE id = ?
+        """, answeredAt, answer, inquiryId));
+  }
+
   private AttachmentFixture insertDownloadableAttachment(long inquiryId) {
     return insertAttachment(inquiryId, 1, DOWNLOAD_FILENAME, MediaType.IMAGE_PNG_VALUE, DOWNLOAD_BYTES.length);
   }
@@ -980,5 +1138,8 @@ class AdminInquiryPostgresIntegrationTest {
 
   private record StoredReassignmentAudit(long actorOperatorId, Long previousAssigneeOperatorId,
                                          long newAssigneeOperatorId, String reason, Instant changedAt) {
+  }
+
+  private record StoredInquiryText(String publicAnswer, String internalMemo) {
   }
 }

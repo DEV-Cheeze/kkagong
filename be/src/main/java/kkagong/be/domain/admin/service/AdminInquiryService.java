@@ -117,6 +117,22 @@ public class AdminInquiryService {
     return assignmentResponse(inquiry);
   }
 
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public void saveAnswerDraft(Long inquiryId, Long operatorId, long sessionVersion, String answerDraft) {
+    // 배정·재배정과 동일한 문의 행을 잠근 뒤 현재 세션을 확인하고 초안을 저장한다.
+    var inquiry = lockInquiry(inquiryId);
+    var operator = requireSessionOperator(operatorId, sessionVersion);
+    inquiry.saveAnswerDraft(operator, answerDraft);
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public void saveInternalMemo(Long inquiryId, Long operatorId, long sessionVersion, String internalMemo) {
+    // 행 잠금 아래 최신 담당자와 상태를 기준으로 내부 메모를 저장한다.
+    var inquiry = lockInquiry(inquiryId);
+    var operator = requireSessionOperator(operatorId, sessionVersion);
+    inquiry.saveInternalMemo(operator, internalMemo);
+  }
+
   private Inquiry lockInquiry(Long inquiryId) {
     // 동일 문의의 변경 요청이 최신 상태를 확인하도록 커밋까지 문의 행의 잠금을 유지한다.
     return inquiries.findByIdForUpdate(inquiryId)

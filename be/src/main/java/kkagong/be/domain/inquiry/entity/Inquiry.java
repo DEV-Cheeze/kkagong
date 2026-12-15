@@ -108,6 +108,36 @@ public class Inquiry extends BaseEntity {
     return true;
   }
 
+  public void saveAnswerDraft(OperatorAccount operator, String answerDraft) {
+    requireEditableBy(operator);
+    // 처리 중에는 답변 컬럼을 초안으로 사용한다. 게스트 조회는 답변 완료 시에만 이 값을 공개한다.
+    this.publicAnswer = draftOrMemoText(answerDraft);
+  }
+
+  public void saveInternalMemo(OperatorAccount operator, String internalMemo) {
+    requireEditableBy(operator);
+    // 메모는 운영자 전용 컬럼에 저장해 공개 답변과 분리한다.
+    this.internalMemo = draftOrMemoText(internalMemo);
+  }
+
+  private void requireEditableBy(OperatorAccount operator) {
+    // 관리자도 현재 담당자인 경우에만 처리 중인 문의의 초안과 메모를 수정할 수 있다.
+    if (!isAssignedTo(operator)) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+    if (status != InquiryStatus.IN_PROGRESS) {
+      throw new ErrorException(ErrorCode.INQUIRY_EDIT_CONFLICT);
+    }
+  }
+
+  private static String draftOrMemoText(String text) {
+    // 필드가 있어야 저장할 수 있고, 빈 문자열이나 공백만 입력하면 해당 항목을 비운다.
+    if (text == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    return text.isBlank() ? null : text;
+  }
+
   private boolean isAssignedTo(OperatorAccount operator) {
     Long operatorId = Objects.requireNonNull(operator.getOperatorId());
     return assignee != null && operatorId.equals(assignee.getOperatorId());
