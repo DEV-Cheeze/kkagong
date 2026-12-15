@@ -6,6 +6,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import kkagong.be.domain.guest.event.GuestVisitRecorded;
 import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
+import kkagong.be.global.security.ClientIpResolver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
@@ -22,25 +23,28 @@ public class GuestLastAccessIpListener {
 
   private final Executor executor;
   private final GuestLastAccessIpRepository lastAccessIps;
+  private final ClientIpResolver clientIpResolver;
   private final Counter queueRejected;
   private final Counter saveFailed;
 
   public GuestLastAccessIpListener(@Qualifier("guestAccessIpExecutor") Executor executor,
-      GuestLastAccessIpRepository lastAccessIps, MeterRegistry meterRegistry) {
+      GuestLastAccessIpRepository lastAccessIps, ClientIpResolver clientIpResolver,
+      MeterRegistry meterRegistry) {
     this.executor = executor;
     this.lastAccessIps = lastAccessIps;
+    this.clientIpResolver = clientIpResolver;
     this.queueRejected = meterRegistry.counter("guest.access.ip.dropped", "reason", "queue_rejected");
     this.saveFailed = meterRegistry.counter("guest.access.ip.dropped", "reason", "save_failed");
   }
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   public void onGuestVisitRecorded(GuestVisitRecorded visit) {
-    // 접속이 커밋되면 현재 요청에서 서블릿이 제공하는 원격 주소를 읽는다.
+    // 접속이 커밋되면 요청 스레드에서 IP를 판정하고, 유효한 주소가 있을 때만 저장한다.
     if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes request)) {
       return;
     }
-    String address = request.getRequest().getRemoteAddr();
-    if (address == null || address.isBlank()) {
+    String address = clientIpResolver.resolve(request.getRequest()).orElse(null);
+    if (address == null) {
       return;
     }
 

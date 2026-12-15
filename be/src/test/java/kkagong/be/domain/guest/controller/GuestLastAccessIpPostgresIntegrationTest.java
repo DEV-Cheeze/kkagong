@@ -50,6 +50,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -111,6 +113,8 @@ class GuestLastAccessIpPostgresIntegrationTest {
   private static final String COOKIE_NAME = "guestId";
   private static final String IPV4 = "192.0.2.17";
   private static final String IPV6 = "2001:db8::17";
+  private static final String TRUSTED_IPV4_PROXY = "198.51.100.10";
+  private static final String TRUSTED_IPV6_PROXY = "2001:db8:1::10";
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
 
   @Autowired
@@ -164,6 +168,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
     registry.add("spring.flyway.schemas", () -> SCHEMA);
     registry.add("kkagong.admin.bootstrap.login-id", () -> ADMIN_LOGIN_ID);
     registry.add("kkagong.admin.bootstrap.password", () -> ADMIN_PASSWORD);
+    registry.add("kkagong.network.trusted-proxies", () -> TRUSTED_IPV4_PROXY + ", 2001:db8:1::/48");
   }
 
   @AfterEach
@@ -217,6 +222,59 @@ class GuestLastAccessIpPostgresIntegrationTest {
     awaitIpWrites();
     long guestId = guestIdOf(committedNickname);
     assertThat(storedIps(guestId)).containsExactly(new StoredIp(IPV4, lastSeenAt(guestId)));
+  }
+
+  @Test
+  @DisplayName("직접 가입·재방문은 X-Forwarded-For와 관계없이 연결 상대의 IP를 저장한다")
+  void storesRemoteAddressOnDirectSignupAndRevisit() throws Exception {
+    var guest = signUp("직접 접속", IPV4, "203.0.113.20");
+    awaitIpWrites();
+    assertThat(storedIps(guest.guestId())).containsExactly(new StoredIp(IPV4, lastSeenAt(guest.guestId())));
+
+    revisit(guest, IPV6, "203.0.113.21, " + TRUSTED_IPV4_PROXY);
+    awaitIpWrites();
+    assertThat(storedIps(guest.guestId())).containsExactly(new StoredIp(IPV6, lastSeenAt(guest.guestId())));
+  }
+
+  @Test
+  @DisplayName("허용 프록시 경유 시 여러 전달 헤더를 오른쪽부터 검사해 첫 미등록 IP를 저장한다")
+  void storesFirstUntrustedAddressFromForwardedFor() throws Exception {
+    // 가입 주소는 마지막 헤더에, 재방문 주소는 그 앞 헤더에 둔다.
+    var guest = signUp("프록시 경유", TRUSTED_IPV4_PROXY, "203.0.113.20", IPV4 + ", " + TRUSTED_IPV6_PROXY);
+    awaitIpWrites();
+    assertThat(storedIps(guest.guestId())).containsExactly(new StoredIp(IPV4, lastSeenAt(guest.guestId())));
+
+    revisit(guest, TRUSTED_IPV6_PROXY, "203.0.113.21, " + IPV6, TRUSTED_IPV4_PROXY);
+    awaitIpWrites();
+    assertThat(storedIps(guest.guestId())).containsExactly(new StoredIp(IPV6, lastSeenAt(guest.guestId())));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(delimiter = '|', value = {
+      "헤더 없음 |",
+      "빈 헤더 | ''",
+      "잘못된 헤더 | 203.0.113.20, unknown, " + TRUSTED_IPV6_PROXY,
+      "프록시만 있음 | " + TRUSTED_IPV6_PROXY
+  })
+  @DisplayName("프록시 경유 시 클라이언트 IP를 판정할 수 없어도 가입·재방문과 쿠키 발급은 성공한다")
+  void skipsIpStorageWhenProxyHeaderDoesNotIdentifyClient(String nickname, String forwardedFor)
+      throws Exception {
+    var returningGuest = signUp("재방문 " + nickname, IPV4);
+    awaitIpWrites();
+    StoredIp previousIp = new StoredIp(IPV4, lastSeenAt(returningGuest.guestId()));
+    assertThat(storedIps(returningGuest.guestId())).containsExactly(previousIp);
+    String[] headers = forwardedFor == null ? new String[0] : new String[] {forwardedFor};
+
+    try (var paused = pauseIpWriter()) {
+      var newGuest = signUp(nickname, TRUSTED_IPV4_PROXY, headers);
+      revisit(returningGuest, TRUSTED_IPV4_PROXY, headers);
+
+      // 두 요청을 처리한 뒤에도 IP 저장 작업이 등록되지 않아야 한다.
+      assertThat(ipExecutor.getQueueSize()).isZero();
+      assertThat(storedIps(newGuest.guestId())).isEmpty();
+      assertThat(storedIps(returningGuest.guestId())).containsExactly(previousIp);
+      assertThat(lastSeenAt(returningGuest.guestId())).isAfter(previousIp.collectedAt());
+    }
   }
 
   @Test
@@ -689,8 +747,8 @@ class GuestLastAccessIpPostgresIntegrationTest {
     }
   }
 
-  private GuestSession signUp(String nickname, String address) throws Exception {
-    var response = mvc.perform(post(SIGNUP_PATH).secure(true).with(remoteAddress(address))
+  private GuestSession signUp(String nickname, String address, String... forwardedFor) throws Exception {
+    var response = mvc.perform(post(SIGNUP_PATH).secure(true).with(remoteAddress(address, forwardedFor))
             .contentType(MediaType.APPLICATION_JSON)
             .content("""
                 {"nickname":"%s"}
@@ -702,9 +760,10 @@ class GuestLastAccessIpPostgresIntegrationTest {
     return new GuestSession(guestIdOf(nickname), nickname, response.getCookie(COOKIE_NAME));
   }
 
-  private void revisit(GuestSession guest, String address) throws Exception {
+  private void revisit(GuestSession guest, String address, String... forwardedFor) throws Exception {
     Instant startedAt = Instant.now();
-    var response = mvc.perform(post(ME_PATH).secure(true).cookie(guest.cookie()).with(remoteAddress(address)))
+    var response = mvc.perform(post(ME_PATH).secure(true).cookie(guest.cookie())
+            .with(remoteAddress(address, forwardedFor)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value(guest.nickname()))
         .andExpect(cookie().value(COOKIE_NAME, guest.cookie().getValue()))
@@ -716,9 +775,12 @@ class GuestLastAccessIpPostgresIntegrationTest {
         Duration.between(startedAt, expiration).getSeconds());
   }
 
-  private RequestPostProcessor remoteAddress(String address) {
+  private RequestPostProcessor remoteAddress(String address, String... forwardedFor) {
     return request -> {
       request.setRemoteAddr(address);
+      for (String headerValue : forwardedFor) {
+        request.addHeader("X-Forwarded-For", headerValue);
+      }
       return request;
     };
   }
