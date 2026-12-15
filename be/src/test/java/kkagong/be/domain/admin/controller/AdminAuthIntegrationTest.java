@@ -3,7 +3,10 @@ package kkagong.be.domain.admin.controller;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -12,6 +15,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -44,6 +48,7 @@ import kkagong.be.domain.guest.enums.CharacterType;
 import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.guest.service.FocusSettlementScheduler;
 import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
@@ -53,6 +58,7 @@ import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.entity.TimerState.Phase;
 import kkagong.be.domain.timer.entity.TimerState.Status;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -156,6 +162,15 @@ class AdminAuthIntegrationTest {
 
   @MockitoSpyBean
   private InMemoryVisitStore visitStore;
+
+  @MockitoSpyBean(name = "clock")
+  private Clock clock;
+
+  @MockitoSpyBean
+  private GuestStompSessionRegistry sessionRegistry;
+
+  @MockitoSpyBean
+  private FocusSettlementScheduler focusSettlementScheduler;
 
   @Autowired
   private JdbcTemplate jdbcTemplate;
@@ -448,6 +463,80 @@ class AdminAuthIntegrationTest {
     } finally {
       roomService.leaveRoom(guestId);
       timerStore.clearGuest(guestId, () -> {});
+    }
+  }
+
+  @Test
+  @DisplayName("종료 예약보다 상세 조회가 먼저 도착하면 집중 종료와 정산을 같은 응답에 반영한다")
+  void completesDueFocusAndReturnsSettlementInGuestDetail() throws Exception {
+    doNothing().when(focusSettlementScheduler).settleRunningFocus();
+    long guestId = createGuestWithTimerSettings(false).guestId();
+    String adminCookie = loginAsOperator();
+    LocalDate focusDate = LocalDate.now(SEOUL);
+    var focusId = new DailyFocusId(guestId, focusDate);
+
+    try {
+      // 종료 작업이 실행되기 전의 RUNNING을 저장하고 정확히 예정 종료 시각에 조회한다.
+      var running = storeRunningFocus(guestId, focusDate.atTime(10, 0).atZone(SEOUL).toInstant());
+      doReturn(running.endsAt()).when(clock).instant();
+      assertThat(timerStore.find(guestId)).contains(running);
+
+      var detail = readGuestDetail(adminCookie, guestId);
+      var timer = detail.path("timer");
+      assertThat(timer.path("phase").asString()).isEqualTo("SHORT_BREAK");
+      assertThat(timer.path("status").asString()).isEqualTo("READY");
+      assertThat(timer.path("durationMs").asLong()).isEqualTo(TIMER_DURATIONS.durationMs(Phase.SHORT_BREAK));
+      assertThat(timer.path("endsAt").isNull()).isTrue();
+
+      var records = detail.path("dailyFocus");
+      assertThat(records.size()).isEqualTo(1);
+      assertDailyFocus(records.path(0), focusDate, 1_500_000L, 0L, 1_500_000L, "PENDING");
+    } finally {
+      clearFocusFixtures(guestId, focusId);
+    }
+  }
+
+  @Test
+  @DisplayName("무응답 마감이 구간 종료보다 앞서면 상세에 집중 일시정지와 마감까지의 정산을 반환한다")
+  void pausesAtEarlierInactivityDeadlineAndReturnsSettlementInGuestDetail() throws Exception {
+    // 정기 검사와 정산을 보류해 상세 요청이 단절을 먼저 판정하도록 한다.
+    doNothing().when(sessionRegistry).expireInactiveSessions();
+    doNothing().when(focusSettlementScheduler).settleRunningFocus();
+    var guest = createGuestWithTimerSettings(true);
+    long guestId = guest.guestId();
+    String adminCookie = loginAsOperator();
+    LocalDate focusDate = LocalDate.now(SEOUL);
+    var focusId = new DailyFocusId(guestId, focusDate);
+    Instant startedAt = focusDate.atTime(10, 0).atZone(SEOUL).toInstant();
+    Instant deadline = startedAt.plusMillis(TIMER_DURATIONS.durationMs(Phase.FOCUS) - 500);
+    Instant lastSignalAt = deadline.minusSeconds(60);
+    doReturn(lastSignalAt).when(clock).instant();
+
+    StompSession tab = openGuestTab(guest);
+    try {
+      // 실제 STOMP 연결 확정 시각을 마지막 정상 신호로 사용한다.
+      await().atMost(Duration.ofSeconds(5))
+          .until(() -> sessionRegistry.hasActiveSession(guestId, lastSignalAt));
+      var running = storeRunningFocus(guestId, startedAt);
+      doReturn(running.endsAt()).when(clock).instant();
+      assertThat(timerStore.find(guestId)).contains(running);
+
+      var detail = readGuestDetail(adminCookie, guestId);
+      var timer = detail.path("timer");
+      assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
+      assertThat(timer.path("status").asString()).isEqualTo("PAUSED");
+      assertThat(timer.path("remainingMs").asLong()).isEqualTo(500L);
+      assertThat(timer.path("endsAt").isNull()).isTrue();
+      assertThat(timerStore.find(guestId).orElseThrow().intervalId()).isEqualTo(running.intervalId());
+
+      var records = detail.path("dailyFocus");
+      assertThat(records.size()).isEqualTo(1);
+      assertDailyFocus(records.path(0), focusDate, 1_499_500L, 0L, 1_499_500L, "PENDING");
+    } finally {
+      if (tab.isConnected()) {
+        tab.disconnect();
+      }
+      clearFocusFixtures(guestId, focusId);
     }
   }
 
@@ -1038,6 +1127,15 @@ class AdminAuthIntegrationTest {
     return saveGuestSession(Guest.create(null, nickname, null));
   }
 
+  private GuestSession createGuestWithTimerSettings(boolean autoTransition) {
+    Guest guest = Guest.create(null, null, null);
+    var session = saveGuestSession(guest);
+    var settings = new GuestSetting(guest);
+    settings.changeTimerSettings(null, null, null, autoTransition);
+    guestSettings.saveAndFlush(settings);
+    return session;
+  }
+
   private GuestSession saveGuestSession(Guest guest) {
     String token = guestTokens.generate();
     guest.assignToken(guestTokens.hashForLookup(token));
@@ -1066,6 +1164,16 @@ class AdminAuthIntegrationTest {
         TIMER_DURATIONS.durationMs(Phase.FOCUS), startedAt, endsAt, null, TIMER_DURATIONS, 0);
     timerStore.update(focusId.getGuestId(), ignored -> state);
     focusSettlement.settle(focusId.getGuestId(), endsAt);
+    // 저장 상태 조회용 집중시간을 준비한 뒤 타이머는 대기 상태로 돌려놓는다.
+    timerStore.update(focusId.getGuestId(), ignored -> new TimerState(null, Phase.FOCUS, Status.READY,
+        state.durationMs(), null, null, null, TIMER_DURATIONS, 0));
+  }
+
+  private TimerState storeRunningFocus(long guestId, Instant startedAt) {
+    long durationMs = TIMER_DURATIONS.durationMs(Phase.FOCUS);
+    var running = new TimerState(UUID.randomUUID(), Phase.FOCUS, Status.RUNNING, durationMs,
+        startedAt, startedAt.plusMillis(durationMs), null, TIMER_DURATIONS, 0);
+    return timerStore.update(guestId, ignored -> running);
   }
 
   private void clearFocusFixtures(long guestId, DailyFocusId... ids) {

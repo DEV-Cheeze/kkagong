@@ -23,7 +23,7 @@ import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.guest.service.InMemoryVisitStore.PendingDailyFocus;
 import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
 import kkagong.be.domain.room.service.RoomService;
-import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.domain.timer.service.TimerService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
@@ -42,7 +42,7 @@ public class AdminGuestService {
   private final DailyFocusRepository dailyFocusRepository;
   private final InMemoryVisitStore visitStore;
   private final RoomService roomService;
-  private final InMemoryTimerStore timerStore;
+  private final TimerService timerService;
   private final Clock clock;
   private final Optional<GuestLastAccessIpRepository> lastAccessIps;
 
@@ -69,13 +69,15 @@ public class AdminGuestService {
     var guest = guests.findGuestDetail(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.ADMIN_TARGET_GUEST_NOT_FOUND));
     var profile = new GuestProfile(guest.getNickname(), guest.getCharacterType(), guest.getDrinkType());
+
+    // 무응답과 자연 종료를 먼저 반영해 이번 조회에서 정산된 시간도 상세에 포함한다.
+    var timerSnapshot = timerService.getCurrentTimer(guestId);
+    var timer = PublicTimer.from(timerSnapshot.state().orElse(null), guest.getFocusMinutes(),
+        timerSnapshot.serverNow());
     var dailyFocus = getDailyFocus(guestId);
 
     // 현재 배정에 따라 공동 모드의 방·좌석 정보 또는 개인 모드를 반환한다.
     var membership = roomService.getMembership(guestId);
-    // 현재 구간을 읽고 집중 대기에는 게스트의 집중 시간 설정을 사용한다.
-    var timer = PublicTimer.from(timerStore.find(guestId).orElse(null), guest.getFocusMinutes(),
-        clock.instant());
 
     // 유효한 최신 IP가 조회되면 마스킹된 주소와 수집 시각을 함께 반환한다.
     var lastAccessIp = lastAccessIps
