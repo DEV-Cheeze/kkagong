@@ -2,6 +2,11 @@ spring:
   output:
     ansi:
       enabled: always
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      # 파일 합계 15 MiB에 제목·본문과 multipart 헤더를 더한 크기까지 받는다.
+      max-request-size: 16MB
   datasource:
     hikari:
       auto-commit: false
@@ -32,6 +37,11 @@ server:
         same-site: lax
 
 kkagong:
+  inquiry:
+    s3:
+      # 문의 첨부는 배포 환경에서 지정한 비공개 버킷에 저장한다.
+      bucket: "${KKAGONG_INQUIRY_S3_BUCKET:}"
+      region: "${KKAGONG_INQUIRY_S3_REGION:}"
   network:
     # 배포 경로를 확인한 뒤 허용 프록시 IP 또는 CIDR을 쉼표로 구분해 등록한다.
     trusted-proxies: "${KKAGONG_NETWORK_TRUSTED_PROXIES:}"

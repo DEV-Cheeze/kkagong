@@ -42,6 +42,10 @@ import tools.jackson.databind.ObjectMapper;
 @Configuration(proxyBeanMethods = false)
 public class AdminSecurityConfig {
 
+  private static final String INQUIRY_ATTACHMENT_PATH = "/api/v1/admin/inquiries/{inquiryId}/attachments/{attachmentId}";
+  private static final String INQUIRY_ASSIGNEE_PATH = "/api/v1/admin/inquiries/{inquiryId}/assignee";
+  private static final String INQUIRY_ASSIGNEE_CANDIDATES_PATH = "/api/v1/admin/inquiries/assignee-candidates";
+
   @Bean
   @Order(1)
   SecurityFilterChain adminFilterChain(HttpSecurity http, ObjectMapper objectMapper,
@@ -73,8 +77,27 @@ public class AdminSecurityConfig {
             // 본인 정보 조회에는 인증된 관리자 또는 매니저 세션이 필요하다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/auth/me").hasAnyRole("ADMIN", "MANAGER")
-            // 운영 변경 요청에는 기존 CSRF 검증과 관리자 역할을 적용한다.
-            .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/guests/{guestId}/role",
+            // 후보 경로가 문의 상세의 경로 변수에도 일치하므로 관리자 전용 규칙을 먼저 검사한다.
+            .requestMatchers(HttpMethod.GET, INQUIRY_ASSIGNEE_CANDIDATES_PATH).hasRole("ADMIN")
+            .requestMatchers(HttpMethod.HEAD, INQUIRY_ASSIGNEE_CANDIDATES_PATH).hasRole("ADMIN")
+            // 관리자·매니저 세션을 확인하고, 상세와 첨부 조회는 서비스에서 현재 담당자를 검사한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}",
+                INQUIRY_ATTACHMENT_PATH)
+                .hasAnyRole("ADMIN", "MANAGER")
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}",
+                INQUIRY_ATTACHMENT_PATH)
+                .hasAnyRole("ADMIN", "MANAGER")
+            // 문의 본인 배정에는 관리자·매니저 세션과 운영 CSRF 검증을 적용한다.
+            .requestMatchers(HttpMethod.PUT, INQUIRY_ASSIGNEE_PATH)
+                .hasAnyRole("ADMIN", "MANAGER")
+            // 초안과 메모 저장은 운영 세션·CSRF 검증을 거치고, 서비스가 현재 담당자를 확인한다.
+            .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/inquiries/{inquiryId}/answer-draft",
+                "/api/v1/admin/inquiries/{inquiryId}/internal-memo").hasAnyRole("ADMIN", "MANAGER")
+            // 답변 확정에도 운영 세션과 CSRF 검증을 적용하고 문의의 현재 담당자를 검사한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/inquiries/{inquiryId}/answer/confirm")
+                .hasAnyRole("ADMIN", "MANAGER")
+            // 문의 재배정과 게스트 변경 요청에는 운영 CSRF 검증과 관리자 역할을 적용한다.
+            .requestMatchers(HttpMethod.PATCH, INQUIRY_ASSIGNEE_PATH, "/api/v1/admin/guests/{guestId}/role",
                 "/api/v1/admin/guests/{guestId}/retention",
                 "/api/v1/admin/guests/{guestId}/nickname").hasRole("ADMIN")
             // 원본 IP 열람 POST에도 관리자 역할과 운영 세션 CSRF 검증을 적용한다.

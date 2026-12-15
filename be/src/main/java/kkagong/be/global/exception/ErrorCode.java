@@ -10,6 +10,8 @@ public enum ErrorCode {
 
   //4xx Error
   INVALID_REQUEST(HttpStatus.BAD_REQUEST, "요청 형식이나 입력값이 올바르지 않습니다."),
+  INVALID_INQUIRY_ATTACHMENT(HttpStatus.BAD_REQUEST, "첨부 파일의 형식과 개수를 확인해 주세요."),
+  UPLOAD_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "첨부 파일의 허용 용량을 초과했습니다."),
   NICKNAME_TOO_LONG(HttpStatus.BAD_REQUEST, "닉네임은 12글자 이하여야합니다."),
   UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "인가되지 않은 접근입니다."),
   FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다."),
@@ -20,6 +22,14 @@ public enum ErrorCode {
   INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."),
 
   //Business Error
+  INQUIRY_NOT_FOUND(HttpStatus.NOT_FOUND, "문의를 찾을 수 없습니다."),
+  INQUIRY_ATTACHMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "첨부 파일을 찾을 수 없습니다."),
+  INQUIRY_ASSIGNMENT_CONFLICT(HttpStatus.CONFLICT, "현재 상태에서는 문의를 본인에게 배정할 수 없습니다."),
+  INQUIRY_REASSIGNMENT_CONFLICT(HttpStatus.CONFLICT, "처리 중인 문의만 재배정할 수 있습니다."),
+  INQUIRY_ASSIGNEE_NOT_FOUND(HttpStatus.NOT_FOUND, "배정할 수 있는 운영자를 찾을 수 없습니다."),
+  INQUIRY_EDIT_CONFLICT(HttpStatus.CONFLICT, "처리 중인 문의의 답변 초안과 내부 메모만 저장할 수 있습니다."),
+  INQUIRY_ANSWER_CONFIRMATION_CONFLICT(HttpStatus.CONFLICT, "처리 중인 문의만 답변을 확정할 수 있습니다."),
+  INQUIRY_ANSWER_DRAFT_REQUIRED(HttpStatus.CONFLICT, "답변 초안을 저장한 뒤 확정해 주세요."),
   ADMIN_TARGET_GUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 게스트를 찾을 수 없습니다."),
   ADMIN_GUEST_ACCESS_IP_NOT_FOUND(HttpStatus.NOT_FOUND, "열람할 수 있는 접속 IP가 없습니다."),
   ADMIN_IP_BLOCK_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 IP 차단 규칙을 찾을 수 없습니다."),
