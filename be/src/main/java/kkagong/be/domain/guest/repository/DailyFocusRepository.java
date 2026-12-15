@@ -20,6 +20,15 @@ public interface DailyFocusRepository extends JpaRepository<DailyFocus, DailyFoc
       """)
   List<SavedFocusRow> findSavedTotalsByGuestId(@Param("guestId") Long guestId);
 
+  // 접수일의 저장분만 조회해 기록이 없는 날짜와 0으로 저장된 날짜를 구분한다.
+  @Query("""
+      SELECT focus.totalFocusMs
+      FROM DailyFocus focus
+      WHERE focus.id.guestId = :guestId AND focus.id.focusDate = :focusDate
+      """)
+  Optional<Long> findSavedTotalMsByGuestIdAndFocusDate(@Param("guestId") Long guestId,
+      @Param("focusDate") LocalDate focusDate);
+
   @Query("""
       SELECT COALESCE(focus.totalFocusMs, 0L)
       FROM Guest guest

@@ -1,10 +1,14 @@
 package kkagong.be.domain.admin.controller;
 
+import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
 import kkagong.be.domain.admin.service.AdminInquiryService;
 import kkagong.be.global.response.ApiResponse;
+import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,5 +29,12 @@ public class AdminInquiryController {
       @RequestParam(name = "size", defaultValue = "20") int size) {
     // 운영 세션으로 인증한 관리자와 매니저에게 문의 요약과 페이지 정보를 반환한다.
     return ApiResponse.ok(adminInquiries.getInquiries(title, authorNickname, inquiryId, page, size));
+  }
+
+  @GetMapping("/{inquiryId}")
+  public ApiResponse<AdminInquiryDetailResponse> getInquiry(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId) {
+    // 운영 세션의 운영자 ID와 역할로 문의 상세의 열람 권한을 확인한다.
+    return ApiResponse.ok(adminInquiries.getInquiry(inquiryId, operator.getOperatorId(), operator.getRole()));
   }
 }

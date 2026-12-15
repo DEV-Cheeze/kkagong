@@ -1,7 +1,13 @@
 package kkagong.be.domain.admin.service;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
+import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminInquiryQueryRepository;
+import kkagong.be.domain.inquiry.enums.InquiryStatus;
+import kkagong.be.domain.inquiry.repository.InquiryRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
@@ -15,8 +21,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class AdminInquiryService {
 
   private static final int MAX_PAGE_SIZE = 100;
+  private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
 
   private final AdminInquiryQueryRepository inquiryQueries;
+  private final InquiryRepository inquiries;
+  private final AdminDailyFocusService dailyFocusService;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public AdminInquiryListResponse getInquiries(String title, String authorNickname, Long inquiryId, int page, int size) {
@@ -31,5 +40,30 @@ public class AdminInquiryService {
     var result = inquiryQueries.findInquiries(titleKeyword, authorKeyword, inquiryId, PageRequest.of(page, size));
     return new AdminInquiryListResponse(result.getContent(), result.getNumber(), result.getSize(),
         result.getTotalElements(), result.getTotalPages());
+  }
+
+  @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+  public AdminInquiryDetailResponse getInquiry(Long inquiryId, Long operatorId, OperatorRole operatorRole) {
+    // 요청 시점의 담당자를 기준으로 상세를 읽고, 조회 대상이 없을 때 권한 부족과 미존재를 구분한다.
+    boolean administrator = operatorRole == OperatorRole.ADMIN;
+    var inquiry = inquiryQueries.findAccessibleInquiry(inquiryId, operatorId, administrator)
+        .orElseThrow(() -> new ErrorException(
+            inquiries.existsById(inquiryId) ? ErrorCode.FORBIDDEN : ErrorCode.INQUIRY_NOT_FOUND));
+    var summary = inquiry.summary();
+
+    // 접수 시각을 서울 날짜로 변환해 작성자의 해당 일자 저장분과 정산 대기분을 조회한다.
+    LocalDate focusDate = LocalDate.ofInstant(summary.createdAt(), SEOUL);
+    var dailyFocus = summary.author() == null ? null
+        : dailyFocusService.getDailyFocusForDate(summary.author().guestId(), focusDate).orElse(null);
+
+    // 같은 답변 컬럼을 처리 중에는 초안으로, 답변 완료 후에는 확정 답변으로 반환한다.
+    boolean answered = summary.status() == InquiryStatus.ANSWERED;
+    String answerDraft = summary.status() == InquiryStatus.IN_PROGRESS ? inquiry.publicAnswer() : null;
+    String publicAnswer = answered ? inquiry.publicAnswer() : null;
+
+    return new AdminInquiryDetailResponse(summary.inquiryId(), summary.title(), inquiry.body(), summary.author(),
+        summary.status(), summary.assignee(), summary.createdAt(), inquiry.assignedAt(),
+        answered ? inquiry.answeredAt() : null, answerDraft, publicAnswer, inquiry.internalMemo(),
+        inquiry.attachments(), dailyFocus);
   }
 }

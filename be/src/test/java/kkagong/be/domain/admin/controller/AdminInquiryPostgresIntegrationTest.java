@@ -8,14 +8,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import jakarta.servlet.http.Cookie;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.UUID;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
+import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.service.AuthService;
+import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.guest.service.InMemoryVisitStore;
+import kkagong.be.domain.timer.entity.TimerDurations;
+import kkagong.be.domain.timer.entity.TimerState;
+import kkagong.be.domain.timer.entity.TimerState.Phase;
+import kkagong.be.domain.timer.entity.TimerState.Status;
+import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -30,10 +41,12 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.web.MockHttpSession;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -49,6 +62,9 @@ import tools.jackson.databind.ObjectMapper;
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
+// 테스트에서 준비한 정산 대기와 재시도 상태를 정기 작업이 바꾸지 않게 한다.
+@MockitoBean(name = "focusSettlementTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
+@MockitoBean(name = "focusPersistenceTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
 class AdminInquiryPostgresIntegrationTest {
 
   private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
@@ -59,6 +75,9 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "inquiry-initial-admin";
   private static final String OPERATOR_PASSWORD = "inquiry-test-password";
+  private static final String INQUIRY_BODY = "타이머가 멈췄어요.\n재접속해도 잔여시간이 돌아오지 않아요.";
+  private static final String INTERNAL_MEMO = "재접속 직전 상태 확인 중";
+  private static final TimerDurations TIMER_DURATIONS = new TimerDurations(25, 5, 15);
   private static final OffsetDateTime CREATED_AT = OffsetDateTime.parse("2026-12-15T08:30:00+09:00");
 
   @Autowired
@@ -75,6 +94,15 @@ class AdminInquiryPostgresIntegrationTest {
 
   @Autowired
   private AuthService authService;
+
+  @Autowired
+  private FocusSettlementService focusSettlement;
+
+  @Autowired
+  private InMemoryTimerStore timerStore;
+
+  @Autowired
+  private InMemoryVisitStore visitStore;
 
   @Autowired
   private PasswordEncoder passwordEncoder;
@@ -217,6 +245,139 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.inquiries[0].internalMemo").doesNotHaveJsonPath());
   }
 
+  @Test
+  @DisplayName("관리자와 담당 매니저만 상세를 조회할 수 있고 타 담당·미배정은 403, 미존재는 404다")
+  void restrictsInquiryDetailToAdministratorAndCurrentAssignee() throws Exception {
+    var author = signUp("문의 작성자");
+    String assigneeLogin = "inquiry-detail-assignee";
+    String otherLogin = "inquiry-detail-other";
+    long assigneeId = registerManager(signUp("담당 매니저").id(), assigneeLogin);
+    registerManager(signUp("다른 매니저").id(), otherLogin);
+    long assigned = insertInquiry(author.id(), "배정 문의", assigneeId, CREATED_AT);
+    long unassigned = insertInquiry(author.id(), "미배정 문의");
+
+    var admin = login(ADMIN_LOGIN_ID);
+    var assignee = login(assigneeLogin);
+    var other = login(otherLogin);
+
+    mvc.perform(detail(admin, assigned)).andExpect(status().isOk());
+    mvc.perform(detail(assignee, assigned))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.assignee.operatorId").value(assigneeId));
+    mvc.perform(detail(other, assigned))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value(403));
+    mvc.perform(detail(assignee, unassigned)).andExpect(status().isForbidden());
+    mvc.perform(detail(assignee, Long.MAX_VALUE))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404));
+    mvc.perform(get(PATH + "/{inquiryId}", assigned).secure(true)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  @DisplayName("상세에서 문의 본문과 내부 메모, 해당 문의의 첨부 정보가 등록 순서대로 반환된다")
+  void returnsDetailBodyMemoAndOrderedAttachments() throws Exception {
+    var author = signUp("문의 작성자");
+    long inquiryId = insertInquiry(author.id(), "첨부가 있는 문의");
+    long anotherInquiry = insertInquiry(author.id(), "별도 문의");
+    insertAttachment(anotherInquiry, 1, "unrelated.png", "image/png", 900);
+
+    // 생성된 행 ID와 등록 순서가 다른 상태에서 첨부 목록을 조회한다.
+    long secondAttachment = insertAttachment(inquiryId, 2, "두 번째.jpeg", "image/jpeg", 200);
+    long firstAttachment = insertAttachment(inquiryId, 1, "첫 번째.png", "image/png", 100);
+
+    mvc.perform(detail(login(ADMIN_LOGIN_ID), inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.inquiryId").value(inquiryId))
+        .andExpect(jsonPath("$.data.body").value(INQUIRY_BODY))
+        .andExpect(jsonPath("$.data.internalMemo").value(INTERNAL_MEMO))
+        .andExpect(jsonPath("$.data.author.guestId").value(author.id()))
+        .andExpect(jsonPath("$.data.assignee").value(nullValue()))
+        .andExpect(jsonPath("$.data.attachments.length()").value(2))
+        .andExpect(jsonPath("$.data.attachments[0].attachmentId").value(firstAttachment))
+        .andExpect(jsonPath("$.data.attachments[0].originalFilename").value("첫 번째.png"))
+        .andExpect(jsonPath("$.data.attachments[0].contentType").value("image/png"))
+        .andExpect(jsonPath("$.data.attachments[0].sizeBytes").value(100))
+        .andExpect(jsonPath("$.data.attachments[0].objectKey").doesNotHaveJsonPath())
+        .andExpect(jsonPath("$.data.attachments[1].attachmentId").value(secondAttachment))
+        .andExpect(jsonPath("$.data.dailyFocus").value(nullValue()));
+  }
+
+  @Test
+  @DisplayName("접수·처리 중·완료 상태에 따라 답변 초안과 확정 답변을 구분한다")
+  void returnsDraftAndFinalReplyAccordingToInquiryStatus() throws Exception {
+    var author = signUp("문의 작성자");
+    long inquiryId = insertInquiry(author.id(), "답변 상태 문의");
+    long adminId = operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow().getOperatorId();
+    var admin = login(ADMIN_LOGIN_ID);
+
+    mvc.perform(detail(admin, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("RECEIVED"))
+        .andExpect(jsonPath("$.data.answerDraft").value(nullValue()))
+        .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()))
+        .andExpect(jsonPath("$.data.answeredAt").value(nullValue()));
+
+    var assignedAt = CREATED_AT.plusMinutes(1);
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE inquiry SET assignee_operator_id = ?, status = 'IN_PROGRESS', assigned_at = ?, public_answer = ?
+        WHERE id = ?
+        """, adminId, assignedAt, "잔여시간 복구 확인 중입니다.", inquiryId));
+    mvc.perform(detail(admin, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"))
+        .andExpect(jsonPath("$.data.assignedAt").value(assignedAt.toInstant().toString()))
+        .andExpect(jsonPath("$.data.answerDraft").value("잔여시간 복구 확인 중입니다."))
+        .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()))
+        .andExpect(jsonPath("$.data.answeredAt").value(nullValue()));
+
+    var answeredAt = CREATED_AT.plusMinutes(10);
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE inquiry SET status = 'ANSWERED', answered_at = ?, public_answer = ? WHERE id = ?
+        """, answeredAt, "잔여시간 복구 문제를 수정했습니다.", inquiryId));
+    mvc.perform(detail(admin, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("ANSWERED"))
+        .andExpect(jsonPath("$.data.answerDraft").value(nullValue()))
+        .andExpect(jsonPath("$.data.publicAnswer").value("잔여시간 복구 문제를 수정했습니다."))
+        .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toInstant().toString()));
+  }
+
+  @Test
+  @DisplayName("서울 자정 전후 접수일의 집중 기록과 저장 완료·대기·재시도 상태를 반환한다")
+  void readsFocusForInquiryDateAcrossSeoulMidnight() throws Exception {
+    long otherGuestId = signUp("다른 게스트").id();
+    long guestId = signUp("문의 작성자").id();
+    var midnight = OffsetDateTime.parse("2026-12-16T00:00:00+09:00");
+    var beforeDate = midnight.toLocalDate().minusDays(1);
+    var afterDate = midnight.toLocalDate();
+    long beforeInquiry = insertInquiry(guestId, "자정 직전 문의", null, midnight.minusNanos(1_000));
+    long afterInquiry = insertInquiry(guestId, "자정 접수 문의", null, midnight);
+    var beforeFocus = new DailyFocusId(guestId, beforeDate);
+    var afterFocus = new DailyFocusId(guestId, afterDate);
+    insertDailyFocus(beforeFocus, 180_000L);
+    insertDailyFocus(afterFocus, 90_000L);
+    insertDailyFocus(new DailyFocusId(otherGuestId, afterDate), 600_000L);
+    var admin = login(ADMIN_LOGIN_ID);
+
+    try {
+      // 정산 서비스로 자정 이후 날짜에만 30초 미저장분을 준비한다.
+      long pendingMs = 30_000L;
+      settleFocus(guestId, midnight.toInstant().plusSeconds(60), pendingMs);
+
+      assertDailyFocus(admin, beforeInquiry, beforeDate, 180_000L, 180_000L, 0L, "SAVED");
+      assertDailyFocus(admin, afterInquiry, afterDate, 120_000L, 90_000L, pendingMs, "PENDING");
+
+      visitStore.recordRetryableFailure(afterFocus, Instant.now(), OptionalLong.of(pendingMs));
+      assertDailyFocus(admin, afterInquiry, afterDate, 120_000L, 90_000L, pendingMs, "RETRY_PENDING");
+    } finally {
+      timerStore.clearGuest(guestId, () -> {
+        visitStore.removePendingWritesById(afterFocus);
+        visitStore.clearRetryableFailure(afterFocus);
+      });
+    }
+  }
+
   private void assertFilteredPage(MockHttpSession session, int page, long... ids) throws Exception {
     assertInquiryIds(list(session).param("title", "타이머").param("authorNickname", "페이지")
         .param("page", String.valueOf(page)).param("size", "2"), ids)
@@ -238,6 +399,21 @@ class AdminInquiryPostgresIntegrationTest {
 
   private MockHttpServletRequestBuilder list(MockHttpSession session) {
     return get(PATH).secure(true).session(session);
+  }
+
+  private MockHttpServletRequestBuilder detail(MockHttpSession session, long inquiryId) {
+    return get(PATH + "/{inquiryId}", inquiryId).secure(true).session(session);
+  }
+
+  private void assertDailyFocus(MockHttpSession admin, long inquiryId, LocalDate focusDate, long totalMs,
+      long savedMs, long pendingMs, String saveStatus) throws Exception {
+    mvc.perform(detail(admin, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.dailyFocus.focusDate").value(focusDate.toString()))
+        .andExpect(jsonPath("$.data.dailyFocus.totalFocusMs").value(totalMs))
+        .andExpect(jsonPath("$.data.dailyFocus.savedFocusMs").value(savedMs))
+        .andExpect(jsonPath("$.data.dailyFocus.pendingFocusMs").value(pendingMs))
+        .andExpect(jsonPath("$.data.dailyFocus.saveStatus").value(saveStatus));
   }
 
   private MockHttpSession login(String loginId) throws Exception {
@@ -274,9 +450,32 @@ class AdminInquiryPostgresIntegrationTest {
 
     return transaction().execute(ignored -> jdbc.queryForObject("""
         INSERT INTO inquiry (guest_id, assignee_operator_id, title, body, internal_memo, status, created_at, assigned_at)
-        VALUES (?, ?, ?, '문의 본문', '내부 메모', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
-        """, Long.class, authorId, assigneeId, title, inquiryStatus, createdAt, assignedAt));
+        """, Long.class, authorId, assigneeId, title, INQUIRY_BODY, INTERNAL_MEMO, inquiryStatus, createdAt, assignedAt));
+  }
+
+  private long insertAttachment(long inquiryId, int order, String filename, String contentType, long sizeBytes) {
+    return transaction().execute(ignored -> jdbc.queryForObject("""
+        INSERT INTO inquiry_attachment (inquiry_id, object_key, original_filename, content_type, size_bytes,
+            attachment_order)
+        VALUES (?, ?, ?, ?, ?, ?)
+        RETURNING id
+        """, Long.class, inquiryId, "inquiries/" + UUID.randomUUID(), filename, contentType, sizeBytes, order));
+  }
+
+  private void insertDailyFocus(DailyFocusId focusId, long totalMs) {
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms) VALUES (?, ?, ?)
+        """, focusId.getGuestId(), focusId.getFocusDate(), totalMs));
+  }
+
+  private void settleFocus(long guestId, Instant startedAt, long elapsedMs) {
+    long durationMs = TIMER_DURATIONS.durationMs(Phase.FOCUS);
+    var running = new TimerState(UUID.randomUUID(), Phase.FOCUS, Status.RUNNING, durationMs,
+        startedAt, startedAt.plusMillis(durationMs), null, TIMER_DURATIONS, 0);
+    timerStore.update(guestId, ignored -> running);
+    focusSettlement.settle(guestId, startedAt.plusMillis(elapsedMs));
   }
 
   private TransactionTemplate transaction() {
