@@ -62,6 +62,7 @@ import kkagong.be.domain.guest.event.GuestVisitRecorded;
 import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
 import kkagong.be.domain.guest.service.GuestAccessIpCleanupScheduler;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -71,6 +72,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -103,6 +105,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.socket.CloseStatus;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
@@ -706,6 +709,137 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("IP 차단·해제는 관리자 세션과 일치하는 CSRF 토큰을 요구한다")
+  void requiresAdministratorAndCsrfForIpBlockChanges() throws Exception {
+    var anonymous = new MockHttpSession();
+    var anonymousCsrf = getOperatorCsrf(anonymous);
+    var guest = signUp("차단 권한 매니저", IPV4);
+    var manager = loginAsManager(guest.guestId(), "ip-block-action-manager");
+    var managerCsrf = getOperatorCsrf(manager);
+    var admin = loginAsAdministrator();
+    var adminCsrf = getOperatorCsrf(admin);
+    long blockId = blockIp(admin, adminCsrf, IPV6, "차단 해제 권한 확인", 60L);
+
+    var requests = Map.of(
+        ADMIN_IP_BLOCKS_PATH, objectMapper.writeValueAsString(Map.of("ipAddress", IPV4, "reason", "차단 요청")),
+        ipBlockReleasePath(blockId), objectMapper.writeValueAsString(Map.of("reason", "해제 요청")));
+    for (var request : requests.entrySet()) {
+      String path = request.getKey();
+      String body = request.getValue();
+      // 먼저 유효한 CSRF로 역할을 검증한 뒤 관리자 세션의 CSRF 누락·불일치를 확인한다.
+      mvc.perform(ipBlockRequest(anonymous, path).content(body).header(anonymousCsrf.name(), anonymousCsrf.token()))
+          .andExpect(status().isUnauthorized());
+      mvc.perform(ipBlockRequest(manager, path).content(body).header(managerCsrf.name(), managerCsrf.token()))
+          .andExpect(status().isForbidden());
+      mvc.perform(ipBlockRequest(admin, path).content(body)).andExpect(status().isForbidden());
+      mvc.perform(ipBlockRequest(admin, path).content(body).header(adminCsrf.name(), managerCsrf.token()))
+          .andExpect(status().isForbidden());
+    }
+
+    assertOnlyUnreleasedIpBlock(blockId);
+  }
+
+  @Test
+  @DisplayName("IP 차단·해제 사유를 생략하거나 null·공백으로 보내면 400을 반환한다")
+  void requiresReasonForIpBlockChanges() throws Exception {
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    long blockId = blockIp(admin, csrf, IPV6, "차단 해제 사유 확인", 60L);
+
+    for (String invalidReasonBody : List.of("{}", "{\"reason\":null}", "{\"reason\":\"   \"}")) {
+      var blockBody = (ObjectNode) objectMapper.readTree(invalidReasonBody);
+      blockBody.put("ipAddress", IPV4);
+      mvc.perform(ipBlockRequest(admin, ADMIN_IP_BLOCKS_PATH).header(csrf.name(), csrf.token())
+              .content(objectMapper.writeValueAsString(blockBody)))
+          .andExpect(status().isBadRequest());
+      mvc.perform(ipBlockRequest(admin, ipBlockReleasePath(blockId)).header(csrf.name(), csrf.token())
+              .content(invalidReasonBody))
+          .andExpect(status().isBadRequest());
+    }
+
+    assertOnlyUnreleasedIpBlock(blockId);
+  }
+
+  @Test
+  @DisplayName("IP 차단 기간을 생략하면 시작 시각부터 1시간 뒤를 만료 시각으로 저장한다")
+  void defaultsIpBlockDurationToOneHour() throws Exception {
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    Instant startedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant expiresAt = startedAt.plus(Duration.ofHours(1));
+    doReturn(startedAt).when(clock).instant();
+
+    var response = mvc.perform(ipBlockRequest(admin, ADMIN_IP_BLOCKS_PATH).header(csrf.name(), csrf.token())
+            .content(objectMapper.writeValueAsString(Map.of("ipAddress", IPV4, "reason", "기본 기간 확인"))))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.data.startedAt").value(startedAt.toString()))
+        .andExpect(jsonPath("$.data.expiresAt").value(expiresAt.toString()))
+        .andReturn().getResponse();
+
+    long blockId = objectMapper.readTree(response.getContentAsString()).path("data").path("blockId").asLong();
+    assertOnlyUnreleasedIpBlock(blockId);
+    assertThat(jdbc.queryForObject("SELECT expires_at FROM ip_block WHERE id = ?", OffsetDateTime.class,
+        blockId).toInstant()).isEqualTo(expiresAt);
+  }
+
+  @ParameterizedTest(name = "차단 기간 {0}분 거부")
+  @ValueSource(strings = {"0", "-1", "1.5", "9223372036854775807", "9223372036854775808"})
+  void rejectsInvalidIpBlockDuration(String minutes) throws Exception {
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+
+    // long에 들어가는 DB 만료 범위 초과 값과 long 범위 자체를 넘는 값도 확인한다.
+    mvc.perform(ipBlockRequest(admin, ADMIN_IP_BLOCKS_PATH).header(csrf.name(), csrf.token())
+            .content(objectMapper.writeValueAsString(Map.of(
+                "ipAddress", IPV4, "reason", "차단 기간 검증", "durationMinutes", new BigDecimal(minutes)))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INVALID_IP_BLOCK_DURATION.getMessage()));
+
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ip_block", Long.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ip_block_audit", Long.class)).isZero();
+  }
+
+  @Test
+  @DisplayName("IP 차단·해제 감사 저장이 커밋 시 실패하면 두 조치 모두 롤백된다")
+  void rollsBackIpBlockAndReleaseWhenAuditCommitFails() throws Exception {
+    var guest = signUp("차단 감사 롤백", IPV4);
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    Instant startedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant expiresAt = startedAt.plus(Duration.ofHours(1));
+    doReturn(startedAt).when(clock).instant();
+    long blockId = blockIp(admin, csrf, IPV6, "해제 롤백 대상", 60L);
+    doReturn(startedAt.plus(Duration.ofMinutes(5))).when(clock).instant();
+
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.executeWithoutResult(ignored -> {
+      jdbc.execute("CREATE TABLE ip_block_audit_test_rule (ip_block_id BIGINT PRIMARY KEY)");
+      // 새 감사 행은 INSERT 이후 DB 커밋 시점에 외래 키 검증을 받는다.
+      jdbc.execute("""
+          ALTER TABLE ip_block_audit ADD CONSTRAINT reject_test_ip_block_audit
+          FOREIGN KEY (ip_block_id) REFERENCES ip_block_audit_test_rule (ip_block_id)
+          DEFERRABLE INITIALLY DEFERRED NOT VALID
+          """);
+    });
+    try {
+      assertIpBlockAuditCommitRejected(ipBlockRequest(admin, ADMIN_IP_BLOCKS_PATH).header(csrf.name(), csrf.token())
+          .content(objectMapper.writeValueAsString(Map.of("ipAddress", IPV4, "reason", "실패할 차단"))));
+      assertOnlyUnreleasedIpBlock(blockId);
+      mvc.perform(get(TIMER_PATH).secure(true).with(remoteAddress(IPV4)).cookie(guest.cookie()))
+          .andExpect(status().isOk());
+
+      assertIpBlockAuditCommitRejected(releaseIpRequest(admin, csrf, blockId, "실패할 해제"));
+      assertOnlyUnreleasedIpBlock(blockId);
+      assertIpBlocked(get(TIMER_PATH).secure(true).with(remoteAddress(IPV6)).cookie(guest.cookie()), expiresAt);
+    } finally {
+      transaction.executeWithoutResult(ignored -> {
+        jdbc.execute("ALTER TABLE ip_block_audit DROP CONSTRAINT reject_test_ip_block_audit");
+        jdbc.execute("DROP TABLE ip_block_audit_test_rule");
+      });
+    }
+  }
+
+  @Test
   @DisplayName("V20에서 3일 차단과 해제 감사 이력을 최신순으로 페이지 조회한다")
   void readsThreeDayBlockAndReleaseAuditsInHistoryPages() throws Exception {
     assertThat(jdbc.queryForObject("""
@@ -1061,17 +1195,41 @@ class GuestLastAccessIpPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.reason").doesNotExist());
   }
 
+  private void assertIpBlockAuditCommitRejected(MockHttpServletRequestBuilder request) throws Exception {
+    var result = mvc.perform(request)
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.data.blockId").doesNotExist())
+        .andReturn();
+    assertThat(result.getResolvedException()).rootCause().isInstanceOfSatisfying(SQLException.class, failure -> {
+      assertThat(failure.getSQLState()).isEqualTo("23503");
+      assertThat(failure.getMessage()).contains("reject_test_ip_block_audit");
+    });
+  }
+
+  private void assertOnlyUnreleasedIpBlock(long blockId) {
+    assertThat(jdbc.queryForList("SELECT id FROM ip_block", Long.class)).containsExactly(blockId);
+    assertThat(jdbc.queryForObject("SELECT released_at FROM ip_block WHERE id = ?", OffsetDateTime.class,
+        blockId)).isNull();
+    assertThat(jdbc.queryForList("SELECT action FROM ip_block_audit", String.class)).containsExactly("BLOCK");
+  }
+
+  private MockHttpServletRequestBuilder ipBlockRequest(MockHttpSession session, String path) {
+    return post(path).secure(true).session(session).contentType(MediaType.APPLICATION_JSON);
+  }
+
+  private String ipBlockReleasePath(long blockId) {
+    return ADMIN_IP_BLOCKS_PATH + "/" + blockId + "/release";
+  }
+
   private MockHttpServletRequestBuilder releaseIpRequest(MockHttpSession admin, CsrfHeader csrf,
       long blockId, String reason) {
-    return post(ADMIN_IP_BLOCKS_PATH + "/{blockId}/release", blockId).secure(true).session(admin)
-        .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+    return ipBlockRequest(admin, ipBlockReleasePath(blockId)).header(csrf.name(), csrf.token())
         .content(objectMapper.writeValueAsString(Map.of("reason", reason)));
   }
 
   private long blockIp(MockHttpSession admin, CsrfHeader csrf, String address, String reason, long durationMinutes)
       throws Exception {
-    var response = mvc.perform(post(ADMIN_IP_BLOCKS_PATH).secure(true).session(admin)
-            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+    var response = mvc.perform(ipBlockRequest(admin, ADMIN_IP_BLOCKS_PATH).header(csrf.name(), csrf.token())
             .content(objectMapper.writeValueAsString(Map.of(
                 "ipAddress", address, "reason", reason, "durationMinutes", durationMinutes))))
         .andExpect(status().isCreated())
