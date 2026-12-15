@@ -13,6 +13,7 @@ public enum ErrorCode {
   NICKNAME_TOO_LONG(HttpStatus.BAD_REQUEST, "닉네임은 12글자 이하여야합니다."),
   UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "인가되지 않은 접근입니다."),
   FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다."),
+  IP_BLOCKED(HttpStatus.FORBIDDEN, "운영 정책에 따라 이 IP의 서비스 이용이 제한되었습니다."),
   EXPIRED_TOKEN(HttpStatus.UNAUTHORIZED, "유효하지 않은 인증 정보입니다."),
 
   //5xx Error

@@ -8,12 +8,14 @@ import kkagong.be.domain.admin.dto.request.AdminIpBlockRequest;
 import kkagong.be.domain.admin.dto.response.AdminIpBlockHistoryResponse;
 import kkagong.be.domain.admin.dto.response.AdminIpBlockResponse;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.event.IpAddressBlocked;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
 import kkagong.be.domain.admin.repository.IpBlockRepository.AuditAction;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.security.ClientIpResolver;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -31,6 +33,7 @@ public class AdminIpBlockService {
 
   private final IpBlockRepository ipBlocks;
   private final Clock clock;
+  private final ApplicationEventPublisher events;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public AdminIpBlockHistoryResponse getHistory(OperatorRole actorRole, int page, int size) {
@@ -66,6 +69,8 @@ public class AdminIpBlockService {
 
     // 차단과 감사 이력을 같은 트랜잭션으로 커밋한다.
     ipBlocks.saveAudit(block, actorOperatorId, actorRole, AuditAction.BLOCK, reason, startedAt);
+    // 커밋이 성공하면 해당 IP로 연결한 STOMP 탭을 폐기한다.
+    events.publishEvent(new IpAddressBlocked(ipAddress));
     return block;
   }
 

@@ -3,6 +3,7 @@ package kkagong.be.domain.admin.repository;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Optional;
 import kkagong.be.domain.admin.dto.response.AdminIpBlockHistoryResponse.AuditItem;
@@ -31,6 +32,19 @@ public class IpBlockRepository {
   };
 
   private final NamedParameterJdbcTemplate jdbc;
+
+  public Optional<Instant> findActiveExpiration(String ipAddress, Instant now) {
+    // 저장 정밀도에 맞춰 정확히 만료 시각에 도달한 규칙부터 조회에서 제외한다.
+    OffsetDateTime checkedAt = now.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+    return jdbc.query("""
+        SELECT expires_at FROM ip_block
+        WHERE ip_address = CAST(:ipAddress AS inet)
+          AND released_at IS NULL AND started_at <= :now AND expires_at > :now
+        ORDER BY expires_at DESC
+        LIMIT 1
+        """, Map.of("ipAddress", ipAddress, "now", checkedAt),
+        (row, index) -> row.getObject("expires_at", OffsetDateTime.class).toInstant()).stream().findFirst();
+  }
 
   public Page<AuditItem> findHistory(Pageable pageable) {
     // 조치 당시의 감사 값을 사용하고 처리 시각이 같으면 ID로 순서를 정한다.

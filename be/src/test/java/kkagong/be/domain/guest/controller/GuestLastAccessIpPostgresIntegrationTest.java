@@ -2,6 +2,7 @@ package kkagong.be.domain.guest.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -20,6 +21,11 @@ import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.servlet.http.Cookie;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -33,13 +39,20 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import kkagong.be.domain.admin.dto.request.AdminIpBlockRequest;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.admin.service.AdminIpBlockService;
 import kkagong.be.domain.admin.service.GuestRetentionService;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.event.GuestVisitRecorded;
@@ -48,6 +61,7 @@ import kkagong.be.domain.guest.service.GuestAccessIpCleanupScheduler;
 import kkagong.be.domain.guest.service.GuestService;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -58,6 +72,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpHeaders;
@@ -81,10 +97,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.socket.CloseStatus;
 import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
-@SpringBootTest(properties = {
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
+    "server.address=127.0.0.1",
     "spring.jpa.show-sql=false",
     "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.guest.access-ip-cleanup-cron=-"
@@ -102,6 +120,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
   private static final String SCHEMA = "guest_access_ip_" + UUID.randomUUID().toString().replace("-", "");
   private static final String SIGNUP_PATH = "/api/v1/guests/signup";
   private static final String ME_PATH = "/api/v1/guests/me";
+  private static final String TIMER_PATH = "/api/v1/timer";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_GUESTS_PATH = "/api/v1/admin/guests";
   private static final String ADMIN_IP_BLOCKS_PATH = "/api/v1/admin/ip-blocks";
@@ -119,6 +138,10 @@ class GuestLastAccessIpPostgresIntegrationTest {
   private static final String TRUSTED_IPV4_PROXY = "198.51.100.10";
   private static final String TRUSTED_IPV6_PROXY = "2001:db8:1::10";
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+  private static final HttpClient STOMP_HTTP = HttpClient.newHttpClient();
+
+  @LocalServerPort
+  private int port;
 
   @Autowired
   private MockMvc mvc;
@@ -128,6 +151,9 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @Autowired
   private GuestRetentionService retentionService;
+
+  @Autowired
+  private AdminIpBlockService adminIpBlocks;
 
   @Autowired
   private OperatorAccountRepository operatorAccounts;
@@ -171,7 +197,17 @@ class GuestLastAccessIpPostgresIntegrationTest {
     registry.add("spring.flyway.schemas", () -> SCHEMA);
     registry.add("kkagong.admin.bootstrap.login-id", () -> ADMIN_LOGIN_ID);
     registry.add("kkagong.admin.bootstrap.password", () -> ADMIN_PASSWORD);
-    registry.add("kkagong.network.trusted-proxies", () -> TRUSTED_IPV4_PROXY + ", 2001:db8:1::/48");
+    // 실제 WebSocket 테스트에서는 루프백 접속을 프록시로 두고 탭마다 다른 IP를 전달한다.
+    registry.add("kkagong.network.trusted-proxies", () -> TRUSTED_IPV4_PROXY + ", 2001:db8:1::/48, 127.0.0.1");
+  }
+
+  @BeforeEach
+  void clearIpBlockFixtures() {
+    // 각 테스트의 차단 규칙과 이력만 해당 테스트의 HTTP 요청에 반영한다.
+    new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+      jdbc.update("DELETE FROM ip_block_audit");
+      jdbc.update("DELETE FROM ip_block");
+    });
   }
 
   @AfterEach
@@ -183,6 +219,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @AfterAll
   static void dropTestSchema() {
+    STOMP_HTTP.close();
     var cleanup = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), POSTGRES_USER, POSTGRES_PASSWORD));
     cleanup.execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
   }
@@ -681,9 +718,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
     long blockId = blockIp(admin, csrf, IPV4, blockReason, Duration.ofDays(3).toMinutes());
 
     doReturn(releasedAt).when(clock).instant();
-    mvc.perform(post(ADMIN_IP_BLOCKS_PATH + "/{blockId}/release", blockId).secure(true).session(admin)
-            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
-            .content(objectMapper.writeValueAsString(Map.of("reason", releaseReason))))
+    mvc.perform(releaseIpRequest(admin, csrf, blockId, releaseReason))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.releasedAt").value(releasedAt.toString()))
         .andExpect(jsonPath("$.data.expiresAt").value(expiresAt.toString()));
@@ -728,6 +763,264 @@ class GuestLastAccessIpPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.audits[0].newBlocked").value(true))
         .andExpect(jsonPath("$.data.audits[0].previousExpiresAt").value(nullValue()))
         .andExpect(jsonPath("$.data.audits[0].newExpiresAt").value(expiresAt.toString()));
+  }
+
+  @Test
+  @DisplayName("활성 차단 IP의 가입·재방문·타이머 조회는 사유와 만료 시각을 반환하고 DB와 쿠키를 변경하지 않는다")
+  void blocksGuestHttpRequestsBeforeSignupOrAuthentication() throws Exception {
+    var guest = signUp("차단 전 가입", IPV6);
+    awaitIpWrites();
+    Instant previousVisit = lastSeenAt(guest.guestId());
+    Instant previousExpiration = expiresAt(guest.guestId());
+    var previousIps = storedIps(guest.guestId());
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    Instant blockedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant expiresAt = blockedAt.plus(Duration.ofHours(1));
+    doReturn(blockedAt).when(clock).instant();
+    blockIp(admin, csrf, IPV4, "운영 내부 검토 사유", 60L);
+
+    String blockedNickname = "차단된 가입";
+    assertIpBlocked(signupRequest(blockedNickname, TRUSTED_IPV4_PROXY,
+        "203.0.113.29, " + IPV4 + ", " + TRUSTED_IPV6_PROXY), expiresAt);
+    assertIpBlocked(revisitRequest(guest, IPV4), expiresAt);
+    assertIpBlocked(get(TIMER_PATH).secure(true).with(remoteAddress(IPV4)).cookie(guest.cookie()), expiresAt);
+    // 유효하지 않은 쿠키를 보냈을 때도 인증 오류보다 IP 차단이 먼저 적용된다.
+    assertIpBlocked(get(TIMER_PATH).secure(true).with(remoteAddress(IPV4))
+        .cookie(new Cookie(COOKIE_NAME, "invalid-token")), expiresAt);
+
+    awaitIpWrites();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM guest WHERE nickname = ?", Long.class,
+        blockedNickname)).isZero();
+    assertThat(lastSeenAt(guest.guestId())).isEqualTo(previousVisit);
+    assertThat(expiresAt(guest.guestId())).isEqualTo(previousExpiration);
+    assertThat(storedIps(guest.guestId())).isEqualTo(previousIps);
+  }
+
+  @Test
+  @DisplayName("차단된 IP에서도 게스트 쿠키로 인증하면 본인 자료를 삭제할 수 있다")
+  void allowsAuthenticatedSelfDeletionDuringIpBlock() throws Exception {
+    var guest = signUp("차단 중 삭제", IPV4);
+    awaitIpWrites();
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    doReturn(Instant.now().truncatedTo(ChronoUnit.MICROS)).when(clock).instant();
+    blockIp(admin, csrf, IPV4, "본인 삭제 예외 확인", 60L);
+
+    mvc.perform(delete(ME_PATH).secure(true).with(remoteAddress(IPV4)))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    assertThat(guestIdOf(guest.nickname())).isEqualTo(guest.guestId());
+
+    mvc.perform(delete(ME_PATH).secure(true).with(remoteAddress(IPV4)).cookie(guest.cookie()))
+        .andExpect(status().isNoContent())
+        .andExpect(content().string(""))
+        .andExpect(cookie().maxAge(COOKIE_NAME, 0));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM guest WHERE guest_id = ?", Long.class,
+        guest.guestId())).isZero();
+    assertThat(storedIps(guest.guestId())).isEmpty();
+  }
+
+  @Test
+  @DisplayName("IPv6 차단은 만료 직전까지 적용되고 정확히 만료 시각부터 접근을 허용한다")
+  void allowsRequestsExactlyAtIpBlockExpiration() throws Exception {
+    var guest = signUp("차단 만료 확인", IPV6);
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    Instant blockedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant expiresAt = blockedAt.plus(Duration.ofHours(1));
+    doReturn(blockedAt).when(clock).instant();
+    blockIp(admin, csrf, IPV6, "차단 만료 경계 확인", 60L);
+
+    // PostgreSQL에 전달하기 전 정밀도를 맞춰 만료 1ns 전에도 차단이 유지되는지 확인한다.
+    doReturn(expiresAt.minusNanos(1)).when(clock).instant();
+    assertIpBlocked(get(TIMER_PATH).secure(true).with(remoteAddress(IPV6)).cookie(guest.cookie()), expiresAt);
+
+    doReturn(expiresAt).when(clock).instant();
+    mvc.perform(get(TIMER_PATH).secure(true).with(remoteAddress(IPV6)).cookie(guest.cookie()))
+        .andExpect(status().isOk());
+    revisit(guest, IPV6);
+  }
+
+  @Test
+  @DisplayName("관리자가 만료 전에 차단을 수동 해제하면 즉시 가입이 가능하다")
+  void allowsRequestsImmediatelyAfterManualRelease() throws Exception {
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    Instant blockedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant expiresAt = blockedAt.plus(Duration.ofHours(1));
+    Instant releasedAt = blockedAt.plus(Duration.ofMinutes(5));
+    doReturn(blockedAt).when(clock).instant();
+    long blockId = blockIp(admin, csrf, IPV4, "수동 해제 확인", 60L);
+
+    String nickname = "해제 뒤 가입";
+    doReturn(releasedAt).when(clock).instant();
+    assertIpBlocked(signupRequest(nickname, IPV4), expiresAt);
+    mvc.perform(releaseIpRequest(admin, csrf, blockId, "검토 후 해제"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.releasedAt").value(releasedAt.toString()));
+
+    signUp(nickname, IPV4);
+  }
+
+  @Test
+  @DisplayName("IP 차단이 커밋되면 같은 게스트의 차단 IP 탭만 종료되고 새 핸드셰이크는 403이다")
+  void closesOnlyStompTabsAtBlockedIpAfterCommit() throws Exception {
+    var guest = signUp("STOMP 탭 구분", IPV6);
+
+    try (var blockedTab = openStompTab(guest, IPV4); var otherTab = openStompTab(guest, IPV6)) {
+      new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+        saveIpBlock(IPV4);
+        // DB 트랜잭션을 커밋하기 전에는 차단 대상 탭도 구독과 전송이 가능하다.
+        assertStompResponds(blockedTab);
+      });
+
+      assertStompClosedByIpBlock(blockedTab);
+      assertStompHandshakeForbidden(guest, IPV4);
+      assertStompResponds(otherTab);
+      assertThat(otherTab.closed).isNotDone();
+    }
+  }
+
+  @Test
+  @DisplayName("IP 차단을 롤백하면 기존 STOMP 연결이 유지되고 새 핸드셰이크도 허용된다")
+  void keepsStompConnectedWhenIpBlockRollsBack() throws Exception {
+    var guest = signUp("STOMP 롤백", IPV4);
+
+    try (var existingTab = openStompTab(guest, IPV4)) {
+      new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+        saveIpBlock(IPV4);
+        transaction.setRollbackOnly();
+      });
+
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ip_block", Long.class)).isZero();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ip_block_audit", Long.class)).isZero();
+      assertStompResponds(existingTab);
+      assertThat(existingTab.closed).isNotDone();
+      try (var newTab = openStompTab(guest, IPV4)) {
+        assertStompResponds(newTab);
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("STOMP는 차단 만료 직전까지 403이고 정확히 만료 시각부터 재접속할 수 있다")
+  void acceptsStompReconnectExactlyAtIpBlockExpiration() throws Exception {
+    var guest = signUp("STOMP 만료", IPV6);
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    Instant blockedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant expiresAt = blockedAt.plus(Duration.ofHours(1));
+    doReturn(blockedAt).when(clock).instant();
+    try (var previousTab = openStompTab(guest, IPV6)) {
+      blockIp(admin, csrf, IPV6, "STOMP 만료 경계 확인", 60L);
+      assertStompClosedByIpBlock(previousTab);
+    }
+
+    doReturn(expiresAt.minusNanos(1)).when(clock).instant();
+    assertStompHandshakeForbidden(guest, IPV6);
+
+    doReturn(expiresAt).when(clock).instant();
+    try (var tab = openStompTab(guest, IPV6)) {
+      assertStompResponds(tab);
+    }
+  }
+
+  @Test
+  @DisplayName("관리자가 수동 해제하면 같은 IP에서 즉시 STOMP에 재접속할 수 있다")
+  void acceptsStompReconnectImmediatelyAfterManualRelease() throws Exception {
+    var guest = signUp("STOMP 해제", IPV4);
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    Instant blockedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    Instant releasedAt = blockedAt.plus(Duration.ofMinutes(5));
+    doReturn(blockedAt).when(clock).instant();
+    long blockId;
+    try (var previousTab = openStompTab(guest, IPV4)) {
+      blockId = blockIp(admin, csrf, IPV4, "STOMP 수동 해제 확인", 60L);
+      assertStompClosedByIpBlock(previousTab);
+    }
+
+    doReturn(releasedAt).when(clock).instant();
+    assertStompHandshakeForbidden(guest, IPV4);
+    mvc.perform(releaseIpRequest(admin, csrf, blockId, "STOMP 접속 허용"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.releasedAt").value(releasedAt.toString()));
+
+    try (var tab = openStompTab(guest, IPV4)) {
+      assertStompResponds(tab);
+    }
+  }
+
+  private void saveIpBlock(String ipAddress) {
+    long operatorId = jdbc.queryForObject("SELECT id FROM operator_account WHERE login_id = ?",
+        Long.class, ADMIN_LOGIN_ID);
+    adminIpBlocks.block(operatorId, OperatorRole.ADMIN,
+        new AdminIpBlockRequest(ipAddress, "STOMP 차단 트랜잭션 확인", BigDecimal.valueOf(60)));
+  }
+
+  private StompTab openStompTab(GuestSession guest, String ipAddress) throws Exception {
+    var tab = new StompTab();
+    tab.socket = openWebSocket(guest, ipAddress, tab).get(5, SECONDS);
+    try {
+      tab.send("CONNECT\naccept-version:1.2\nhost:localhost\n\n\0");
+      assertThat(tab.nextFrame()).startsWith("CONNECTED\n");
+      return tab;
+    } catch (RuntimeException | AssertionError failure) {
+      tab.close();
+      throw failure;
+    }
+  }
+
+  private void assertStompHandshakeForbidden(GuestSession guest, String ipAddress) {
+    var handshake = openWebSocket(guest, ipAddress, new WebSocket.Listener() {}).thenAccept(WebSocket::abort);
+    assertThatThrownBy(() -> handshake.get(5, SECONDS))
+        .hasCauseInstanceOf(WebSocketHandshakeException.class)
+        .extracting(failure -> ((WebSocketHandshakeException) failure.getCause()).getResponse().statusCode())
+        .isEqualTo(403);
+  }
+
+  private void assertStompClosedByIpBlock(StompTab tab) {
+    assertThat(tab.closed).succeedsWithin(Duration.ofSeconds(5)).satisfies(closeStatus -> {
+      assertThat(closeStatus.getCode()).isEqualTo(1008);
+      assertThat(closeStatus.getReason()).isEqualTo("IP_BLOCKED");
+    });
+  }
+
+  private CompletableFuture<WebSocket> openWebSocket(GuestSession guest, String ipAddress,
+      WebSocket.Listener listener) {
+    return STOMP_HTTP.newWebSocketBuilder().subprotocols("v12.stomp")
+        .connectTimeout(Duration.ofSeconds(5))
+        .header(HttpHeaders.COOKIE, COOKIE_NAME + "=" + guest.cookie().getValue())
+        .header("X-Forwarded-For", ipAddress)
+        .buildAsync(URI.create("ws://127.0.0.1:" + port + "/ws-stomp"), listener);
+  }
+
+  private void assertStompResponds(StompTab tab) {
+    String id = UUID.randomUUID().toString();
+    tab.send("SUBSCRIBE\nid:" + id + "\ndestination:/user/queue/timer\n\n\0");
+    tab.send("SEND\ndestination:/app/timer/test\ncontent-length:0\n\n\0");
+    assertThat(tab.nextFrame()).startsWith("MESSAGE\n").contains("subscription:" + id + "\n", "\"TIMER_TEST\"");
+    tab.send("UNSUBSCRIBE\nid:" + id + "\n\n\0");
+  }
+
+  private void assertIpBlocked(MockHttpServletRequestBuilder request, Instant expiresAt) throws Exception {
+    mvc.perform(request)
+        .andExpect(status().isForbidden())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE))
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(jsonPath("$.code").value(403))
+        .andExpect(jsonPath("$.message").value("운영 정책에 따라 이 IP의 서비스 이용이 제한되었습니다."))
+        .andExpect(jsonPath("$.data.reasonCode").value("IP_BLOCKED"))
+        .andExpect(jsonPath("$.data.expiresAt").value(expiresAt.toString()))
+        .andExpect(jsonPath("$.data.reason").doesNotExist());
+  }
+
+  private MockHttpServletRequestBuilder releaseIpRequest(MockHttpSession admin, CsrfHeader csrf,
+      long blockId, String reason) {
+    return post(ADMIN_IP_BLOCKS_PATH + "/{blockId}/release", blockId).secure(true).session(admin)
+        .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+        .content(objectMapper.writeValueAsString(Map.of("reason", reason)));
   }
 
   private long blockIp(MockHttpSession admin, CsrfHeader csrf, String address, String reason, long durationMinutes)
@@ -849,11 +1142,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   private GuestSession signUp(String nickname, String address, String... forwardedFor) throws Exception {
-    var response = mvc.perform(post(SIGNUP_PATH).secure(true).with(remoteAddress(address, forwardedFor))
-            .contentType(MediaType.APPLICATION_JSON)
-            .content("""
-                {"nickname":"%s"}
-                """.formatted(nickname)))
+    var response = mvc.perform(signupRequest(nickname, address, forwardedFor))
         .andExpect(status().isNoContent())
         .andExpect(content().string(""))
         .andExpect(cookie().maxAge(COOKIE_NAME, (int) Duration.ofDays(30).getSeconds()))
@@ -861,10 +1150,17 @@ class GuestLastAccessIpPostgresIntegrationTest {
     return new GuestSession(guestIdOf(nickname), nickname, response.getCookie(COOKIE_NAME));
   }
 
+  private MockHttpServletRequestBuilder signupRequest(String nickname, String address, String... forwardedFor) {
+    return post(SIGNUP_PATH).secure(true).with(remoteAddress(address, forwardedFor))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("""
+            {"nickname":"%s"}
+            """.formatted(nickname));
+  }
+
   private void revisit(GuestSession guest, String address, String... forwardedFor) throws Exception {
     Instant startedAt = Instant.now();
-    var response = mvc.perform(post(ME_PATH).secure(true).cookie(guest.cookie())
-            .with(remoteAddress(address, forwardedFor)))
+    var response = mvc.perform(revisitRequest(guest, address, forwardedFor))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value(guest.nickname()))
         .andExpect(cookie().value(COOKIE_NAME, guest.cookie().getValue()))
@@ -874,6 +1170,10 @@ class GuestLastAccessIpPostgresIntegrationTest {
     assertThat((long) response.getCookie(COOKIE_NAME).getMaxAge()).isBetween(
         Duration.between(completedAt, expiration).getSeconds(),
         Duration.between(startedAt, expiration).getSeconds());
+  }
+
+  private MockHttpServletRequestBuilder revisitRequest(GuestSession guest, String address, String... forwardedFor) {
+    return post(ME_PATH).secure(true).cookie(guest.cookie()).with(remoteAddress(address, forwardedFor));
   }
 
   private RequestPostProcessor remoteAddress(String address, String... forwardedFor) {
@@ -936,6 +1236,52 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   private record CsrfHeader(String name, String token) {
+  }
+
+  private static final class StompTab implements WebSocket.Listener, AutoCloseable {
+
+    private final StringBuilder incoming = new StringBuilder();
+    private final BlockingQueue<String> frames = new LinkedBlockingQueue<>();
+    private final CompletableFuture<CloseStatus> closed = new CompletableFuture<>();
+    private WebSocket socket;
+
+    @Override
+    public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+      incoming.append(data);
+      if (last) {
+        String frame = incoming.toString();
+        incoming.setLength(0);
+        if (!frame.isBlank()) {
+          frames.add(frame);
+        }
+      }
+      webSocket.request(1);
+      return null;
+    }
+
+    @Override
+    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+      closed.complete(new CloseStatus(statusCode, reason));
+      return null;
+    }
+
+    @Override
+    public void onError(WebSocket webSocket, Throwable error) {
+      closed.completeExceptionally(error);
+    }
+
+    private void send(String frame) {
+      socket.sendText(frame, true).orTimeout(5, SECONDS).join();
+    }
+
+    private String nextFrame() {
+      return await().atMost(Duration.ofSeconds(5)).until(frames::poll, Objects::nonNull);
+    }
+
+    @Override
+    public void close() {
+      socket.abort();
+    }
   }
 
   private record PausedWriter(CountDownLatch release, Future<?> worker) implements AutoCloseable {
