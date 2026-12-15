@@ -482,6 +482,42 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("재방문 뒤 최신 IP만 조회되고 게스트 삭제 뒤 원본 열람은 감사 이력을 추가하지 않는다")
+  void readsLatestIpAndRejectsRevealAfterDeletionWithoutNewAudit() throws Exception {
+    var guest = signUp("IP 갱신 재조회", IPV4);
+    long guestId = guest.guestId();
+    awaitIpWrites();
+    Instant firstCollectedAt = lastSeenAt(guestId);
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    assertMaskedIp(admin, guest, IPV4, "192.0.2.0/24", firstCollectedAt);
+
+    revisit(guest, IPV6);
+    awaitIpWrites();
+
+    // 같은 게스트를 다시 조회하면 마스킹과 원본 모두 재방문에서 수집한 한 건을 반환한다.
+    Instant latestCollectedAt = lastSeenAt(guestId);
+    assertThat(latestCollectedAt).isAfter(firstCollectedAt);
+    assertThat(storedIps(guestId)).containsExactly(new StoredIp(IPV6, latestCollectedAt));
+    assertMaskedIp(admin, guest, IPV6, "2001:db8::/48", latestCollectedAt);
+    assertRevealedIp(admin, csrf, guestId, IPV6, latestCollectedAt);
+    assertThat(revealAuditCount(guestId)).isEqualTo(1L);
+
+    mvc.perform(delete(ME_PATH).secure(true).cookie(guest.cookie()))
+        .andExpect(status().isNoContent());
+    assertThat(storedIps(guestId)).isEmpty();
+    assertThat(revealAuditCount(guestId)).isEqualTo(1L);
+
+    // 삭제 후에도 같은 관리자 세션과 유효한 CSRF로 열람을 시도한다.
+    var rejected = mvc.perform(revealIpRequest(admin, guestId).header(csrf.name(), csrf.token()))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.data.ipAddress").doesNotExist())
+        .andReturn().getResponse();
+    assertThat(rejected.getContentAsString()).doesNotContain(IPV4, IPV6);
+    assertThat(revealAuditCount(guestId)).isEqualTo(1L);
+  }
+
+  @Test
   @DisplayName("원본 IP는 수집 후 30일 직전까지 열람할 수 있고 만료 시점부터 거부된다")
   void revealsOnlyIpsCollectedLessThanThirtyDaysAgo() throws Exception {
     var withoutIp = signUp("원본 IP 없음", "");
