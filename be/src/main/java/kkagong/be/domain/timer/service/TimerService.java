@@ -4,8 +4,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.UnaryOperator;
 import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.timer.dto.request.TimerActionRequest;
 import kkagong.be.domain.timer.dto.response.TimerInfoResponse;
@@ -138,13 +140,8 @@ public class TimerService {
 
     // 기존 타이머의 게스트 락 안에서 처리해 종료 예약이나 수동 조작이 사이에 끼어들지 않게 한다.
     inMemoryTimerStore.updateIfPresent(guestId, current -> {
-      TimerState state = current;
-      while (state.isDue(disconnectedAt)) {
-        // 단절 전에 끝난 구간을 정산한다. 다음 구간도 같은 락에서 먼저 저장해 이후 정산의 기준으로 삼는다.
-        state = inMemoryTimerStore.updateIfPresent(guestId,
-            due -> taskService.nextAfterNaturalEnd(guestId, due)).orElseThrow();
-        changed.set(true);
-      }
+      TimerState state = completeExpiredIntervals(guestId, current, disconnectedAt);
+      changed.set(state != current);
 
       // 자동 전환으로 실행을 시작한 구간도 단절 시각에서 멈춘다. 대기·일시정지 상태는 그대로 쓴다.
       if (state.status() == Status.RUNNING) {
@@ -273,31 +270,50 @@ public class TimerService {
   }
 
   public TimerInfoResponse getTimerInfo(Long guestId) {
+    var snapshot = getCurrentTimer(guestId, current -> {
+      if (current.phase() == Phase.FOCUS && current.status() == Status.READY) {
+        // 준비 화면의 집중 길이를 갱신할 때도 현재 주기의 완료 횟수를 유지한다.
+        return taskService.readyFocus(guestId, current.completedFocusCount());
+      }
+      return current;
+    });
+    TimerState state = snapshot.state().orElseGet(() -> taskService.readyFocus(guestId, 0));
+
+    // 구독 이후 조회하는 탭도 진행 중인 구간의 자동 전환 예고를 복원한다.
+    return TimerInfoResponse.from(state, snapshot.serverNow(), taskService.nextFor(guestId, state));
+  }
+
+  public TimerSnapshot getCurrentTimer(Long guestId) {
+    return getCurrentTimer(guestId, UnaryOperator.identity());
+  }
+
+  private TimerSnapshot getCurrentTimer(Long guestId, UnaryOperator<TimerState> refreshCurrent) {
     Instant now = taskService.checkSessionInactivity(guestId);
     AtomicBoolean finishedNow = new AtomicBoolean();
 
-    TimerState state = inMemoryTimerStore
-        .updateIfPresent(guestId, current -> {
-          if (current.phase() == Phase.FOCUS && current.status() == Status.READY) {
-            // 준비 화면의 집중 길이를 갱신할 때도 현재 주기의 완료 횟수를 유지한다.
-            return taskService.readyFocus(guestId, current.completedFocusCount());
-          }
-          if (!current.isDue(now)) {
-            return current;
-          }
+    var state = inMemoryTimerStore.updateIfPresent(guestId, current -> {
+      if (!current.isDue(now)) {
+        return refreshCurrent.apply(current);
+      }
 
-          // 조회가 예정 종료를 먼저 발견해도 예약 작업과 같은 방식으로 전환한다.
-          finishedNow.set(true);
-          return taskService.nextAfterNaturalEnd(guestId, current);
-        }, updated -> {
-          if (finishedNow.get()) {
-            taskService.onNaturalEndSaved(guestId, updated);
-          }
-        })
-        .orElseGet(() -> taskService.readyFocus(guestId, 0));
+      // 예약이 여러 구간을 지나도록 늦었다면 마지막으로 확정된 상태의 예약과 통지만 처리한다.
+      finishedNow.set(true);
+      return completeExpiredIntervals(guestId, current, now);
+    }, updated -> {
+      if (finishedNow.get()) {
+        taskService.onNaturalEndSaved(guestId, updated);
+      }
+    });
+    return new TimerSnapshot(state, now);
+  }
 
-    // 구독 이후 조회하는 탭도 진행 중인 구간의 자동 전환 예고를 복원한다.
-    return TimerInfoResponse.from(state, clock.instant(), taskService.nextFor(guestId, state));
+  private TimerState completeExpiredIntervals(Long guestId, TimerState state, Instant through) {
+    while (state.isDue(through)) {
+      // 다음 구간도 같은 게스트 락에서 저장해 이후 정산이 해당 구간을 기준으로 진행되게 한다.
+      state = inMemoryTimerStore.updateIfPresent(guestId,
+          due -> taskService.nextAfterNaturalEnd(guestId, due)).orElseThrow();
+    }
+    return state;
   }
 
   public void skip(Long guestId, UUID requestedIntervalId) {
@@ -340,6 +356,9 @@ public class TimerService {
       taskService.onNaturalEndSaved(guestId, next);
       throw new ErrorException(ErrorCode.TIMER_INTERVAL_MISMATCH);
     }
+  }
+
+  public record TimerSnapshot(Optional<TimerState> state, Instant serverNow) {
   }
 
 }

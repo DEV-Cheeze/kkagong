@@ -13,6 +13,7 @@ import jakarta.persistence.OneToOne;
 import jakarta.persistence.SequenceGenerator;
 import jakarta.persistence.Table;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import kkagong.be.domain.guest.enums.CharacterType;
@@ -32,6 +33,8 @@ import org.hibernate.annotations.DynamicUpdate;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Guest extends BaseEntity {
+
+  public static final String DEFAULT_NICKNAME = "까공이";
 
   @Id
   @SequenceGenerator(name = "guestIdGenerator",
@@ -81,7 +84,8 @@ public class Guest extends BaseEntity {
   public static Guest create(CharacterType characterType, String nickname, DrinkType drinkType){
 
     characterType = characterType != null ? characterType : CharacterType.Default_Male;
-    nickname = (nickname == null || nickname.isBlank()) ? "까공이" : validateNickname(nickname);
+    // 첫 가입에서 닉네임을 고르지 않으면 초기화와 같은 기본 이름을 사용한다.
+    nickname = (nickname == null || nickname.isBlank()) ? DEFAULT_NICKNAME : validateNickname(nickname);
     drinkType = drinkType != null ? drinkType : DrinkType.Americano_ICE;
 
     return Guest.builder()
@@ -95,16 +99,36 @@ public class Guest extends BaseEntity {
     this.authTokenHash = authTokenHash;
   }
 
+  public void extendRetentionTo(LocalDateTime requestedExpiresAt) {
+    // DB에 저장되는 마이크로초 단위로 비교해 실제 만료 시각이 늘어난 경우만 반영한다.
+    LocalDateTime newExpiresAt = requestedExpiresAt.truncatedTo(ChronoUnit.MICROS);
+    if (!newExpiresAt.isAfter(expiresAt)) {
+      throw new ErrorException(ErrorCode.INVALID_GUEST_RETENTION_EXTENSION);
+    }
+    this.expiresAt = newExpiresAt;
+  }
+
   private static String validateNickname(String nickname) {
-    if (nickname.length() > 12) {
+    // 가입과 닉네임 변경에 같은 공백 제거·길이 검사를 적용한다.
+    if (nickname == null || nickname.isBlank()) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    String normalized = nickname.strip();
+    if (normalized.length() > 12) {
       throw new ErrorException(ErrorCode.NICKNAME_TOO_LONG);
     }
-    return nickname;
+    return normalized;
+  }
+
+  public void changeNickname(String nickname) {
+    this.nickname = validateNickname(nickname);
   }
 
   public void updateGuestInfo(CharacterType characterType, String nickname, DrinkType drinkType){
+    if (nickname != null && !nickname.isBlank()) {
+      changeNickname(nickname);
+    }
     this.characterType = characterType != null ? characterType : this.characterType;
-    this.nickname = (nickname == null || nickname.isBlank()) ? this.nickname : validateNickname(nickname);
     this.drinkType = drinkType != null ? drinkType : this.drinkType;
   }
 

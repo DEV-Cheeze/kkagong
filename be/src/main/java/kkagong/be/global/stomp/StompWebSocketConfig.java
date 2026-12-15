@@ -1,8 +1,14 @@
 package kkagong.be.global.stomp;
 
+import java.util.Map;
+import kkagong.be.global.security.GuestIpBlockFilter;
+import kkagong.be.global.security.GuestIpBlockFilter.StompClientIp;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.server.ServerHttpRequest;
+import org.springframework.http.server.ServerHttpResponse;
+import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.MessageHandler;
@@ -17,12 +23,14 @@ import org.springframework.security.messaging.access.intercept.AuthorizationChan
 import org.springframework.security.messaging.access.intercept.MessageMatcherDelegatingAuthorizationManager;
 import org.springframework.security.messaging.context.SecurityContextChannelInterceptor;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
 import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
+import org.springframework.web.socket.server.HandshakeInterceptor;
 
 @Configuration
 @EnableWebSocketMessageBroker
@@ -37,14 +45,31 @@ public class StompWebSocketConfig
 
   @Override
   public void registerStompEndpoints(StompEndpointRegistry registry) { //STOMP 연결 엔드포인트 설정
-    registry.addEndpoint("/ws-stomp");
+    registry.addEndpoint("/ws-stomp").addInterceptors(new HandshakeInterceptor() {
+      @Override
+      public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
+          WebSocketHandler handler, Map<String, Object> attributes) {
+        // 필터가 판정한 IP와 검사 당시의 최신 차단 ID를 이 WebSocket 세션에 보관한다.
+        if (request instanceof ServletServerHttpRequest servletRequest
+            && servletRequest.getServletRequest().getAttribute(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE)
+                instanceof StompClientIp clientIp) {
+          attributes.put(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE, clientIp);
+        }
+        return true;
+      }
+
+      @Override
+      public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
+          WebSocketHandler handler, Exception exception) {
+      }
+    });
 
     registry.setPreserveReceiveOrder(true); //메시지 처리 순서 유지 true
   }
 
   @Override
   public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
-    // 게스트 삭제 시 서버에서 실제 소켓을 닫을 수 있도록 연결의 수명주기를 추적한다.
+    // 게스트 삭제와 IP 차단 때 실제 소켓을 닫을 수 있도록 연결의 수명주기를 추적한다.
     registration.addDecoratorFactory(handler -> new WebSocketHandlerDecorator(handler) {
       @Override
       public void afterConnectionEstablished(WebSocketSession session) throws Exception {

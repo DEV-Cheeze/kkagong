@@ -1,6 +1,7 @@
 package kkagong.be.domain.guest.service;
 
 import jakarta.transaction.Transactional;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -29,6 +30,7 @@ import kkagong.be.domain.guest.entity.GuestSoundSetting;
 import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
 import kkagong.be.domain.guest.enums.SoundCodes;
 import kkagong.be.domain.guest.event.GuestAccessRecorded;
+import kkagong.be.domain.guest.event.GuestVisitRecorded;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
 import kkagong.be.domain.room.event.GuestProfileChanged;
@@ -67,17 +69,21 @@ public class GuestService {
 
     // 가입 발급일은 커밋이 성공한 뒤 집계 단계에서 정한다.
     events.publishEvent(new GuestAccessRecorded.Issuance());
+
+    // 신규 게스트의 첫 정상 접속도 IP 저장 대상으로 등록한다.
+    publishGuestVisit(guest);
     return token;
   }
 
   @Transactional
-  public GuestMeResponse getMeAndRenewVisit(Long guestId) {
+  public VisitRenewal getMeAndRenewVisit(Long guestId) {
     // 잠금 안에서 직전 접속을 읽고 현재 시각으로 정상 접속을 갱신한다.
     LocalDateTime previousVisit = guestRepository.findLastSeenAtForUpdate(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
     LocalDateTime now = LocalDateTime.now();
     renewGuestExpiration(guestId, now);
 
+    // 갱신한 행에서 응답에 필요한 프로필·설정과 실제 저장된 만료 시각을 읽는다.
     Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(
         ErrorCode.GUEST_NOT_FOUND));
 
@@ -91,7 +97,18 @@ public class GuestService {
     if (visitDate.isAfter(toSeoulDate(previousVisit))) {
       events.publishEvent(new GuestAccessRecorded.Revisit(visitDate));
     }
-    return new GuestMeResponse(guestProfile, guestSettings);
+    // 같은 날 다시 방문해도 정상 접속 IP는 새로 수집한다.
+    publishGuestVisit(guest);
+
+    // 쿠키의 남은 시간을 계산할 수 있도록 서버 로컬 시각을 절대 시각으로 바꾼다.
+    Instant expiresAt = guest.getExpiresAt().atZone(ZoneId.systemDefault()).toInstant();
+    return new VisitRenewal(new GuestMeResponse(guestProfile, guestSettings), expiresAt);
+  }
+
+  private void publishGuestVisit(Guest guest) {
+    // 게스트에 저장한 접속 시각을 커밋 후 IP 저장에 그대로 사용한다.
+    Instant collectedAt = guest.getLastSeenAt().atZone(ZoneId.systemDefault()).toInstant();
+    events.publishEvent(new GuestVisitRecorded(guest.getGuestId(), collectedAt));
   }
 
   @Transactional
@@ -100,8 +117,10 @@ public class GuestService {
   }
 
   private void renewGuestExpiration(Long guestId, LocalDateTime now) {
+    // DB에서 기존 만료와 이번 방문의 30일 기한 중 더 늦은 값으로 갱신한다.
     int renewedCount = guestRepository.renewGuestExpiration(guestId, now, now.plusDays(30));
     if (renewedCount == 0) {
+      // 잠금 대기 중 만료되거나 삭제됐다면 재방문을 거부한다.
       throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
     }
   }
@@ -205,5 +224,6 @@ public class GuestService {
     return profile;
   }
 
-
+  public record VisitRenewal(GuestMeResponse response, Instant expiresAt) {
+  }
 }

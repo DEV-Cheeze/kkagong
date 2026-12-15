@@ -26,10 +26,11 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
   @Query("SELECT g.lastSeenAt FROM Guest g WHERE g.guestId = :guestId")
   Optional<LocalDateTime> findLastSeenAtForUpdate(@Param("guestId") Long guestId);
 
-  @Modifying
+  // 관리자 연장 기한을 보존하고, 이어지는 엔티티 조회가 DB 반영값을 읽도록 컨텍스트를 비운다.
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query("""
       UPDATE Guest
-      SET expiresAt = :newExpiresAt, lastSeenAt = :now
+      SET expiresAt = GREATEST(expiresAt, :newExpiresAt), lastSeenAt = :now
       WHERE guestId = :id AND expiresAt > :now
       """)
   int renewGuestExpiration(@Param("id") Long guestId, @Param("now") LocalDateTime now,

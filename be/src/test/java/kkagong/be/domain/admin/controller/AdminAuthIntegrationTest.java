@@ -1,25 +1,64 @@
 package kkagong.be.domain.admin.controller;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
+import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
+import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import kkagong.be.domain.admin.entity.GuestNicknameAudit;
+import kkagong.be.domain.admin.entity.GuestNicknameAudit.Action;
+import kkagong.be.domain.admin.entity.GuestRetentionAudit;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.entity.OperatorRoleAudit;
 import kkagong.be.domain.admin.enums.GuestRole;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.GuestNicknameAuditRepository;
+import kkagong.be.domain.admin.repository.GuestRetentionAuditRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.admin.repository.OperatorRoleAuditRepository;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.entity.GuestSetting;
+import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.enums.CharacterType;
+import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.guest.service.FocusSettlementScheduler;
+import kkagong.be.domain.guest.service.FocusSettlementService;
+import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
+import kkagong.be.domain.room.service.RoomService;
+import kkagong.be.domain.timer.entity.TimerDurations;
+import kkagong.be.domain.timer.entity.TimerState;
+import kkagong.be.domain.timer.entity.TimerState.Phase;
+import kkagong.be.domain.timer.entity.TimerState.Status;
+import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -27,6 +66,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestInstance.Lifecycle;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,8 +74,25 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.stomp.StompFrameHandler;
+import org.springframework.messaging.simp.stomp.StompHeaders;
+import org.springframework.messaging.simp.stomp.StompSession;
+import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
+import org.springframework.messaging.support.AbstractMessageChannel;
+import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.WebSocketHttpHeaders;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.messaging.WebSocketStompClient;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
@@ -52,14 +109,18 @@ import tools.jackson.databind.ObjectMapper;
 class AdminAuthIntegrationTest {
 
   private static final String AUTH_PATH = "/api/v1/admin/auth";
+  private static final String GUESTS_PATH = "/api/v1/admin/guests";
   private static final String ACTIVATION_PATH = "/api/v1/guests/me/manager-activation";
   private static final String LOGIN_ID = "test-admin";
   private static final String PASSWORD = "operator-test-password";
   private static final String ACTIVATION_PASSWORD = "activated-manager-test-password";
   private static final String COOKIE_NAME = "ADMIN_SESSION";
   private static final String CSRF_HEADER = "X-CSRF-TOKEN";
+  private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+  private static final TimerDurations TIMER_DURATIONS = new TimerDurations(25, 5, 15);
 
   private final HttpClient http = HttpClient.newHttpClient();
+  private final WebSocketStompClient stomp = new WebSocketStompClient(new StandardWebSocketClient());
   private long operatorId;
 
   @LocalServerPort
@@ -72,7 +133,44 @@ class AdminAuthIntegrationTest {
   private OperatorRoleAuditRepository roleAudits;
 
   @Autowired
+  private GuestRetentionAuditRepository retentionAudits;
+
+  @Autowired
+  private GuestNicknameAuditRepository nicknameAudits;
+
+  @Autowired
   private GuestRepository guestRepository;
+
+  @Autowired
+  private GuestSettingRepository guestSettings;
+
+  @Autowired
+  private RoomService roomService;
+
+  @Autowired
+  @Qualifier("brokerChannel")
+  private AbstractMessageChannel brokerChannel;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private InMemoryTimerStore timerStore;
+
+  @Autowired
+  private FocusSettlementService focusSettlement;
+
+  @MockitoSpyBean
+  private InMemoryVisitStore visitStore;
+
+  @MockitoSpyBean(name = "clock")
+  private Clock clock;
+
+  @MockitoSpyBean
+  private GuestStompSessionRegistry sessionRegistry;
+
+  @MockitoSpyBean
+  private FocusSettlementScheduler focusSettlementScheduler;
 
   @Autowired
   private JdbcTemplate jdbcTemplate;
@@ -93,7 +191,8 @@ class AdminAuthIntegrationTest {
   }
 
   @AfterAll
-  void closeHttpClient() {
+  void closeClients() {
+    stomp.stop();
     http.close();
   }
 
@@ -214,13 +313,356 @@ class AdminAuthIntegrationTest {
   }
 
   @Test
-  @DisplayName("관리자는 매니저 권한 변경 사유를 남기고 회수 시 대상의 기존 세션을 폐기한다")
+  @DisplayName("이용자 목록은 관리자만 조회할 수 있다")
+  void guestListRequiresAdministrator() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    String managerCookie = loginAsOperator(provisionManagerCredentials(managerId));
+
+    assertThat(send(request(GUESTS_PATH).header("Cookie", admin.cookie())).statusCode())
+        .isEqualTo(200);
+    assertError(send(request(GUESTS_PATH).header("Cookie", managerCookie)), 403);
+    assertError(send(request(GUESTS_PATH)), 401);
+  }
+
+  @Test
+  @DisplayName("닉네임의 일부를 대소문자 구분 없이 검색한다")
+  void findsGuestsByPartialNickname() throws Exception {
+    long firstGuestId = createGuest("myLatteOne");
+    createGuest("icedCoffee");
+    long secondGuestId = createGuest("newLATTE");
+    String adminCookie = loginAsOperator();
+
+    var page = readGuestPage(adminCookie, "?nickname=lAtTe");
+
+    assertGuestPage(page, 0, 20, 2, 1, secondGuestId, firstGuestId);
+  }
+
+  @Test
+  @DisplayName("게스트 ID가 일치하고 닉네임 조건도 충족하는 이용자만 반환한다")
+  void findsGuestsByIdAndCombinesSearchFilters() throws Exception {
+    long guestId = createGuest("findMochaA");
+    createGuest("findMochaB");
+    String adminCookie = loginAsOperator();
+    String byId = "?guestId=" + guestId;
+
+    assertGuestPage(readGuestPage(adminCookie, byId), 0, 20, 1, 1, guestId);
+    assertGuestPage(readGuestPage(adminCookie, byId + "&nickname=Mocha"), 0, 20, 1, 1, guestId);
+    assertGuestPage(readGuestPage(adminCookie, byId + "&nickname=MochaB"), 0, 20, 0, 0);
+  }
+
+  @Test
+  @DisplayName("게스트 ID 내림차순으로 페이지를 나누고 검색 전체 건수를 반환한다")
+  void paginatesGuestsByDescendingId() throws Exception {
+    long oldestGuestId = createGuest("mugPageZ");
+    long middleGuestId = createGuest("mugPageA");
+    createGuest("mugOutside");
+    long newestGuestId = createGuest("mugPageB");
+    String adminCookie = loginAsOperator();
+    String query = "?nickname=mugPage&size=2&page=";
+
+    assertGuestPage(readGuestPage(adminCookie, query + 0), 0, 2, 3, 2, newestGuestId, middleGuestId);
+    assertGuestPage(readGuestPage(adminCookie, query + 1), 1, 2, 3, 2, oldestGuestId);
+    assertGuestPage(readGuestPage(adminCookie, query + 2), 2, 2, 3, 2);
+  }
+
+  @Test
+  @DisplayName("이용자 상세는 관리자만 조회할 수 있고 없는 게스트는 404를 반환한다")
+  void guestDetailRequiresAdministrator() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    String managerCookie = loginAsOperator(provisionManagerCredentials(managerId));
+    String detailPath = GUESTS_PATH + "/" + managerId;
+
+    assertThat(readGuestDetail(admin.cookie(), managerId).path("role").asString()).isEqualTo("MANAGER");
+    assertError(send(request(detailPath).header("Cookie", managerCookie)), 403);
+    assertError(send(request(detailPath)), 401);
+    assertError(send(request(GUESTS_PATH + "/" + Long.MAX_VALUE).header("Cookie", admin.cookie())),
+        404);
+  }
+
+  @Test
+  @DisplayName("이용자 상세에 프로필·접속 시각·만료와 개인 모드의 집중 대기 상태를 반환한다")
+  void returnsGuestProfileAndSoloTimer() throws Exception {
+    Guest guest = Guest.create(CharacterType.Default_Female, "상세이용자", DrinkType.CafeLatte_ICE);
+    long guestId = saveGuestSession(guest).guestId();
+    LocalDateTime lastSeenAt = LocalDateTime.now().minusDays(3).withNano(0);
+    LocalDateTime createdAt = lastSeenAt.minusDays(7);
+    LocalDateTime expiresAt = lastSeenAt.plusDays(30);
+    jdbcTemplate.update("""
+        UPDATE guest SET created_at = ?, last_seen_at = ?, expires_at = ? WHERE guest_id = ?
+        """, createdAt, lastSeenAt, expiresAt, guestId);
+    var settings = new GuestSetting(guest);
+    settings.changeTimerSettings(50, null, null, null);
+    guestSettings.saveAndFlush(settings);
+
+    var detail = readGuestDetail(loginAsOperator(), guestId);
+
+    assertThat(detail.path("guestId").asLong()).isEqualTo(guestId);
+    assertThat(detail.path("role").asString()).isEqualTo("USER");
+    var profile = detail.path("profile");
+    assertThat(profile.path("nickname").asString()).isEqualTo("상세이용자");
+    assertThat(profile.path("characterType").asString()).isEqualTo("Default_Female");
+    assertThat(profile.path("drinkType").asString()).isEqualTo("CafeLatte_ICE");
+    assertThat(LocalDateTime.parse(detail.path("createdAt").asString())).isEqualTo(createdAt);
+    assertThat(LocalDateTime.parse(detail.path("lastSeenAt").asString())).isEqualTo(lastSeenAt);
+    assertThat(LocalDateTime.parse(detail.path("expiresAt").asString())).isEqualTo(expiresAt);
+
+    assertThat(detail.path("membership").path("mode").asString()).isEqualTo("SOLO");
+    assertThat(detail.path("membership").path("assignment").isNull()).isTrue();
+    var timer = detail.path("timer");
+    assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
+    assertThat(timer.path("status").asString()).isEqualTo("READY");
+    assertThat(timer.path("durationMs").asLong()).isEqualTo(3_000_000L);
+    assertThat(timer.path("endsAt").isNull()).isTrue();
+    assertThat(timer.path("remainingMs").isNull()).isTrue();
+    assertThat(timerStore.find(guestId)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("공동 모드의 방·좌석과 실행·일시정지 타이머를 반환한다")
+  void returnsSharedSeatAndCurrentTimer() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    var room = roomService.joinRoom(guestId);
+    var seat = room.participants().get(guestId);
+    Instant startedAt = Instant.now();
+    long durationMs = TIMER_DURATIONS.durationMs(Phase.SHORT_BREAK);
+    var running = new TimerState(UUID.randomUUID(), Phase.SHORT_BREAK, Status.RUNNING, durationMs,
+        startedAt, startedAt.plusMillis(durationMs), null, TIMER_DURATIONS, 1);
+
+    try {
+      timerStore.update(guestId, ignored -> running);
+      var detail = readGuestDetail(adminCookie, guestId);
+      var membership = detail.path("membership");
+      var assignment = membership.path("assignment");
+      assertThat(membership.path("mode").asString()).isEqualTo("SHARED");
+      assertThat(assignment.path("roomId").asLong()).isEqualTo(room.roomId());
+      assertThat(assignment.path("seatIndex").asInt(-1)).isEqualTo(seat.seatIndex());
+      assertThat(assignment.path("participationId").asString()).isEqualTo(seat.participationId().toString());
+
+      var runningTimer = detail.path("timer");
+      assertThat(runningTimer.path("phase").asString()).isEqualTo("SHORT_BREAK");
+      assertThat(runningTimer.path("status").asString()).isEqualTo("RUNNING");
+      assertThat(runningTimer.path("durationMs").asLong()).isEqualTo(durationMs);
+      assertThat(Instant.parse(runningTimer.path("endsAt").asString())).isEqualTo(running.endsAt());
+      assertThat(runningTimer.path("remainingMs").isNull()).isTrue();
+
+      long remainingMs = 255_000L;
+      var paused = new TimerState(running.intervalId(), running.phase(), Status.PAUSED, durationMs,
+          null, null, remainingMs, TIMER_DURATIONS, 1);
+      timerStore.update(guestId, ignored -> paused);
+      var pausedDetail = readGuestDetail(adminCookie, guestId);
+      var pausedTimer = pausedDetail.path("timer");
+      assertThat(pausedDetail.path("membership")).isEqualTo(membership);
+      assertThat(pausedTimer.path("phase").asString()).isEqualTo("SHORT_BREAK");
+      assertThat(pausedTimer.path("status").asString()).isEqualTo("PAUSED");
+      assertThat(pausedTimer.path("endsAt").isNull()).isTrue();
+      assertThat(pausedTimer.path("remainingMs").asLong()).isEqualTo(remainingMs);
+      assertThat(timerStore.find(guestId)).contains(paused);
+    } finally {
+      roomService.leaveRoom(guestId);
+      timerStore.clearGuest(guestId, () -> {});
+    }
+  }
+
+  @Test
+  @DisplayName("종료 예약보다 상세 조회가 먼저 도착하면 집중 종료와 정산을 같은 응답에 반영한다")
+  void completesDueFocusAndReturnsSettlementInGuestDetail() throws Exception {
+    doNothing().when(focusSettlementScheduler).settleRunningFocus();
+    long guestId = createGuestWithTimerSettings(false).guestId();
+    String adminCookie = loginAsOperator();
+    LocalDate focusDate = LocalDate.now(SEOUL);
+    var focusId = new DailyFocusId(guestId, focusDate);
+
+    try {
+      // 종료 작업이 실행되기 전의 RUNNING을 저장하고 정확히 예정 종료 시각에 조회한다.
+      var running = storeRunningFocus(guestId, focusDate.atTime(10, 0).atZone(SEOUL).toInstant());
+      doReturn(running.endsAt()).when(clock).instant();
+      assertThat(timerStore.find(guestId)).contains(running);
+
+      var detail = readGuestDetail(adminCookie, guestId);
+      var timer = detail.path("timer");
+      assertThat(timer.path("phase").asString()).isEqualTo("SHORT_BREAK");
+      assertThat(timer.path("status").asString()).isEqualTo("READY");
+      assertThat(timer.path("durationMs").asLong()).isEqualTo(TIMER_DURATIONS.durationMs(Phase.SHORT_BREAK));
+      assertThat(timer.path("endsAt").isNull()).isTrue();
+
+      var records = detail.path("dailyFocus");
+      assertThat(records.size()).isEqualTo(1);
+      assertDailyFocus(records.path(0), focusDate, 1_500_000L, 0L, 1_500_000L, "PENDING");
+    } finally {
+      clearFocusFixtures(guestId, focusId);
+    }
+  }
+
+  @Test
+  @DisplayName("무응답 마감이 구간 종료보다 앞서면 상세에 집중 일시정지와 마감까지의 정산을 반환한다")
+  void pausesAtEarlierInactivityDeadlineAndReturnsSettlementInGuestDetail() throws Exception {
+    // 정기 검사와 정산을 보류해 상세 요청이 단절을 먼저 판정하도록 한다.
+    doNothing().when(sessionRegistry).expireInactiveSessions();
+    doNothing().when(focusSettlementScheduler).settleRunningFocus();
+    var guest = createGuestWithTimerSettings(true);
+    long guestId = guest.guestId();
+    String adminCookie = loginAsOperator();
+    LocalDate focusDate = LocalDate.now(SEOUL);
+    var focusId = new DailyFocusId(guestId, focusDate);
+    Instant startedAt = focusDate.atTime(10, 0).atZone(SEOUL).toInstant();
+    Instant deadline = startedAt.plusMillis(TIMER_DURATIONS.durationMs(Phase.FOCUS) - 500);
+    Instant lastSignalAt = deadline.minusSeconds(60);
+    doReturn(lastSignalAt).when(clock).instant();
+
+    StompSession tab = openGuestTab(guest);
+    try {
+      // 실제 STOMP 연결 확정 시각을 마지막 정상 신호로 사용한다.
+      await().atMost(Duration.ofSeconds(5))
+          .until(() -> sessionRegistry.hasActiveSession(guestId, lastSignalAt));
+      var running = storeRunningFocus(guestId, startedAt);
+      doReturn(running.endsAt()).when(clock).instant();
+      assertThat(timerStore.find(guestId)).contains(running);
+
+      var detail = readGuestDetail(adminCookie, guestId);
+      var timer = detail.path("timer");
+      assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
+      assertThat(timer.path("status").asString()).isEqualTo("PAUSED");
+      assertThat(timer.path("remainingMs").asLong()).isEqualTo(500L);
+      assertThat(timer.path("endsAt").isNull()).isTrue();
+      assertThat(timerStore.find(guestId).orElseThrow().intervalId()).isEqualTo(running.intervalId());
+
+      var records = detail.path("dailyFocus");
+      assertThat(records.size()).isEqualTo(1);
+      assertDailyFocus(records.path(0), focusDate, 1_499_500L, 0L, 1_499_500L, "PENDING");
+    } finally {
+      if (tab.isConnected()) {
+        tab.disconnect();
+      }
+      clearFocusFixtures(guestId, focusId);
+    }
+  }
+
+  @Test
+  @DisplayName("본인의 일별 집중시간에서 저장 완료·정기 대기·재시도 대기를 구분한다")
+  void returnsDailyFocusSaveStatuses() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    LocalDate savedDate = LocalDate.of(2026, 12, 1);
+    var savedId = new DailyFocusId(guestId, savedDate);
+    var pendingId = new DailyFocusId(guestId, savedDate.plusDays(1));
+    var retryId = new DailyFocusId(guestId, savedDate.plusDays(2));
+    insertDailyFocus(savedId, 120_000L);
+    insertDailyFocus(retryId, 90_000L);
+    insertDailyFocus(new DailyFocusId(createGuest(), savedDate), 500_000L);
+
+    try {
+      settleFocus(pendingId, 0L, 45_000L);
+      settleFocus(retryId, 0L, 30_000L);
+      visitStore.recordRetryableFailure(retryId, Instant.now(), OptionalLong.of(30_000L));
+
+      var records = readGuestDetail(adminCookie, guestId).path("dailyFocus");
+
+      assertThat(records.size()).isEqualTo(3);
+      assertDailyFocus(records.path(0), retryId.getFocusDate(), 120_000L, 90_000L, 30_000L, "RETRY_PENDING");
+      assertDailyFocus(records.path(1), pendingId.getFocusDate(), 45_000L, 0L, 45_000L, "PENDING");
+      assertDailyFocus(records.path(2), savedDate, 120_000L, 120_000L, 0L, "SAVED");
+    } finally {
+      clearFocusFixtures(guestId, pendingId, retryId);
+    }
+  }
+
+  @Test
+  @DisplayName("배치 반영 직후 메모리에 남아 있는 시간과 DB 누적을 중복 합산하지 않는다")
+  void doesNotDoubleCountCommittedFocusBeforeCacheUpdate() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    var focusId = new DailyFocusId(guestId, LocalDate.of(2026, 12, 4));
+    insertDailyFocus(focusId, 120_000L);
+
+    try {
+      settleFocus(focusId, 0L, 60_000L);
+      var snapshot = timerStore.readLocked(guestId, ignored -> visitStore.selectPersistItems(focusId))
+          .orElseThrow();
+      assertThat(snapshot.queryRow().totalMs()).isEqualTo(180_000L);
+
+      // 청크가 커밋되고 아직 메모리에 반영되기 전 시점을 만든다.
+      updateDailyFocus(focusId, snapshot.queryRow().totalMs());
+      var saved = readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0);
+      assertDailyFocus(saved, focusId.getFocusDate(), 180_000L, 180_000L, 0L, "SAVED");
+
+      settleFocus(focusId, 60_000L, 10_000L);
+      var pending = readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0);
+      assertDailyFocus(pending, focusId.getFocusDate(), 190_000L, 180_000L, 10_000L, "PENDING");
+
+      visitStore.applyChangesToMemory(List.of(snapshot));
+      assertThat(readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0)).isEqualTo(pending);
+    } finally {
+      clearFocusFixtures(guestId, focusId);
+    }
+  }
+
+  @Test
+  @DisplayName("상세 조회 도중 배치가 커밋되면 갱신된 집중시간과 첫 저장 날짜를 다시 읽는다")
+  void readsUpdatedAndNewFocusRowsWhenBatchCommitsDuringDetailRequest() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    LocalDate savedDate = LocalDate.of(2026, 12, 5);
+    var savedId = new DailyFocusId(guestId, savedDate);
+    var firstSaveId = new DailyFocusId(guestId, savedDate.plusDays(1));
+    var firstReadCompleted = new CountDownLatch(1);
+    var batchApplied = new CountDownLatch(1);
+    insertDailyFocus(savedId, 120_000L);
+
+    try {
+      settleFocus(savedId, 0L, 60_000L);
+      settleFocus(firstSaveId, 0L, 45_000L);
+      var savedSnapshot = timerStore.readLocked(guestId, ignored ->
+          visitStore.selectPersistItems(savedId).orElseThrow());
+      var firstSaveSnapshot = timerStore.readLocked(guestId, ignored ->
+          visitStore.selectPersistItems(firstSaveId).orElseThrow());
+      assertThat(savedSnapshot.queryRow().totalMs()).isEqualTo(180_000L);
+      assertThat(firstSaveSnapshot.queryRow().totalMs()).isEqualTo(45_000L);
+
+      // 상세 요청을 첫 DB 조회 직후에 멈춰 다른 스레드에서 저장을 반영한다.
+      doAnswer(invocation -> {
+        firstReadCompleted.countDown();
+        assertThat(batchApplied.await(5, SECONDS)).as("배치 저장과 메모리 반영").isTrue();
+        return invocation.callRealMethod();
+      }).doCallRealMethod().when(visitStore).snapshotPendingFocus(guestId);
+
+      var detail = http.sendAsync(request(GUESTS_PATH + "/" + guestId)
+          .header("Cookie", adminCookie).build(), HttpResponse.BodyHandlers.ofString());
+      assertThat(firstReadCompleted.await(5, SECONDS)).as("상세의 첫 DB 조회 완료").isTrue();
+
+      // 별도 트랜잭션에서 두 날짜를 커밋한 뒤, 실제 배치와 같은 순서로 대기분을 정리한다.
+      new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+        updateDailyFocus(savedId, savedSnapshot.queryRow().totalMs());
+        insertDailyFocus(firstSaveId, firstSaveSnapshot.queryRow().totalMs());
+      });
+      visitStore.applyChangesToMemory(List.of(savedSnapshot, firstSaveSnapshot));
+      batchApplied.countDown();
+
+      var response = detail.get(5, SECONDS);
+      assertThat(response.statusCode()).isEqualTo(200);
+      var records = objectMapper.readTree(response.body()).path("data").path("dailyFocus");
+      assertThat(records.size()).isEqualTo(2);
+      assertDailyFocus(records.path(0), firstSaveId.getFocusDate(), 45_000L, 45_000L, 0L, "SAVED");
+      assertDailyFocus(records.path(1), savedDate, 180_000L, 180_000L, 0L, "SAVED");
+      verify(visitStore, times(2)).snapshotPendingFocus(guestId);
+    } finally {
+      batchApplied.countDown();
+      clearFocusFixtures(guestId, savedId, firstSaveId);
+    }
+  }
+
+  @Test
+  @DisplayName("매니저 권한 부여·회수는 상세와 감사에 반영되고 회수하면 기존 세션이 폐기된다")
   void adminCanGrantAndRevokeManagerRoleWithAudit() throws Exception {
     long guestId = createGuest();
     var admin = loginWithCsrf(LOGIN_ID);
 
     assertRoleChange(changeRole(admin, guestId, GuestRole.MANAGER, "업무 배정"), guestId,
         GuestRole.MANAGER);
+    assertThat(readGuestDetail(admin.cookie(), guestId).path("role").asString())
+        .isEqualTo(GuestRole.MANAGER.name());
     var manager = operatorAccounts.findByGuestId(guestId).orElseThrow();
     assertThat(manager.getRole()).isEqualTo(OperatorRole.MANAGER);
     assertThat(manager.isEnabled()).isTrue();
@@ -233,6 +675,8 @@ class AdminAuthIntegrationTest {
 
     assertRoleChange(changeRole(admin, guestId, GuestRole.USER, "업무 종료"), guestId,
         GuestRole.USER);
+    assertThat(readGuestDetail(admin.cookie(), guestId).path("role").asString())
+        .isEqualTo(GuestRole.USER.name());
 
     assertThat(operatorAccounts.findByGuestId(guestId).orElseThrow().isEnabled()).isFalse();
     assertThat(auditsFor(guestId))
@@ -297,6 +741,243 @@ class AdminAuthIntegrationTest {
       assertOperator(getMe(managerCookie), before.getOperatorId(), OperatorRole.MANAGER);
     } finally {
       jdbcTemplate.execute("ALTER TABLE operator_role_audit DROP CONSTRAINT test_reject_role_revocation");
+    }
+  }
+
+  @Test
+  @DisplayName("연장된 보관 기한은 상세에 반영되고 사유와 전후 시각은 감사에 저장된다")
+  void adminCanExtendRetentionAndStoresAudit() throws Exception {
+    long guestId = createGuest();
+    Guest before = guestRepository.findById(guestId).orElseThrow();
+    LocalDateTime newExpiresAt = before.getExpiresAt().plusDays(15);
+    var admin = loginWithCsrf(LOGIN_ID);
+
+    var response = extendRetention(admin, guestId, newExpiresAt, "  보관 기한 연장 요청  ");
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("guestId").asLong()).isEqualTo(guestId);
+    assertThat(LocalDateTime.parse(data.path("expiresAt").asString())).isEqualTo(newExpiresAt);
+    var detail = readGuestDetail(admin.cookie(), guestId);
+    assertThat(LocalDateTime.parse(detail.path("expiresAt").asString())).isEqualTo(newExpiresAt);
+
+    Guest after = guestRepository.findById(guestId).orElseThrow();
+    assertThat(after.getExpiresAt()).isEqualTo(newExpiresAt);
+    assertThat(after.getLastSeenAt()).isEqualTo(before.getLastSeenAt());
+    assertThat(retentionAuditsFor(guestId))
+        .extracting(GuestRetentionAudit::getActorOperatorId, GuestRetentionAudit::getActorRole,
+            GuestRetentionAudit::getPreviousExpiresAt, GuestRetentionAudit::getNewExpiresAt,
+            GuestRetentionAudit::getReason)
+        .containsExactly(tuple(operatorId, OperatorRole.ADMIN, before.getExpiresAt(), newExpiresAt,
+            "보관 기한 연장 요청"));
+  }
+
+  @Test
+  @DisplayName("매니저는 유효한 CSRF 토큰으로도 보관 기한을 연장할 수 없다")
+  void managerCannotExtendRetention() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    var manager = loginWithCsrf(provisionManagerCredentials(managerId));
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+
+    assertError(extendRetention(manager, guestId, previousExpiresAt.plusDays(15), "연장 요청"), 403);
+
+    assertNoRetentionChange(guestId, previousExpiresAt);
+  }
+
+  @Test
+  @DisplayName("보관 기한 연장 요청의 CSRF 토큰이 누락되거나 불일치하면 403을 반환한다")
+  void retentionExtensionRequiresMatchingCsrfToken() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var otherSession = newCsrfSession();
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+    LocalDateTime newExpiresAt = previousExpiresAt.plusDays(15);
+
+    assertError(extendRetention(new CsrfSession(admin.cookie(), null), guestId, newExpiresAt,
+        "연장 요청"), 403);
+    assertError(extendRetention(new CsrfSession(admin.cookie(), otherSession.token()), guestId,
+        newExpiresAt, "연장 요청"), 403);
+
+    assertNoRetentionChange(guestId, previousExpiresAt);
+  }
+
+  @Test
+  @DisplayName("기존과 같거나 이른 만료 시각으로 요청하면 400을 반환한다")
+  void rejectsRetentionExpirationThatDoesNotExtend() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+
+    assertError(extendRetention(admin, guestId, previousExpiresAt, "같은 기한 요청"), 400);
+    assertError(extendRetention(admin, guestId, previousExpiresAt.minusSeconds(1), "이른 기한 요청"),
+        400);
+    // 마이크로초 단위로 저장하면 기존과 같은 시각도 거부한다.
+    assertError(extendRetention(admin, guestId, previousExpiresAt.plusNanos(1), "미세한 연장 요청"),
+        400);
+
+    assertNoRetentionChange(guestId, previousExpiresAt);
+  }
+
+  @Test
+  @DisplayName("없는 게스트의 보관 기한을 연장하면 404를 반환한다")
+  void retentionExtensionReturnsNotFoundForMissingGuest() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long missingGuestId = Long.MAX_VALUE;
+
+    assertError(extendRetention(admin, missingGuestId, LocalDateTime.now().plusDays(45), "연장 요청"),
+        404);
+    assertThat(retentionAuditsFor(missingGuestId)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("보관 기한 연장 감사 이력의 INSERT가 실패하면 만료 시각도 롤백된다")
+  void failedRetentionAuditInsertRollsBackExpiration() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest();
+    LocalDateTime previousExpiresAt = guestRepository.findExpiresAtByGuestId(guestId).orElseThrow();
+
+    // 대상 게스트의 감사 INSERT만 실패하도록 실제 DB 제약을 건다.
+    jdbcTemplate.execute("""
+        ALTER TABLE guest_retention_audit ADD CONSTRAINT test_reject_retention_audit
+        CHECK (guest_id <> %d)
+        """.formatted(guestId));
+    try {
+      assertError(extendRetention(admin, guestId, previousExpiresAt.plusDays(15), "연장 요청"), 500);
+
+      assertNoRetentionChange(guestId, previousExpiresAt);
+    } finally {
+      jdbcTemplate.execute("ALTER TABLE guest_retention_audit DROP CONSTRAINT test_reject_retention_audit");
+    }
+  }
+
+  @Test
+  @DisplayName("닉네임 변경·초기화가 감사와 함께 커밋되면 상세 조회와 방 통지에 반영된다")
+  void adminCanChangeAndResetNicknameWithCommittedAuditAndRoomUpdates() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var guest = createGuestSession("기존 닉네임");
+    long guestId = guest.guestId();
+    String newNickname = "123456789012";
+    StompSession tab = openGuestTab(guest);
+    try {
+      var room = roomService.joinRoom(guestId);
+      UUID participationId = room.participants().get(guestId).participationId();
+      var roomUpdates = subscribe(tab, roomTopic(room.roomId()));
+
+      // 같은 세션에서 이어 보낸 요청을 받아 방 구독이 처리된 시점을 확인한다.
+      var subscriptionProbe = subscribe(tab, "/user/queue/timer");
+      tab.send("/app/timer/test", new byte[0]);
+      JsonNode probe = subscriptionProbe.poll(5, SECONDS);
+      assertThat(probe).as("STOMP 구독 확인").isNotNull();
+      assertThat(probe.path("type").asString()).isEqualTo("TIMER_TEST");
+
+      var publications = new CopyOnWriteArrayList<CommittedNickname>();
+      var commitProbe = observeCommittedNickname(room.roomId(), guestId, publications);
+      brokerChannel.addInterceptor(commitProbe);
+      try {
+        var changed = changeNickname(admin, guestId, "  " + newNickname + "  ", "  신고 확인  ");
+        assertNicknameResponse(changed, guestId, newNickname);
+        assertThat(readGuestDetail(admin.cookie(), guestId).path("profile").path("nickname").asString())
+            .isEqualTo(newNickname);
+        assertRoomNickname(roomUpdates.poll(5, SECONDS), participationId, newNickname);
+
+        assertNicknameResponse(resetNickname(admin, guestId, "초기화 요청"), guestId, "까공이");
+        assertThat(readGuestDetail(admin.cookie(), guestId).path("profile").path("nickname").asString())
+            .isEqualTo("까공이");
+        assertRoomNickname(roomUpdates.poll(5, SECONDS), participationId, "까공이");
+        assertNicknameResponse(resetNickname(admin, guestId, "초기화 재요청"), guestId, "까공이");
+
+        assertThat(guestRepository.findById(guestId)).map(Guest::getNickname).contains("까공이");
+        assertThat(nicknameAuditsFor(guestId))
+            .extracting(GuestNicknameAudit::getActorOperatorId, GuestNicknameAudit::getActorRole,
+                GuestNicknameAudit::getAction, GuestNicknameAudit::getReason,
+                GuestNicknameAudit::getPreviousNickname, GuestNicknameAudit::getNewNickname)
+            .containsExactly(
+                tuple(operatorId, OperatorRole.ADMIN, Action.CHANGE, "신고 확인", "기존 닉네임",
+                    newNickname),
+                tuple(operatorId, OperatorRole.ADMIN, Action.RESET, "초기화 요청", newNickname,
+                    "까공이"));
+        assertThat(publications).containsExactly(
+            new CommittedNickname(newNickname, List.of(Action.CHANGE)),
+            new CommittedNickname("까공이", List.of(Action.CHANGE, Action.RESET)));
+      } finally {
+        brokerChannel.removeInterceptor(commitProbe);
+      }
+    } finally {
+      roomService.leaveRoom(guestId);
+      tab.disconnect();
+    }
+  }
+
+  @Test
+  @DisplayName("매니저의 닉네임 변경·초기화는 유효한 CSRF 토큰으로도 403을 반환한다")
+  void managerCannotChangeOrResetNickname() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long managerId = createPendingManager(admin).guestId();
+    var manager = loginWithCsrf(provisionManagerCredentials(managerId));
+    long guestId = createGuest("기존 닉네임");
+
+    assertError(changeNickname(manager, guestId, "새 닉네임", "변경 시도"), 403);
+    assertError(resetNickname(manager, guestId, "초기화 시도"), 403);
+    assertNoNicknameChange(guestId, "기존 닉네임");
+  }
+
+  @Test
+  @DisplayName("닉네임 변경·초기화 요청의 CSRF가 누락되거나 불일치하면 403을 반환한다")
+  void nicknameChangeAndResetRequireMatchingCsrfToken() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    var otherSession = newCsrfSession();
+    long guestId = createGuest("기존 닉네임");
+
+    for (var invalid : List.of(new CsrfSession(admin.cookie(), null),
+        new CsrfSession(admin.cookie(), otherSession.token()))) {
+      assertError(changeNickname(invalid, guestId, "새 닉네임", "변경 요청"), 403);
+      assertError(resetNickname(invalid, guestId, "초기화 요청"), 403);
+    }
+    assertNoNicknameChange(guestId, "기존 닉네임");
+  }
+
+  @Test
+  @DisplayName("공백이나 12자를 초과한 닉네임, 공백인 조치 사유는 400을 반환한다")
+  void rejectsInvalidNicknameOrBlankReason() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest("기존 닉네임");
+
+    assertError(changeNickname(admin, guestId, "   ", "변경 요청"), 400);
+    assertError(changeNickname(admin, guestId, "  1234567890123  ", "변경 요청"), 400);
+    assertError(changeNickname(admin, guestId, "새 닉네임", "   "), 400);
+    assertError(resetNickname(admin, guestId, "   "), 400);
+    assertNoNicknameChange(guestId, "기존 닉네임");
+  }
+
+  @Test
+  @DisplayName("닉네임 감사 이력 저장 실패 시 변경·초기화를 롤백하고 방 통지를 보내지 않는다")
+  void failedNicknameAuditInsertRollsBackNicknameWithoutRoomUpdate() throws Exception {
+    var admin = loginWithCsrf(LOGIN_ID);
+    long guestId = createGuest("기존 닉네임");
+    var room = roomService.joinRoom(guestId);
+    var publications = new CopyOnWriteArrayList<CommittedNickname>();
+    var commitProbe = observeCommittedNickname(room.roomId(), guestId, publications);
+    brokerChannel.addInterceptor(commitProbe);
+    try {
+      // 대상 게스트의 감사 이력 저장만 실제 DB에서 실패시킨다.
+      jdbcTemplate.execute("""
+          ALTER TABLE guest_nickname_audit ADD CONSTRAINT test_reject_nickname_audit
+          CHECK (guest_id <> %d)
+          """.formatted(guestId));
+      try {
+        assertError(changeNickname(admin, guestId, "새 닉네임", "변경 요청"), 500);
+        assertNoNicknameChange(guestId, "기존 닉네임");
+        assertError(resetNickname(admin, guestId, "초기화 요청"), 500);
+        assertNoNicknameChange(guestId, "기존 닉네임");
+        assertThat(publications).as("감사 저장 실패 후 방 통지").isEmpty();
+      } finally {
+        jdbcTemplate.execute("ALTER TABLE guest_nickname_audit DROP CONSTRAINT test_reject_nickname_audit");
+      }
+    } finally {
+      brokerChannel.removeInterceptor(commitProbe);
+      roomService.leaveRoom(guestId);
     }
   }
 
@@ -441,15 +1122,77 @@ class AdminAuthIntegrationTest {
   }
 
   private long createGuest() {
-    return createGuestSession().guestId();
+    return createGuest(null);
+  }
+
+  private long createGuest(String nickname) {
+    return createGuestSession(nickname).guestId();
   }
 
   private GuestSession createGuestSession() {
-    String token = guestTokens.generate();
+    return createGuestSession(null);
+  }
+
+  private GuestSession createGuestSession(String nickname) {
+    return saveGuestSession(Guest.create(null, nickname, null));
+  }
+
+  private GuestSession createGuestWithTimerSettings(boolean autoTransition) {
     Guest guest = Guest.create(null, null, null);
+    var session = saveGuestSession(guest);
+    var settings = new GuestSetting(guest);
+    settings.changeTimerSettings(null, null, null, autoTransition);
+    guestSettings.saveAndFlush(settings);
+    return session;
+  }
+
+  private GuestSession saveGuestSession(Guest guest) {
+    String token = guestTokens.generate();
     guest.assignToken(guestTokens.hashForLookup(token));
     long guestId = guestRepository.saveAndFlush(guest).getGuestId();
     return new GuestSession(guestId, "guestId=" + token);
+  }
+
+  private void insertDailyFocus(DailyFocusId focusId, long totalMs) {
+    jdbcTemplate.update("""
+        INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """, focusId.getGuestId(), focusId.getFocusDate(), totalMs);
+  }
+
+  private void updateDailyFocus(DailyFocusId focusId, long totalMs) {
+    assertThat(jdbcTemplate.update("""
+        UPDATE daily_focus SET total_focus_ms = ? WHERE guest_id = ? AND focus_date = ?
+        """, totalMs, focusId.getGuestId(), focusId.getFocusDate())).isEqualTo(1);
+  }
+
+  private void settleFocus(DailyFocusId focusId, long startedAfterMidnightMs, long elapsedMs) {
+    Instant startedAt = focusId.getFocusDate().atStartOfDay(SEOUL).toInstant()
+        .plusMillis(startedAfterMidnightMs);
+    Instant endsAt = startedAt.plusMillis(elapsedMs);
+    var state = new TimerState(UUID.randomUUID(), Phase.FOCUS, Status.RUNNING,
+        TIMER_DURATIONS.durationMs(Phase.FOCUS), startedAt, endsAt, null, TIMER_DURATIONS, 0);
+    timerStore.update(focusId.getGuestId(), ignored -> state);
+    focusSettlement.settle(focusId.getGuestId(), endsAt);
+    // 저장 상태 조회용 집중시간을 준비한 뒤 타이머는 대기 상태로 돌려놓는다.
+    timerStore.update(focusId.getGuestId(), ignored -> new TimerState(null, Phase.FOCUS, Status.READY,
+        state.durationMs(), null, null, null, TIMER_DURATIONS, 0));
+  }
+
+  private TimerState storeRunningFocus(long guestId, Instant startedAt) {
+    long durationMs = TIMER_DURATIONS.durationMs(Phase.FOCUS);
+    var running = new TimerState(UUID.randomUUID(), Phase.FOCUS, Status.RUNNING, durationMs,
+        startedAt, startedAt.plusMillis(durationMs), null, TIMER_DURATIONS, 0);
+    return timerStore.update(guestId, ignored -> running);
+  }
+
+  private void clearFocusFixtures(long guestId, DailyFocusId... ids) {
+    timerStore.clearGuest(guestId, () -> {
+      for (DailyFocusId id : ids) {
+        visitStore.removePendingWritesById(id);
+        visitStore.clearRetryableFailure(id);
+      }
+    });
   }
 
   private GuestSession createPendingManager(CsrfSession admin) throws Exception {
@@ -472,6 +1215,69 @@ class AdminAuthIntegrationTest {
     return roleAudits.findAll(Sort.by("id")).stream()
         .filter(audit -> audit.getGuestId().equals(guestId))
         .toList();
+  }
+
+  private List<GuestRetentionAudit> retentionAuditsFor(long guestId) {
+    return retentionAudits.findAll().stream()
+        .filter(audit -> audit.getGuestId().equals(guestId))
+        .toList();
+  }
+
+  private List<GuestNicknameAudit> nicknameAuditsFor(long guestId) {
+    return nicknameAudits.findAll(Sort.by("id")).stream()
+        .filter(audit -> audit.getGuestId().equals(guestId))
+        .toList();
+  }
+
+  private ChannelInterceptor observeCommittedNickname(long roomId, long guestId,
+      List<CommittedNickname> publications) {
+    var committedRead = new TransactionTemplate(transactionManager);
+    committedRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    committedRead.setReadOnly(true);
+    String destination = roomTopic(roomId);
+    return new ChannelInterceptor() {
+      @Override
+      public Message<?> preSend(Message<?> message, MessageChannel channel) {
+        if (destination.equals(SimpMessageHeaderAccessor.getDestination(message.getHeaders()))) {
+          // 브로커 발행 시 별도 트랜잭션에서 보이는 닉네임과 감사 이력을 확인한다.
+          publications.add(committedRead.execute(status -> {
+            String nickname = guestRepository.findById(guestId).orElseThrow().getNickname();
+            List<Action> actions = nicknameAuditsFor(guestId).stream()
+                .map(GuestNicknameAudit::getAction)
+                .toList();
+            return new CommittedNickname(nickname, actions);
+          }));
+        }
+        return message;
+      }
+    };
+  }
+
+  private StompSession openGuestTab(GuestSession guest) throws Exception {
+    var headers = new WebSocketHttpHeaders();
+    headers.add("Cookie", guest.cookie());
+    return stomp.connectAsync("ws://127.0.0.1:" + port + "/ws-stomp", headers, new StompHeaders(),
+        new StompSessionHandlerAdapter() {}).get(5, SECONDS);
+  }
+
+  private String roomTopic(long roomId) {
+    return "/topic/rooms/" + roomId;
+  }
+
+  private BlockingQueue<JsonNode> subscribe(StompSession session, String destination) {
+    var frames = new LinkedBlockingQueue<JsonNode>();
+    session.subscribe(destination, new StompFrameHandler() {
+      @Override
+      public Type getPayloadType(StompHeaders headers) {
+        return byte[].class;
+      }
+
+      @Override
+      public void handleFrame(StompHeaders headers, Object payload) {
+        frames.add(objectMapper.readTree((byte[]) payload));
+      }
+    });
+    return frames;
   }
 
   private CsrfSession loginWithCsrf(String loginId) throws Exception {
@@ -533,6 +1339,18 @@ class AdminAuthIntegrationTest {
     return send(request(AUTH_PATH + "/me").header("Cookie", cookie));
   }
 
+  private JsonNode readGuestPage(String cookie, String query) throws Exception {
+    var response = send(request(GUESTS_PATH + query).header("Cookie", cookie));
+    assertThat(response.statusCode()).isEqualTo(200);
+    return objectMapper.readTree(response.body()).path("data");
+  }
+
+  private JsonNode readGuestDetail(String cookie, long guestId) throws Exception {
+    var response = send(request(GUESTS_PATH + "/" + guestId).header("Cookie", cookie));
+    assertThat(response.statusCode()).isEqualTo(200);
+    return objectMapper.readTree(response.body()).path("data");
+  }
+
   private HttpResponse<String> changeRole(CsrfSession session, long guestId, GuestRole role,
       String reason) throws Exception {
     String body = objectMapper.writeValueAsString(Map.of("role", role.name(), "reason", reason));
@@ -541,6 +1359,44 @@ class AdminAuthIntegrationTest {
         .header("Cookie", session.cookie())
         .header(CSRF_HEADER, session.token())
         .method("PATCH", HttpRequest.BodyPublishers.ofString(body)));
+  }
+
+  private HttpResponse<String> extendRetention(CsrfSession session, long guestId,
+      LocalDateTime expiresAt, String reason) throws Exception {
+    String body = objectMapper.writeValueAsString(Map.of("expiresAt", expiresAt, "reason", reason));
+    var request = request(GUESTS_PATH + "/" + guestId + "/retention")
+        .header("Content-Type", "application/json")
+        .header("Cookie", session.cookie())
+        .method("PATCH", HttpRequest.BodyPublishers.ofString(body));
+    if (session.token() != null) {
+      request.header(CSRF_HEADER, session.token());
+    }
+    return send(request);
+  }
+
+  private HttpResponse<String> changeNickname(CsrfSession session, long guestId, String nickname,
+      String reason) throws Exception {
+    return sendNicknameRequest(session, "PATCH", GUESTS_PATH + "/" + guestId + "/nickname",
+        Map.of("nickname", nickname, "reason", reason));
+  }
+
+  private HttpResponse<String> resetNickname(CsrfSession session, long guestId, String reason)
+      throws Exception {
+    return sendNicknameRequest(session, "POST", GUESTS_PATH + "/" + guestId + "/nickname/reset",
+        Map.of("reason", reason));
+  }
+
+  private HttpResponse<String> sendNicknameRequest(CsrfSession session, String method, String path,
+      Map<String, String> payload) throws Exception {
+    String body = objectMapper.writeValueAsString(payload);
+    var request = request(path)
+        .header("Content-Type", "application/json")
+        .header("Cookie", session.cookie())
+        .method(method, HttpRequest.BodyPublishers.ofString(body));
+    if (session.token() != null) {
+      request.header(CSRF_HEADER, session.token());
+    }
+    return send(request);
   }
 
   private HttpResponse<String> requestInvitation(CsrfSession session, long guestId) throws Exception {
@@ -637,6 +1493,53 @@ class AdminAuthIntegrationTest {
     assertThat(objectMapper.readTree(response.body()).path("code").asInt()).isEqualTo(status);
   }
 
+  private void assertNoRetentionChange(long guestId, LocalDateTime previousExpiresAt) {
+    assertThat(guestRepository.findExpiresAtByGuestId(guestId)).contains(previousExpiresAt);
+    assertThat(retentionAuditsFor(guestId)).isEmpty();
+  }
+
+  private void assertNoNicknameChange(long guestId, String previousNickname) {
+    assertThat(guestRepository.findById(guestId)).map(Guest::getNickname).contains(previousNickname);
+    assertThat(nicknameAuditsFor(guestId)).isEmpty();
+  }
+
+  private void assertNicknameResponse(HttpResponse<String> response, long guestId, String nickname) {
+    assertThat(response.statusCode()).isEqualTo(200);
+    var data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("guestId").asLong()).isEqualTo(guestId);
+    assertThat(data.path("nickname").asString()).isEqualTo(nickname);
+  }
+
+  private void assertRoomNickname(JsonNode update, UUID participationId, String nickname) {
+    assertThat(update).as("닉네임 변경 방 통지").isNotNull();
+    assertThat(update.path("type").asString()).isEqualTo("ROOM_MEMBER_UPDATED");
+    var data = update.path("data");
+    assertThat(data.path("participationId").asString()).isEqualTo(participationId.toString());
+    assertThat(data.path("profile").path("nickname").asString()).isEqualTo(nickname);
+  }
+
+  private void assertGuestPage(JsonNode data, int page, int size, long totalElements, int totalPages,
+      Long... guestIds) {
+    assertThat(data.path("page").asInt(-1)).isEqualTo(page);
+    assertThat(data.path("size").asInt(-1)).isEqualTo(size);
+    assertThat(data.path("totalElements").asLong(-1)).isEqualTo(totalElements);
+    assertThat(data.path("totalPages").asInt(-1)).isEqualTo(totalPages);
+
+    var rows = data.path("guests");
+    assertThat(rows.isArray()).isTrue();
+    assertThat(rows.valueStream().map(row -> row.path("guestId").asLong()).toList())
+        .containsExactly(guestIds);
+  }
+
+  private void assertDailyFocus(JsonNode record, LocalDate date, long totalMs, long savedMs,
+      long pendingMs, String status) {
+    assertThat(record.path("focusDate").asString()).isEqualTo(date.toString());
+    assertThat(record.path("totalFocusMs").asLong(-1)).isEqualTo(totalMs);
+    assertThat(record.path("savedFocusMs").asLong(-1)).isEqualTo(savedMs);
+    assertThat(record.path("pendingFocusMs").asLong(-1)).isEqualTo(pendingMs);
+    assertThat(record.path("saveStatus").asString()).isEqualTo(status);
+  }
+
   private void assertOperator(HttpResponse<String> response, long id, OperatorRole role) {
     assertThat(response.statusCode()).isEqualTo(200);
     var data = objectMapper.readTree(response.body()).path("data");
@@ -655,6 +1558,9 @@ class AdminAuthIntegrationTest {
   }
 
   private record GuestSession(long guestId, String cookie) {
+  }
+
+  private record CommittedNickname(String nickname, List<Action> actions) {
   }
 
   private record StoredInvitation(String codeHash, long issuerId, OffsetDateTime consumedAt) {

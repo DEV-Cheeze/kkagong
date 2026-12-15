@@ -1,6 +1,7 @@
 package kkagong.be.domain.guest.repository;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
@@ -10,6 +11,14 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface DailyFocusRepository extends JpaRepository<DailyFocus, DailyFocusId> {
+
+  // 날짜와 저장 합계만 읽어 재조회할 때도 영속성 컨텍스트의 이전 엔티티에 의존하지 않는다.
+  @Query("""
+      SELECT focus.id.focusDate AS focusDate, focus.totalFocusMs AS totalFocusMs
+      FROM DailyFocus focus
+      WHERE focus.id.guestId = :guestId
+      """)
+  List<SavedFocusRow> findSavedTotalsByGuestId(@Param("guestId") Long guestId);
 
   @Query("""
       SELECT COALESCE(focus.totalFocusMs, 0L)
@@ -32,5 +41,12 @@ public interface DailyFocusRepository extends JpaRepository<DailyFocus, DailyFoc
       WHERE daily_focus.total_focus_ms < EXCLUDED.total_focus_ms
     """, nativeQuery = true)
   int upsertAllDailyFocuses(@Param("rowsJson") String rowsJson);
+
+  interface SavedFocusRow {
+
+    LocalDate getFocusDate();
+
+    long getTotalFocusMs();
+  }
 
 }

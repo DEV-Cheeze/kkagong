@@ -2,6 +2,9 @@ package kkagong.be.global.security;
 
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Clock;
+import java.util.Optional;
+import kkagong.be.domain.admin.repository.IpBlockRepository;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.response.ApiResponse;
@@ -19,6 +22,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import tools.jackson.databind.ObjectMapper;
@@ -47,8 +51,8 @@ public class SecurityConfig {
   }
 
   @Bean
-  SecurityFilterChain filterChain(HttpSecurity http, ObjectMapper objectMapper, AuthService authService)
-      throws Exception {
+  SecurityFilterChain filterChain(HttpSecurity http, ObjectMapper objectMapper, AuthService authService,
+      ClientIpResolver clientIpResolver, Optional<IpBlockRepository> ipBlocks, Clock clock) throws Exception {
     RequestMatcher managerActivationRequest = PathPatternRequestMatcher.withDefaults()
         .matcher(HttpMethod.POST, MANAGER_ACTIVATION_PATH);
     http
@@ -57,8 +61,10 @@ public class SecurityConfig {
         .csrf(csrf -> csrf.requireCsrfProtectionMatcher(managerActivationRequest)
             .csrfTokenRepository(managerActivationCsrfTokens()))
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        // 게스트 쿠키 인증과 요청 처리 전에 IP 차단을 적용한다.
+        .addFilterBefore(new GuestIpBlockFilter(clientIpResolver, ipBlocks, clock, objectMapper), CsrfFilter.class)
+        .addFilterBefore(new ExceptionHandlerFilter(objectMapper), GuestIpBlockFilter.class)
         .addFilterBefore(new GuestAuthenticationFilter(authService), UsernamePasswordAuthenticationFilter.class)
-        .addFilterBefore(new ExceptionHandlerFilter(objectMapper), GuestAuthenticationFilter.class)
 
         .authorizeHttpRequests(auth -> auth
             .requestMatchers(HttpMethod.POST, "/api/v1/guests/me").authenticated()

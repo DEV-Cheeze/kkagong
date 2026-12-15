@@ -14,6 +14,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import kkagong.be.domain.guest.dto.GuestProfile;
@@ -346,16 +347,18 @@ class GuestServiceH2IntegrationTest {
     StoredSettings storedSettings = findSettings(guestId);
 
     LocalDateTime before = LocalDateTime.now().minusSeconds(1);
-    GuestMeResponse response = guestService.getMeAndRenewVisit(guestId);
+    var renewal = guestService.getMeAndRenewVisit(guestId);
     LocalDateTime after = LocalDateTime.now().plusSeconds(1);
 
-    assertThat(response).isEqualTo(new GuestMeResponse(
+    assertThat(renewal.response()).isEqualTo(new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
         new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true)));
     StoredGuest renewed = findGuestByHash(tokenHash);
     assertThat(renewed.guestId()).isEqualTo(guestId);
     assertThat(renewed.lastSeenAt()).isBetween(before, after);
     assertThat(renewed.expiresAt()).isEqualTo(renewed.lastSeenAt().plusDays(30));
+    assertThat(renewal.expiresAt())
+        .isEqualTo(renewed.expiresAt().atZone(ZoneId.systemDefault()).toInstant());
     assertThat(findSettings(guestId)).isEqualTo(storedSettings);
     assertThat(guestCount()).isEqualTo(1);
     assertThat(settingCount()).isEqualTo(1);
