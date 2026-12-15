@@ -654,13 +654,15 @@ class AdminAuthIntegrationTest {
   }
 
   @Test
-  @DisplayName("관리자는 매니저 권한 변경 사유를 남기고 회수 시 대상의 기존 세션을 폐기한다")
+  @DisplayName("매니저 권한 부여·회수는 상세와 감사에 반영되고 회수하면 기존 세션이 폐기된다")
   void adminCanGrantAndRevokeManagerRoleWithAudit() throws Exception {
     long guestId = createGuest();
     var admin = loginWithCsrf(LOGIN_ID);
 
     assertRoleChange(changeRole(admin, guestId, GuestRole.MANAGER, "업무 배정"), guestId,
         GuestRole.MANAGER);
+    assertThat(readGuestDetail(admin.cookie(), guestId).path("role").asString())
+        .isEqualTo(GuestRole.MANAGER.name());
     var manager = operatorAccounts.findByGuestId(guestId).orElseThrow();
     assertThat(manager.getRole()).isEqualTo(OperatorRole.MANAGER);
     assertThat(manager.isEnabled()).isTrue();
@@ -673,6 +675,8 @@ class AdminAuthIntegrationTest {
 
     assertRoleChange(changeRole(admin, guestId, GuestRole.USER, "업무 종료"), guestId,
         GuestRole.USER);
+    assertThat(readGuestDetail(admin.cookie(), guestId).path("role").asString())
+        .isEqualTo(GuestRole.USER.name());
 
     assertThat(operatorAccounts.findByGuestId(guestId).orElseThrow().isEnabled()).isFalse();
     assertThat(auditsFor(guestId))
@@ -741,7 +745,7 @@ class AdminAuthIntegrationTest {
   }
 
   @Test
-  @DisplayName("관리자가 보관 기한을 연장하면 사유와 전후 시각을 함께 저장한다")
+  @DisplayName("연장된 보관 기한은 상세에 반영되고 사유와 전후 시각은 감사에 저장된다")
   void adminCanExtendRetentionAndStoresAudit() throws Exception {
     long guestId = createGuest();
     Guest before = guestRepository.findById(guestId).orElseThrow();
@@ -754,6 +758,8 @@ class AdminAuthIntegrationTest {
     var data = objectMapper.readTree(response.body()).path("data");
     assertThat(data.path("guestId").asLong()).isEqualTo(guestId);
     assertThat(LocalDateTime.parse(data.path("expiresAt").asString())).isEqualTo(newExpiresAt);
+    var detail = readGuestDetail(admin.cookie(), guestId);
+    assertThat(LocalDateTime.parse(detail.path("expiresAt").asString())).isEqualTo(newExpiresAt);
 
     Guest after = guestRepository.findById(guestId).orElseThrow();
     assertThat(after.getExpiresAt()).isEqualTo(newExpiresAt);
@@ -847,7 +853,7 @@ class AdminAuthIntegrationTest {
   }
 
   @Test
-  @DisplayName("관리자 닉네임 변경·초기화는 감사 이력과 함께 커밋된 뒤 방에 통지된다")
+  @DisplayName("닉네임 변경·초기화가 감사와 함께 커밋되면 상세 조회와 방 통지에 반영된다")
   void adminCanChangeAndResetNicknameWithCommittedAuditAndRoomUpdates() throws Exception {
     var admin = loginWithCsrf(LOGIN_ID);
     var guest = createGuestSession("기존 닉네임");
@@ -872,9 +878,13 @@ class AdminAuthIntegrationTest {
       try {
         var changed = changeNickname(admin, guestId, "  " + newNickname + "  ", "  신고 확인  ");
         assertNicknameResponse(changed, guestId, newNickname);
+        assertThat(readGuestDetail(admin.cookie(), guestId).path("profile").path("nickname").asString())
+            .isEqualTo(newNickname);
         assertRoomNickname(roomUpdates.poll(5, SECONDS), participationId, newNickname);
 
         assertNicknameResponse(resetNickname(admin, guestId, "초기화 요청"), guestId, "까공이");
+        assertThat(readGuestDetail(admin.cookie(), guestId).path("profile").path("nickname").asString())
+            .isEqualTo("까공이");
         assertRoomNickname(roomUpdates.poll(5, SECONDS), participationId, "까공이");
         assertNicknameResponse(resetNickname(admin, guestId, "초기화 재요청"), guestId, "까공이");
 
