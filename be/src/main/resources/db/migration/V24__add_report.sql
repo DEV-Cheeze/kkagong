@@ -42,17 +42,3 @@ CREATE TABLE report (
 CREATE INDEX idx_report_reporter_guest_id ON report (reporter_guest_id);
 CREATE INDEX idx_report_target_guest_id ON report (target_guest_id);
 CREATE INDEX idx_report_assignee_operator_id ON report (assignee_operator_id);
-
--- 증거의 저장 객체 키와 다운로드에 필요한 메타데이터를 신고에 연결한다.
-CREATE TABLE report_attachment (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    report_id BIGINT NOT NULL REFERENCES report(id) ON DELETE CASCADE,
-    object_key TEXT NOT NULL UNIQUE,
-    original_filename TEXT NOT NULL,
-    content_type TEXT NOT NULL,
-    size_bytes BIGINT NOT NULL,
-    attachment_order INTEGER NOT NULL,
-    CONSTRAINT report_attachment_positive_size CHECK (size_bytes > 0),
-    CONSTRAINT report_attachment_positive_order CHECK (attachment_order > 0),
-    CONSTRAINT report_attachment_order_unique UNIQUE (report_id, attachment_order)
-);
