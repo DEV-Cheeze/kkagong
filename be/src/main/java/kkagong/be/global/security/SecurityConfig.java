@@ -71,6 +71,8 @@ public class SecurityConfig {
             .requestMatchers(MANAGER_ACTIVATION_PATH, MANAGER_ACTIVATION_PATH + "/csrf").authenticated()
             // 전체 자료 삭제도 게스트 쿠키 인증을 통과한 요청만 허용한다.
             .requestMatchers(HttpMethod.DELETE, "/api/v1/guests/me").authenticated()
+            // IP 차단 예외인 문의 접수에도 게스트 쿠키 인증을 요구한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/inquiries").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()

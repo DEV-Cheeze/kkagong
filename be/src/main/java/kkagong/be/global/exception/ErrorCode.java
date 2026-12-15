@@ -10,6 +10,8 @@ public enum ErrorCode {
 
   //4xx Error
   INVALID_REQUEST(HttpStatus.BAD_REQUEST, "요청 형식이나 입력값이 올바르지 않습니다."),
+  INVALID_INQUIRY_ATTACHMENT(HttpStatus.BAD_REQUEST, "첨부 파일의 형식과 개수를 확인해 주세요."),
+  UPLOAD_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "첨부 파일의 허용 용량을 초과했습니다."),
   NICKNAME_TOO_LONG(HttpStatus.BAD_REQUEST, "닉네임은 12글자 이하여야합니다."),
   UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "인가되지 않은 접근입니다."),
   FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다."),

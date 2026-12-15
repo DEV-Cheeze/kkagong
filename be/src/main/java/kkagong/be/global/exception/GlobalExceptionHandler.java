@@ -19,6 +19,8 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 @Slf4j
@@ -67,10 +69,19 @@ public class GlobalExceptionHandler{
   @ExceptionHandler({
       HttpMessageNotReadableException.class,
       MethodArgumentTypeMismatchException.class,
-      MissingServletRequestParameterException.class
+      MissingServletRequestParameterException.class,
+      MultipartException.class
   })
   public ApiResponse<Void> handleInvalidRequest(HttpServletResponse response) {
     ErrorCode errorCode = ErrorCode.INVALID_REQUEST;
+    response.setStatus(errorCode.getHttpStatus().value());
+    return ApiResponse.error(errorCode);
+  }
+
+  @ExceptionHandler(MaxUploadSizeExceededException.class)
+  public ApiResponse<Void> handleUploadTooLarge(HttpServletResponse response) {
+    // 컨트롤러 진입 전에 multipart 파서가 거부한 크기도 공통 응답에 담는다.
+    ErrorCode errorCode = ErrorCode.UPLOAD_TOO_LARGE;
     response.setStatus(errorCode.getHttpStatus().value());
     return ApiResponse.error(errorCode);
   }

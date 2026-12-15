@@ -32,6 +32,8 @@ public class GuestIpBlockFilter extends OncePerRequestFilter {
       .matcher("/ws-stomp");
   private static final RequestMatcher SELF_DELETION = PathPatternRequestMatcher.withDefaults()
       .matcher(HttpMethod.DELETE, "/api/v1/guests/me");
+  private static final RequestMatcher INQUIRY_SUBMISSION = PathPatternRequestMatcher.withDefaults()
+      .matcher(HttpMethod.POST, "/api/v1/inquiries");
 
   private final ClientIpResolver clientIpResolver;
   private final Optional<IpBlockRepository> ipBlocks;
@@ -44,8 +46,9 @@ public class GuestIpBlockFilter extends OncePerRequestFilter {
     if (STOMP_HANDSHAKE.matches(request)) {
       return false;
     }
-    // 본인 자료 삭제는 뒤의 쿠키 인증과 컨트롤러에서 처리한다.
-    return ipBlocks.isEmpty() || !GUEST_API.matches(request) || SELF_DELETION.matches(request);
+    // 본인 자료 삭제와 문의 접수에는 뒤의 게스트 쿠키 인증을 적용한다.
+    return ipBlocks.isEmpty() || !GUEST_API.matches(request)
+        || SELF_DELETION.matches(request) || INQUIRY_SUBMISSION.matches(request);
   }
 
   @Override

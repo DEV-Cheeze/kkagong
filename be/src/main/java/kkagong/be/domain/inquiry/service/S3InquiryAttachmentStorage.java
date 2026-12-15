@@ -1,0 +1,67 @@
+package kkagong.be.domain.inquiry.service;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.web.multipart.MultipartFile;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.ContentStreamProvider;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+
+@Component
+public class S3InquiryAttachmentStorage {
+
+  private final ObjectProvider<S3Client> s3Clients;
+  private final String bucket;
+
+  public S3InquiryAttachmentStorage(@Qualifier("inquiryS3Client") ObjectProvider<S3Client> s3Clients,
+      @Value("${kkagong.inquiry.s3.bucket:}") String bucket) {
+    this.s3Clients = s3Clients;
+    this.bucket = bucket.strip();
+  }
+
+  public String upload(String objectKey, MultipartFile file, String contentType) {
+    // 재전송할 때도 동일한 파일을 읽을 수 있도록 SDK에 스트림을 여는 함수를 전달한다.
+    var streams = ContentStreamProvider.fromInputStreamSupplier(() -> openStream(file));
+    var body = RequestBody.fromContentProvider(streams, file.getSize(), contentType);
+    var request = PutObjectRequest.builder()
+        .bucket(requiredBucket())
+        .key(objectKey)
+        .contentType(contentType)
+        .build();
+
+    // 비공개 버킷에는 검증된 형식과 서버가 생성한 객체 키로 업로드한다.
+    return s3Clients.getObject().putObject(request, body).versionId();
+  }
+
+  public void delete(String objectKey, String versionId) {
+    // 버전 관리 버킷에서도 업로드 응답으로 확인한 버전을 직접 제거한다.
+    var request = DeleteObjectRequest.builder()
+        .bucket(requiredBucket())
+        .key(objectKey)
+        .versionId(versionId)
+        .build();
+    s3Clients.getObject().deleteObject(request);
+  }
+
+  private String requiredBucket() {
+    if (bucket.isBlank()) {
+      throw new IllegalStateException("문의 첨부 저장용 S3 버킷이 설정되지 않았습니다.");
+    }
+    return bucket;
+  }
+
+  private static InputStream openStream(MultipartFile file) {
+    try {
+      return file.getInputStream();
+    } catch (IOException exception) {
+      throw new UncheckedIOException(exception);
+    }
+  }
+}
