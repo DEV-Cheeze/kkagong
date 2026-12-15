@@ -103,6 +103,7 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String PATH = "/api/v1/admin/inquiries";
   private static final String DOWNLOAD_PATH = PATH + "/{inquiryId}/attachments/{attachmentId}";
   private static final String ASSIGNMENT_PATH = PATH + "/{inquiryId}/assignee";
+  private static final String ASSIGNEE_CANDIDATES_PATH = PATH + "/assignee-candidates";
   private static final String ANSWER_DRAFT_PATH = PATH + "/{inquiryId}/answer-draft";
   private static final String INTERNAL_MEMO_PATH = PATH + "/{inquiryId}/internal-memo";
   private static final String ANSWER_CONFIRMATION_PATH = PATH + "/{inquiryId}/answer/confirm";
@@ -286,6 +287,55 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.inquiries[0].author.nickname").value("문의 작성자"))
         .andExpect(jsonPath("$.data.inquiries[0].body").doesNotHaveJsonPath())
         .andExpect(jsonPath("$.data.inquiries[0].internalMemo").doesNotHaveJsonPath());
+  }
+
+  @Test
+  @DisplayName("재배정 후보 GET과 HEAD는 관리자만 허용하고 매니저는 403, 미인증은 401이다")
+  void requiresAdministratorSessionForAssigneeCandidates() throws Exception {
+    String managerLogin = "inquiry-candidate-access-manager";
+    registerManager(signUp("문의 매니저").id(), managerLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var manager = login(managerLogin);
+
+    mvc.perform(get(ASSIGNEE_CANDIDATES_PATH).secure(true).session(admin)).andExpect(status().isOk());
+    mvc.perform(get(ASSIGNEE_CANDIDATES_PATH).secure(true).session(manager)).andExpect(status().isForbidden());
+    mvc.perform(get(ASSIGNEE_CANDIDATES_PATH).secure(true)).andExpect(status().isUnauthorized());
+
+    mvc.perform(head(ASSIGNEE_CANDIDATES_PATH).secure(true).session(admin)).andExpect(status().isOk());
+    mvc.perform(head(ASSIGNEE_CANDIDATES_PATH).secure(true).session(manager)).andExpect(status().isForbidden());
+    mvc.perform(head(ASSIGNEE_CANDIDATES_PATH).secure(true)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  @DisplayName("배정 이력 없는 활성 운영자의 ID, 역할, 표시명을 반환하고 비활성 운영자는 제외한다")
+  void listsEnabledAssigneeCandidatesWithoutInquiryHistory() throws Exception {
+    long adminId = adminOperatorId();
+    String managerNickname = "신규 매니저";
+    long activeId = registerManager(signUp(managerNickname).id(), "inquiry-candidate-active-manager");
+    long disabledId = registerManager(signUp("비활성 매니저").id(), "inquiry-candidate-disabled-manager");
+
+    // 배정 여부와 계정 활성 여부를 구분하도록 비활성화할 운영자에게만 문의를 배정한다.
+    insertInquiry(signUp("문의 작성자").id(), "비활성 운영자의 담당 문의", disabledId, CREATED_AT);
+    transaction().executeWithoutResult(ignored -> jdbc.update(
+        "UPDATE operator_account SET enabled = false WHERE id = ?", disabledId));
+
+    var response = mvc.perform(get(ASSIGNEE_CANDIDATES_PATH).secure(true).session(login(ADMIN_LOGIN_ID)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data").isArray())
+        .andReturn().getResponse();
+    var candidates = objectMapper.readTree(response.getContentAsByteArray()).path("data").valueStream().toList();
+
+    assertThat(candidates).filteredOn(candidate -> candidate.path("operatorId").asLong() == adminId)
+        .singleElement().satisfies(candidate -> {
+          assertThat(candidate.path("role").asString()).isEqualTo("ADMIN");
+          assertThat(candidate.path("displayName").asString()).isEqualTo("관리자");
+        });
+    assertThat(candidates).filteredOn(candidate -> candidate.path("operatorId").asLong() == activeId)
+        .singleElement().satisfies(candidate -> {
+          assertThat(candidate.path("role").asString()).isEqualTo("MANAGER");
+          assertThat(candidate.path("displayName").asString()).isEqualTo(managerNickname);
+        });
+    assertThat(candidates).noneMatch(candidate -> candidate.path("operatorId").asLong() == disabledId);
   }
 
   @Test

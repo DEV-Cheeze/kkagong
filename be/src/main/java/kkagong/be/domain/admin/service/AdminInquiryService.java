@@ -4,10 +4,12 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAnswerConfirmationResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
+import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse.Assignee;
 import kkagong.be.domain.admin.entity.InquiryReassignmentAudit;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
@@ -52,6 +54,11 @@ public class AdminInquiryService {
     var result = inquiryQueries.findInquiries(titleKeyword, authorKeyword, inquiryId, PageRequest.of(page, size));
     return new AdminInquiryListResponse(result.getContent(), result.getNumber(), result.getSize(),
         result.getTotalElements(), result.getTotalPages());
+  }
+
+  @Transactional(readOnly = true)
+  public List<Assignee> getAssigneeCandidates() {
+    return inquiryQueries.findAssigneeCandidates();
   }
 
   @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)

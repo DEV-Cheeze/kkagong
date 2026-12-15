@@ -2,6 +2,7 @@ package kkagong.be.domain.admin.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import java.util.List;
 import kkagong.be.domain.admin.dto.request.AdminInquiryAnswerDraftRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryInternalMemoRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryReassignmentRequest;
@@ -9,6 +10,7 @@ import kkagong.be.domain.admin.dto.response.AdminInquiryAnswerConfirmationRespon
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
+import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse.Assignee;
 import kkagong.be.domain.admin.service.AdminInquiryService;
 import kkagong.be.domain.inquiry.controller.InquiryAttachmentDownloadResponse;
 import kkagong.be.domain.inquiry.service.InquiryAttachmentDownloadService;
@@ -46,6 +48,12 @@ public class AdminInquiryController {
       @RequestParam(name = "size", defaultValue = "20") int size) {
     // 운영 세션으로 인증한 관리자와 매니저에게 문의 요약과 페이지 정보를 반환한다.
     return ApiResponse.ok(adminInquiries.getInquiries(title, authorNickname, inquiryId, page, size));
+  }
+
+  @GetMapping("/assignee-candidates")
+  public ApiResponse<List<Assignee>> getAssigneeCandidates() {
+    // 관리자 화면의 담당자 선택에 필요한 운영자 ID, 역할, 표시명을 반환한다.
+    return ApiResponse.ok(adminInquiries.getAssigneeCandidates());
   }
 
   @GetMapping("/{inquiryId}")

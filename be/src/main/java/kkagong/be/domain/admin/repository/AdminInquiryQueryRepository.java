@@ -27,12 +27,15 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class AdminInquiryQueryRepository {
 
-  private static final String INQUIRY_SUMMARY_COLUMNS = """
-      i.id, i.title, i.status, i.created_at,
-      author.guest_id AS author_id, author.nickname AS author_nickname,
+  private static final String ASSIGNEE_COLUMNS = """
       assignee.id AS assignee_id, assignee.role AS assignee_role,
       CASE WHEN assignee.role = 'ADMIN' THEN '관리자' ELSE assignee_guest.nickname END AS assignee_display_name
       """;
+
+  private static final String INQUIRY_SUMMARY_COLUMNS = """
+      i.id, i.title, i.status, i.created_at,
+      author.guest_id AS author_id, author.nickname AS author_nickname,
+      """ + ASSIGNEE_COLUMNS;
 
   private static final String INQUIRY_WITH_PARTICIPANTS = """
       FROM inquiry i
@@ -70,6 +73,16 @@ public class AdminInquiryQueryRepository {
         FROM inquiry i
         LEFT JOIN guest author ON author.guest_id = i.guest_id
         """ + SEARCH_CONDITIONS, parameters, Long.class));
+  }
+
+  public List<Assignee> findAssigneeCandidates() {
+    // 문의 배정 이력과 관계없이 재배정에 사용할 수 있는 활성 운영자를 조회한다.
+    return jdbc.query("SELECT " + ASSIGNEE_COLUMNS + """
+        FROM operator_account assignee
+        LEFT JOIN guest assignee_guest ON assignee_guest.guest_id = assignee.guest_id
+        WHERE assignee.enabled = true
+        ORDER BY assignee.id
+        """, (row, index) -> readAssignee(row));
   }
 
   public Optional<InquiryDetailRow> findAccessibleInquiry(long inquiryId, long operatorId, boolean administrator) {
@@ -112,12 +125,15 @@ public class AdminInquiryQueryRepository {
 
   private static InquiryItem readInquiryItem(ResultSet row) throws SQLException {
     Long authorId = row.getObject("author_id", Long.class);
-    Long assigneeId = row.getObject("assignee_id", Long.class);
     var author = authorId == null ? null : new Author(authorId, row.getString("author_nickname"));
-    var assignee = assigneeId == null ? null : new Assignee(assigneeId,
-        OperatorRole.valueOf(row.getString("assignee_role")), row.getString("assignee_display_name"));
     return new InquiryItem(row.getLong("id"), row.getString("title"), author,
-        InquiryStatus.valueOf(row.getString("status")), assignee, readInstant(row, "created_at"));
+        InquiryStatus.valueOf(row.getString("status")), readAssignee(row), readInstant(row, "created_at"));
+  }
+
+  private static Assignee readAssignee(ResultSet row) throws SQLException {
+    Long assigneeId = row.getObject("assignee_id", Long.class);
+    return assigneeId == null ? null : new Assignee(assigneeId,
+        OperatorRole.valueOf(row.getString("assignee_role")), row.getString("assignee_display_name"));
   }
 
   private static Instant readInstant(ResultSet row, String columnName) throws SQLException {
