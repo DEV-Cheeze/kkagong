@@ -3,6 +3,8 @@ package kkagong.be.domain.inquiry.service;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -12,6 +14,8 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.ContentStreamProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 @Component
@@ -38,6 +42,20 @@ public class S3InquiryAttachmentStorage {
 
     // 비공개 버킷에는 검증된 형식과 서버가 생성한 객체 키로 업로드한다.
     return s3Clients.getObject().putObject(request, body).versionId();
+  }
+
+  public InputStream openDownload(String objectKey) {
+    // 업로드에 사용하는 비공개 버킷에서 객체 본문을 스트림으로 받는다.
+    var request = GetObjectRequest.builder()
+        .bucket(requiredBucket())
+        .key(objectKey)
+        .build();
+    try {
+      return s3Clients.getObject().getObject(request);
+    } catch (NoSuchKeyException exception) {
+      // S3에서 객체를 찾을 수 없는 경우에도 첨부 조회의 공통 404를 사용한다.
+      throw new ErrorException(ErrorCode.INQUIRY_ATTACHMENT_NOT_FOUND, exception);
+    }
   }
 
   public void delete(String objectKey, String versionId) {
