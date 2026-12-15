@@ -3,6 +3,9 @@ package kkagong.be.domain.admin.controller;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import java.lang.reflect.Type;
 import java.net.URI;
@@ -21,6 +24,7 @@ import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import kkagong.be.domain.admin.entity.GuestNicknameAudit;
 import kkagong.be.domain.admin.entity.GuestNicknameAudit.Action;
@@ -75,6 +79,7 @@ import org.springframework.messaging.support.AbstractMessageChannel;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -149,7 +154,7 @@ class AdminAuthIntegrationTest {
   @Autowired
   private FocusSettlementService focusSettlement;
 
-  @Autowired
+  @MockitoSpyBean
   private InMemoryVisitStore visitStore;
 
   @Autowired
@@ -490,9 +495,7 @@ class AdminAuthIntegrationTest {
       assertThat(snapshot.queryRow().totalMs()).isEqualTo(180_000L);
 
       // 청크가 커밋되고 아직 메모리에 반영되기 전 시점을 만든다.
-      assertThat(jdbcTemplate.update("""
-          UPDATE daily_focus SET total_focus_ms = ? WHERE guest_id = ? AND focus_date = ?
-          """, snapshot.queryRow().totalMs(), guestId, focusId.getFocusDate())).isEqualTo(1);
+      updateDailyFocus(focusId, snapshot.queryRow().totalMs());
       var saved = readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0);
       assertDailyFocus(saved, focusId.getFocusDate(), 180_000L, 180_000L, 0L, "SAVED");
 
@@ -504,6 +507,60 @@ class AdminAuthIntegrationTest {
       assertThat(readGuestDetail(adminCookie, guestId).path("dailyFocus").path(0)).isEqualTo(pending);
     } finally {
       clearFocusFixtures(guestId, focusId);
+    }
+  }
+
+  @Test
+  @DisplayName("상세 조회 도중 배치가 커밋되면 갱신된 집중시간과 첫 저장 날짜를 다시 읽는다")
+  void readsUpdatedAndNewFocusRowsWhenBatchCommitsDuringDetailRequest() throws Exception {
+    long guestId = createGuest();
+    String adminCookie = loginAsOperator();
+    LocalDate savedDate = LocalDate.of(2026, 12, 5);
+    var savedId = new DailyFocusId(guestId, savedDate);
+    var firstSaveId = new DailyFocusId(guestId, savedDate.plusDays(1));
+    var firstReadCompleted = new CountDownLatch(1);
+    var batchApplied = new CountDownLatch(1);
+    insertDailyFocus(savedId, 120_000L);
+
+    try {
+      settleFocus(savedId, 0L, 60_000L);
+      settleFocus(firstSaveId, 0L, 45_000L);
+      var savedSnapshot = timerStore.readLocked(guestId, ignored ->
+          visitStore.selectPersistItems(savedId).orElseThrow());
+      var firstSaveSnapshot = timerStore.readLocked(guestId, ignored ->
+          visitStore.selectPersistItems(firstSaveId).orElseThrow());
+      assertThat(savedSnapshot.queryRow().totalMs()).isEqualTo(180_000L);
+      assertThat(firstSaveSnapshot.queryRow().totalMs()).isEqualTo(45_000L);
+
+      // 상세 요청을 첫 DB 조회 직후에 멈춰 다른 스레드에서 저장을 반영한다.
+      doAnswer(invocation -> {
+        firstReadCompleted.countDown();
+        assertThat(batchApplied.await(5, SECONDS)).as("배치 저장과 메모리 반영").isTrue();
+        return invocation.callRealMethod();
+      }).doCallRealMethod().when(visitStore).snapshotPendingFocus(guestId);
+
+      var detail = http.sendAsync(request(GUESTS_PATH + "/" + guestId)
+          .header("Cookie", adminCookie).build(), HttpResponse.BodyHandlers.ofString());
+      assertThat(firstReadCompleted.await(5, SECONDS)).as("상세의 첫 DB 조회 완료").isTrue();
+
+      // 별도 트랜잭션에서 두 날짜를 커밋한 뒤, 실제 배치와 같은 순서로 대기분을 정리한다.
+      new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+        updateDailyFocus(savedId, savedSnapshot.queryRow().totalMs());
+        insertDailyFocus(firstSaveId, firstSaveSnapshot.queryRow().totalMs());
+      });
+      visitStore.applyChangesToMemory(List.of(savedSnapshot, firstSaveSnapshot));
+      batchApplied.countDown();
+
+      var response = detail.get(5, SECONDS);
+      assertThat(response.statusCode()).isEqualTo(200);
+      var records = objectMapper.readTree(response.body()).path("data").path("dailyFocus");
+      assertThat(records.size()).isEqualTo(2);
+      assertDailyFocus(records.path(0), firstSaveId.getFocusDate(), 45_000L, 45_000L, 0L, "SAVED");
+      assertDailyFocus(records.path(1), savedDate, 180_000L, 180_000L, 0L, "SAVED");
+      verify(visitStore, times(2)).snapshotPendingFocus(guestId);
+    } finally {
+      batchApplied.countDown();
+      clearFocusFixtures(guestId, savedId, firstSaveId);
     }
   }
 
@@ -993,6 +1050,12 @@ class AdminAuthIntegrationTest {
         INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
         VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         """, focusId.getGuestId(), focusId.getFocusDate(), totalMs);
+  }
+
+  private void updateDailyFocus(DailyFocusId focusId, long totalMs) {
+    assertThat(jdbcTemplate.update("""
+        UPDATE daily_focus SET total_focus_ms = ? WHERE guest_id = ? AND focus_date = ?
+        """, totalMs, focusId.getGuestId(), focusId.getFocusDate())).isEqualTo(1);
   }
 
   private void settleFocus(DailyFocusId focusId, long startedAfterMidnightMs, long elapsedMs) {

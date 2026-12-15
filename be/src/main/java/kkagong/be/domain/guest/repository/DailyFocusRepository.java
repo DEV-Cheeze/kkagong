@@ -12,8 +12,13 @@ import org.springframework.data.repository.query.Param;
 
 public interface DailyFocusRepository extends JpaRepository<DailyFocus, DailyFocusId> {
 
-  // 해당 게스트의 날짜별 DB 반영분을 한 번에 읽는다.
-  List<DailyFocus> findAllById_GuestId(Long guestId);
+  // 날짜와 저장 합계만 읽어 재조회할 때도 영속성 컨텍스트의 이전 엔티티에 의존하지 않는다.
+  @Query("""
+      SELECT focus.id.focusDate AS focusDate, focus.totalFocusMs AS totalFocusMs
+      FROM DailyFocus focus
+      WHERE focus.id.guestId = :guestId
+      """)
+  List<SavedFocusRow> findSavedTotalsByGuestId(@Param("guestId") Long guestId);
 
   @Query("""
       SELECT COALESCE(focus.totalFocusMs, 0L)
@@ -36,5 +41,12 @@ public interface DailyFocusRepository extends JpaRepository<DailyFocus, DailyFoc
       WHERE daily_focus.total_focus_ms < EXCLUDED.total_focus_ms
     """, nativeQuery = true)
   int upsertAllDailyFocuses(@Param("rowsJson") String rowsJson);
+
+  interface SavedFocusRow {
+
+    LocalDate getFocusDate();
+
+    long getTotalFocusMs();
+  }
 
 }

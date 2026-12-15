@@ -45,6 +45,7 @@ public class InMemoryVisitStore {
   private final ConcurrentMap<Long, Instant> visitStartedAtByGuestId = new ConcurrentHashMap<>();
   private final ConcurrentMap<DailyFocusId, DailyFocusTotal> dailyFocusMsByKey =
       new ConcurrentHashMap<>();
+  private final ConcurrentMap<Long, Long> focusPersistenceVersionByGuestId = new ConcurrentHashMap<>();
   private final ConcurrentMap<Long, LocalDate> focusLossDateByGuestId = new ConcurrentHashMap<>();
   private final LinkedHashMap<DailyFocusId, Instant> pendingWrites = new LinkedHashMap<>();
   private final ConcurrentHashMap<DailyFocusId, RetryState> retryFocusById = new ConcurrentHashMap<>();
@@ -104,6 +105,7 @@ public class InMemoryVisitStore {
     visitsByGuestId.remove(guestId);
     visitStartedAtByGuestId.remove(guestId);
     dailyFocusMsByKey.keySet().removeIf(id -> id.getGuestId() == guestId);
+    focusPersistenceVersionByGuestId.remove(guestId);
     focusLossDateByGuestId.remove(guestId);
     retryFocusById.keySet().removeIf(id -> id.getGuestId() == guestId);
     synchronized (pendingWritesLock) {
@@ -146,6 +148,10 @@ public class InMemoryVisitStore {
     synchronized (pendingWritesLock) {
       return Set.copyOf(pendingWrites.keySet());
     }
+  }
+
+  public long focusPersistenceVersion(long guestId) {
+    return focusPersistenceVersionByGuestId.getOrDefault(guestId, 0L);
   }
 
   public Map<LocalDate, PendingDailyFocus> snapshotPendingFocus(long guestId) {
@@ -264,6 +270,8 @@ public class InMemoryVisitStore {
         if(remainingMs == 0L) {
           removePendingWritesById(snapshot.id());
         }
+        // 미저장분과 대기 목록까지 반영한 뒤, 상세 조회에서 비교할 버전을 올린다.
+        focusPersistenceVersionByGuestId.merge(id.getGuestId(), 1L, Long::sum);
       });
     }
   }

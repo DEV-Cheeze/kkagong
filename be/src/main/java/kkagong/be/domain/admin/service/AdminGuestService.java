@@ -16,8 +16,8 @@ import kkagong.be.domain.admin.enums.GuestRole;
 import kkagong.be.domain.admin.repository.AdminGuestQueryRepository;
 import kkagong.be.domain.admin.repository.AdminGuestQueryRepository.GuestListRow;
 import kkagong.be.domain.guest.dto.GuestProfile;
-import kkagong.be.domain.guest.entity.DailyFocus;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
+import kkagong.be.domain.guest.repository.DailyFocusRepository.SavedFocusRow;
 import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.guest.service.InMemoryVisitStore.PendingDailyFocus;
@@ -29,6 +29,7 @@ import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -62,7 +63,7 @@ public class AdminGuestService {
         result.getTotalElements(), result.getTotalPages());
   }
 
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
   public AdminGuestDetailResponse getGuestDetail(Long guestId) {
     // 대상 게스트를 확인하고 프로필과 접속 시각을 읽는다.
     var guest = guests.findGuestDetail(guestId)
@@ -87,18 +88,25 @@ public class AdminGuestService {
   }
 
   private List<DailyFocusItem> getDailyFocus(Long guestId) {
-    // DB를 먼저 조회한 뒤 메모리의 미저장분을 복사해 정산 락 안에서 DB를 기다리지 않는다.
-    var savedByDate = dailyFocusRepository.findAllById_GuestId(guestId).stream()
-        .collect(Collectors.toMap(focus -> focus.getId().getFocusDate(), DailyFocus::getTotalFocusMs));
-    var pendingByDate = visitStore.snapshotPendingFocus(guestId);
+    while (true) {
+      // DB는 게스트 락 밖에서 읽고, 메모리 복사까지 저장 반영이 겹쳤을 때만 다시 조회한다.
+      long persistenceVersion = visitStore.focusPersistenceVersion(guestId);
+      var savedRows = dailyFocusRepository.findSavedTotalsByGuestId(guestId);
+      var pendingByDate = visitStore.snapshotPendingFocus(guestId);
+      if (persistenceVersion != visitStore.focusPersistenceVersion(guestId)) {
+        continue;
+      }
 
-    // 아직 DB 행이 없는 날짜도 포함해 최신 날짜부터 표시한다.
-    var dates = new TreeSet<LocalDate>(Comparator.reverseOrder());
-    dates.addAll(savedByDate.keySet());
-    dates.addAll(pendingByDate.keySet());
-    return dates.stream()
-        .map(date -> toDailyFocusItem(date, savedByDate.getOrDefault(date, 0L), pendingByDate.get(date)))
-        .toList();
+      var savedByDate = savedRows.stream()
+          .collect(Collectors.toMap(SavedFocusRow::getFocusDate, SavedFocusRow::getTotalFocusMs));
+      // 아직 DB 행이 없는 날짜도 포함해 최신 날짜부터 표시한다.
+      var dates = new TreeSet<LocalDate>(Comparator.reverseOrder());
+      dates.addAll(savedByDate.keySet());
+      dates.addAll(pendingByDate.keySet());
+      return dates.stream()
+          .map(date -> toDailyFocusItem(date, savedByDate.getOrDefault(date, 0L), pendingByDate.get(date)))
+          .toList();
+    }
   }
 
   private DailyFocusItem toDailyFocusItem(LocalDate date, long dbMs, PendingDailyFocus pending) {
