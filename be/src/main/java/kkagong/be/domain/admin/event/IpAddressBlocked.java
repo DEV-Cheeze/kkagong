@@ -1,4 +1,4 @@
 package kkagong.be.domain.admin.event;
 
-public record IpAddressBlocked(String ipAddress) {
+public record IpAddressBlocked(long blockId, String ipAddress) {
 }

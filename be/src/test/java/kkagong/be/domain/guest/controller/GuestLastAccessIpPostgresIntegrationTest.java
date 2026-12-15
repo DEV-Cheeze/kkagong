@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -51,6 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import kkagong.be.domain.admin.dto.request.AdminIpBlockRequest;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.event.IpAddressBlocked;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.admin.service.AdminIpBlockService;
 import kkagong.be.domain.admin.service.GuestRetentionService;
@@ -59,6 +62,7 @@ import kkagong.be.domain.guest.event.GuestVisitRecorded;
 import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
 import kkagong.be.domain.guest.service.GuestAccessIpCleanupScheduler;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -188,6 +192,9 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @MockitoSpyBean(name = "clock")
   private Clock clock;
+
+  @MockitoSpyBean
+  private GuestStompSessionRegistry stompSessions;
 
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
@@ -949,6 +956,44 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
     try (var tab = openStompTab(guest, IPV4)) {
       assertStompResponds(tab);
+    }
+  }
+
+  @Test
+  @DisplayName("늦은 IP 차단 종료 처리는 해제 후 재접속한 STOMP 탭을 닫지 않는다")
+  void preservesStompReconnectWhenBlockListenerRunsAfterRelease() throws Exception {
+    var guest = signUp("STOMP 해제 경합", IPV4);
+    var admin = loginAsAdministrator();
+    var csrf = getOperatorCsrf(admin);
+    var closeStarted = new CountDownLatch(1);
+    var continueClose = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      closeStarted.countDown();
+      assertThat(continueClose.await(15, SECONDS)).as("차단 탭 종료 처리 재개").isTrue();
+      return invocation.callRealMethod();
+    }).when(stompSessions).onIpAddressBlocked(any(IpAddressBlocked.class));
+
+    try (var previousTab = openStompTab(guest, IPV4)) {
+      var blockRequest = CompletableFuture.runAsync(() -> saveIpBlock(IPV4));
+      try {
+        // DB 커밋은 끝났지만 기존 탭을 찾기 전인 시점에 수동 해제와 새 연결을 먼저 완료한다.
+        assertThat(closeStarted.await(5, SECONDS)).as("차단 커밋 후 리스너 진입").isTrue();
+        long blockId = jdbc.queryForObject("SELECT id FROM ip_block", Long.class);
+        assertStompHandshakeForbidden(guest, IPV4);
+        mvc.perform(releaseIpRequest(admin, csrf, blockId, "탭 종료 처리 전에 해제"))
+            .andExpect(status().isOk());
+
+        try (var reconnectedTab = openStompTab(guest, IPV4)) {
+          continueClose.countDown();
+          blockRequest.get(5, SECONDS);
+          assertStompClosedByIpBlock(previousTab);
+          assertStompResponds(reconnectedTab);
+          assertThat(reconnectedTab.closed).isNotDone();
+        }
+      } finally {
+        continueClose.countDown();
+        blockRequest.get(5, SECONDS);
+      }
     }
   }
 

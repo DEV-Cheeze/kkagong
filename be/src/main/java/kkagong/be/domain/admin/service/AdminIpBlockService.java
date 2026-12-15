@@ -70,7 +70,7 @@ public class AdminIpBlockService {
     // 차단과 감사 이력을 같은 트랜잭션으로 커밋한다.
     ipBlocks.saveAudit(block, actorOperatorId, actorRole, AuditAction.BLOCK, reason, startedAt);
     // 커밋이 성공하면 해당 IP로 연결한 STOMP 탭을 폐기한다.
-    events.publishEvent(new IpAddressBlocked(ipAddress));
+    events.publishEvent(new IpAddressBlocked(block.blockId(), ipAddress));
     return block;
   }
 

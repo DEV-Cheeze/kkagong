@@ -9,6 +9,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
+import kkagong.be.domain.admin.repository.IpBlockRepository.StompBlockStatus;
 import kkagong.be.domain.guest.dto.response.GuestIpBlockResponse;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.response.ApiResponse;
@@ -51,15 +52,10 @@ public class GuestIpBlockFilter extends OncePerRequestFilter {
   protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
       FilterChain filterChain) throws ServletException, IOException {
     // 요청에서 판정한 IP로 커밋된 활성 규칙을 조회한다.
-    var clientIp = clientIpResolver.resolve(request);
-    Instant expiresAt = clientIp
-        .flatMap(ipAddress -> ipBlocks.flatMap(blocks -> blocks.findActiveExpiration(ipAddress, clock.instant())))
+    Instant expiresAt = clientIpResolver.resolve(request)
+        .flatMap(ipAddress -> checkIpBlock(request, ipAddress))
         .orElse(null);
     if (expiresAt == null) {
-      // 허용된 핸드셰이크의 IP를 WebSocket 세션을 만드는 단계에 넘긴다.
-      if (STOMP_HANDSHAKE.matches(request)) {
-        clientIp.ifPresent(ipAddress -> request.setAttribute(CLIENT_IP_ATTRIBUTE, ipAddress));
-      }
       filterChain.doFilter(request, response);
       return;
     }
@@ -72,5 +68,20 @@ public class GuestIpBlockFilter extends OncePerRequestFilter {
     response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
     var notice = new GuestIpBlockResponse(errorCode.name(), expiresAt);
     objectMapper.writeValue(response.getOutputStream(), new ApiResponse<>(status, errorCode.getMessage(), notice));
+  }
+
+  private Optional<Instant> checkIpBlock(HttpServletRequest request, String ipAddress) {
+    if (!STOMP_HANDSHAKE.matches(request)) {
+      return ipBlocks.flatMap(blocks -> blocks.findActiveExpiration(ipAddress, clock.instant()));
+    }
+
+    // 허용된 핸드셰이크가 확인한 최신 차단 ID를 IP와 함께 세션에 전달한다.
+    var status = ipBlocks.map(blocks -> blocks.findStompBlockStatus(ipAddress, clock.instant()))
+        .orElseGet(() -> new StompBlockStatus(0L, Optional.empty()));
+    request.setAttribute(CLIENT_IP_ATTRIBUTE, new StompClientIp(ipAddress, status.latestBlockId()));
+    return status.activeExpiration();
+  }
+
+  public record StompClientIp(String address, long latestBlockId) {
   }
 }

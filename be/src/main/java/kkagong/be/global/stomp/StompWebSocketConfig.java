@@ -2,6 +2,7 @@ package kkagong.be.global.stomp;
 
 import java.util.Map;
 import kkagong.be.global.security.GuestIpBlockFilter;
+import kkagong.be.global.security.GuestIpBlockFilter.StompClientIp;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -48,11 +49,11 @@ public class StompWebSocketConfig
       @Override
       public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
           WebSocketHandler handler, Map<String, Object> attributes) {
-        // 필터에서 판정한 IP를 이 WebSocket 세션에 보관한다.
+        // 필터가 판정한 IP와 검사 당시의 최신 차단 ID를 이 WebSocket 세션에 보관한다.
         if (request instanceof ServletServerHttpRequest servletRequest
             && servletRequest.getServletRequest().getAttribute(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE)
-                instanceof String ipAddress) {
-          attributes.put(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE, ipAddress);
+                instanceof StompClientIp clientIp) {
+          attributes.put(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE, clientIp);
         }
         return true;
       }

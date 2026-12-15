@@ -23,6 +23,20 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class IpBlockRepository {
 
+  private static final String SELECT_ACTIVE_EXPIRATION = """
+      SELECT expires_at FROM ip_block
+      WHERE ip_address = CAST(:ipAddress AS inet)
+        AND released_at IS NULL AND started_at <= :now AND expires_at > :now
+      ORDER BY expires_at DESC
+      LIMIT 1
+      """;
+  private static final String SELECT_STOMP_BLOCK_STATUS = """
+      SELECT (%s) AS active_expiration, COALESCE((
+        SELECT id FROM ip_block WHERE ip_address = CAST(:ipAddress AS inet)
+        ORDER BY id DESC LIMIT 1
+      ), 0) AS latest_block_id
+      """.formatted(SELECT_ACTIVE_EXPIRATION);
+
   private static final RowMapper<AdminIpBlockResponse> BLOCK_ROW = (row, index) -> {
     OffsetDateTime releasedAt = row.getObject("released_at", OffsetDateTime.class);
     return new AdminIpBlockResponse(row.getLong("id"), row.getString("ip_address"),
@@ -34,16 +48,22 @@ public class IpBlockRepository {
   private final NamedParameterJdbcTemplate jdbc;
 
   public Optional<Instant> findActiveExpiration(String ipAddress, Instant now) {
-    // 저장 정밀도에 맞춰 정확히 만료 시각에 도달한 규칙부터 조회에서 제외한다.
-    OffsetDateTime checkedAt = now.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
-    return jdbc.query("""
-        SELECT expires_at FROM ip_block
-        WHERE ip_address = CAST(:ipAddress AS inet)
-          AND released_at IS NULL AND started_at <= :now AND expires_at > :now
-        ORDER BY expires_at DESC
-        LIMIT 1
-        """, Map.of("ipAddress", ipAddress, "now", checkedAt),
+    return jdbc.query(SELECT_ACTIVE_EXPIRATION, blockCheckParameters(ipAddress, now),
         (row, index) -> row.getObject("expires_at", OffsetDateTime.class).toInstant()).stream().findFirst();
+  }
+
+  public StompBlockStatus findStompBlockStatus(String ipAddress, Instant now) {
+    // 핸드셰이크의 차단 여부와 마지막 규칙 ID를 같은 DB 스냅샷에서 읽는다.
+    return jdbc.queryForObject(SELECT_STOMP_BLOCK_STATUS, blockCheckParameters(ipAddress, now),
+        (row, index) -> new StompBlockStatus(row.getLong("latest_block_id"),
+            Optional.ofNullable(row.getObject("active_expiration", OffsetDateTime.class))
+                .map(OffsetDateTime::toInstant)));
+  }
+
+  private static Map<String, Object> blockCheckParameters(String ipAddress, Instant now) {
+    // PostgreSQL 저장 정밀도로 내림해 정확히 만료 시각에 도달한 규칙부터 제외한다.
+    OffsetDateTime checkedAt = now.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+    return Map.of("ipAddress", ipAddress, "now", checkedAt);
   }
 
   public Page<AuditItem> findHistory(Pageable pageable) {
@@ -120,6 +140,9 @@ public class IpBlockRepository {
         "actorRole", actorRole.name(), "action", action.name(),
         "previouslyBlocked", action == AuditAction.RELEASE, "expiresAt", block.expiresAt().atOffset(ZoneOffset.UTC),
         "reason", reason, "createdAt", createdAt.atOffset(ZoneOffset.UTC)));
+  }
+
+  public record StompBlockStatus(long latestBlockId, Optional<Instant> activeExpiration) {
   }
 
   public enum AuditAction {

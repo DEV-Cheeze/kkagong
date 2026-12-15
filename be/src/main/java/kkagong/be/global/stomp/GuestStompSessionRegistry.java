@@ -20,6 +20,7 @@ import kkagong.be.domain.admin.event.IpAddressBlocked;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.global.security.GuestIpBlockFilter;
+import kkagong.be.global.security.GuestIpBlockFilter.StompClientIp;
 import kkagong.be.global.stomp.event.FirstGuestSessionConnected;
 import kkagong.be.global.stomp.event.LastGuestSessionDisconnected;
 import lombok.RequiredArgsConstructor;
@@ -90,8 +91,8 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     }
 
     // 핸드셰이크 검사와 소켓 등록 사이에 차단이 커밋될 수 있어 등록한 소켓의 IP를 다시 확인한다.
-    if (socket.getAttributes().get(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE) instanceof String ipAddress
-        && ipBlocks.flatMap(blocks -> blocks.findActiveExpiration(ipAddress, clock.instant())).isPresent()) {
+    if (socket.getAttributes().get(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE) instanceof StompClientIp clientIp
+        && ipBlocks.flatMap(blocks -> blocks.findActiveExpiration(clientIp.address(), clock.instant())).isPresent()) {
       List<WebSocketSession> revokedSockets = new ArrayList<>();
       markRevokedSockets(guestId, candidate -> candidate == socket, SocketRevocation.IP_BLOCKED, revokedSockets);
       closeRevokedSockets(revokedSockets, IP_BLOCK_CLOSE_STATUS);
@@ -144,10 +145,11 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   public void onIpAddressBlocked(IpAddressBlocked event) {
     List<WebSocketSession> revokedSockets = new ArrayList<>();
-    // 최신 접속 기록과 별개로, 각 탭의 핸드셰이크에서 확정한 IP로 종료 대상을 찾는다.
+    // 같은 IP에서 이 차단 규칙을 확인하기 전에 연결된 탭만 종료한다.
     for (Long guestId : socketsByGuestId.keySet()) {
       markRevokedSockets(guestId,
-          socket -> event.ipAddress().equals(socket.getAttributes().get(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE)),
+          socket -> socket.getAttributes().get(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE) instanceof StompClientIp clientIp
+              && event.ipAddress().equals(clientIp.address()) && clientIp.latestBlockId() < event.blockId(),
           SocketRevocation.IP_BLOCKED, revokedSockets);
     }
     closeRevokedSockets(revokedSockets, IP_BLOCK_CLOSE_STATUS);
