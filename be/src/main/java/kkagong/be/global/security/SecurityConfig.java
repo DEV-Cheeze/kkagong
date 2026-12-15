@@ -75,6 +75,8 @@ public class SecurityConfig {
             // IP 차단 예외인 문의 접수와 조회에도 게스트 쿠키 인증을 요구한다.
             .requestMatchers(HttpMethod.POST, "/api/v1/inquiries").authenticated()
             .requestMatchers(GuestIpBlockFilter.INQUIRY_READ).authenticated()
+            // 신고 접수는 게스트 쿠키 인증을 거친 뒤 같은 방 참여 여부를 확인한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/reports").authenticated()
             // 첨부 경로는 일반 IP 차단을 거친 뒤 GET과 HEAD 모두 쿠키 인증을 요구한다.
             .requestMatchers(HttpMethod.GET, INQUIRY_ATTACHMENT_PATH).authenticated()
             .requestMatchers(HttpMethod.HEAD, INQUIRY_ATTACHMENT_PATH).authenticated()
