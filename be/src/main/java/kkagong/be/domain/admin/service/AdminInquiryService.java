@@ -7,9 +7,13 @@ import java.time.temporal.ChronoUnit;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
+import kkagong.be.domain.admin.entity.InquiryReassignmentAudit;
+import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminInquiryQueryRepository;
+import kkagong.be.domain.admin.repository.InquiryReassignmentAuditRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.inquiry.entity.Inquiry;
 import kkagong.be.domain.inquiry.enums.InquiryStatus;
 import kkagong.be.domain.inquiry.repository.InquiryRepository;
 import kkagong.be.global.exception.ErrorCode;
@@ -31,6 +35,7 @@ public class AdminInquiryService {
   private final InquiryRepository inquiries;
   private final AdminDailyFocusService dailyFocusService;
   private final OperatorAccountRepository operatorAccounts;
+  private final InquiryReassignmentAuditRepository reassignmentAudits;
   private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -75,17 +80,57 @@ public class AdminInquiryService {
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public AdminInquiryAssignmentResponse assignToSelf(Long inquiryId, Long operatorId, long sessionVersion) {
-    // 문의 행을 잠근 뒤 배정 상태를 읽고 트랜잭션 커밋까지 잠금을 유지한다.
-    var inquiry = inquiries.findByIdForUpdate(inquiryId)
-        .orElseThrow(() -> new ErrorException(ErrorCode.INQUIRY_NOT_FOUND));
-
-    // 잠금을 기다리는 동안 운영자 계정이나 세션이 무효화됐는지 다시 확인한다.
-    var operator = operatorAccounts.findById(operatorId)
-        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion)
-        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+    var inquiry = lockInquiry(inquiryId);
+    var operator = requireSessionOperator(operatorId, sessionVersion);
 
     // 첫 응답과 재요청의 배정 시각이 일치하도록 PostgreSQL의 마이크로초 정밀도로 기록한다.
     inquiry.assignTo(operator, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    return assignmentResponse(inquiry);
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public AdminInquiryAssignmentResponse reassign(Long inquiryId, Long actorOperatorId, OperatorRole actorRole,
+      long sessionVersion, Long assigneeOperatorId, String reason) {
+    // 행 잠금 전에 관리자 권한과 재배정에 필요한 입력을 확인한다.
+    if (actorRole != OperatorRole.ADMIN) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+    if (assigneeOperatorId == null || assigneeOperatorId < 1 || reason == null || reason.isBlank()) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    // 운영 계정이 삭제되면 문의의 담당 참조가 갱신되므로 새 담당자 행을 먼저 잠근다.
+    var newAssignee = operatorAccounts.findEnabledByIdForShare(assigneeOperatorId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.INQUIRY_ASSIGNEE_NOT_FOUND));
+    var inquiry = lockInquiry(inquiryId);
+    requireSessionOperator(actorOperatorId, sessionVersion);
+
+    // 잠근 문의의 현재 담당자와 재배정 시각을 읽고 처리 중이면 새 담당자를 적용한다.
+    var previousAssignee = inquiry.getAssignee();
+    Long previousAssigneeId = previousAssignee == null ? null : previousAssignee.getOperatorId();
+    var changedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    if (inquiry.reassignTo(newAssignee, changedAt)) {
+      // 담당자가 바뀐 경우에만 변경 시각과 사유를 감사에 남긴다. 두 변경은 함께 커밋된다.
+      reassignmentAudits.save(new InquiryReassignmentAudit(inquiryId, actorOperatorId, previousAssigneeId,
+          newAssignee.getOperatorId(), reason.strip(), changedAt));
+    }
+    return assignmentResponse(inquiry);
+  }
+
+  private Inquiry lockInquiry(Long inquiryId) {
+    // 동일 문의의 변경 요청이 최신 상태를 확인하도록 커밋까지 문의 행의 잠금을 유지한다.
+    return inquiries.findByIdForUpdate(inquiryId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.INQUIRY_NOT_FOUND));
+  }
+
+  private OperatorAccount requireSessionOperator(Long operatorId, long sessionVersion) {
+    // 잠금을 기다리는 동안 운영자 계정이나 세션 버전이 무효화됐는지 확인한다.
+    return operatorAccounts.findById(operatorId)
+        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion)
+        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+  }
+
+  private AdminInquiryAssignmentResponse assignmentResponse(Inquiry inquiry) {
     return new AdminInquiryAssignmentResponse(inquiry.getInquiryId(), inquiry.getStatus(),
         inquiry.getAssignee().getOperatorId(), inquiry.getAssignedAt());
   }

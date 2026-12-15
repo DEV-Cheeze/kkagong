@@ -82,8 +82,7 @@ public class Inquiry extends BaseEntity {
 
   public void assignTo(OperatorAccount operator, Instant assignedAt) {
     // 현재 담당자의 재요청이면 기존 배정 시각과 문의 상태를 유지한다.
-    Long operatorId = Objects.requireNonNull(operator.getOperatorId());
-    if (assignee != null && operatorId.equals(assignee.getOperatorId())) {
+    if (isAssignedTo(operator)) {
       return;
     }
 
@@ -91,9 +90,32 @@ public class Inquiry extends BaseEntity {
     if (status != InquiryStatus.RECEIVED) {
       throw new ErrorException(ErrorCode.INQUIRY_ASSIGNMENT_CONFLICT);
     }
+    updateAssignee(operator, assignedAt);
+    this.status = InquiryStatus.IN_PROGRESS;
+  }
+
+  public boolean reassignTo(OperatorAccount operator, Instant assignedAt) {
+    // 처리 중인 문의에서만 담당자를 바꿀 수 있다.
+    if (status != InquiryStatus.IN_PROGRESS) {
+      throw new ErrorException(ErrorCode.INQUIRY_REASSIGNMENT_CONFLICT);
+    }
+    if (isAssignedTo(operator)) {
+      return false;
+    }
+
+    // 재배정 시 새 담당자와 배정 시각을 함께 갱신한다.
+    updateAssignee(operator, assignedAt);
+    return true;
+  }
+
+  private boolean isAssignedTo(OperatorAccount operator) {
+    Long operatorId = Objects.requireNonNull(operator.getOperatorId());
+    return assignee != null && operatorId.equals(assignee.getOperatorId());
+  }
+
+  private void updateAssignee(OperatorAccount operator, Instant assignedAt) {
     this.assignedAt = Objects.requireNonNull(assignedAt);
     this.assignee = operator;
-    this.status = InquiryStatus.IN_PROGRESS;
   }
 
   private static String normalizeText(String text, int maxLength) {

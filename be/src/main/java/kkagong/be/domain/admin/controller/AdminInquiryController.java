@@ -1,6 +1,8 @@
 package kkagong.be.domain.admin.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import kkagong.be.domain.admin.dto.request.AdminInquiryReassignmentRequest;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
@@ -14,8 +16,10 @@ import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -52,6 +56,15 @@ public class AdminInquiryController {
       @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") Long inquiryId) {
     // 운영 세션에 인증된 운영자를 최초 담당자로 지정한다.
     return ApiResponse.ok(adminInquiries.assignToSelf(inquiryId, operator.getOperatorId(), operator.getSessionVersion()));
+  }
+
+  @PatchMapping("/{inquiryId}/assignee")
+  public ApiResponse<AdminInquiryAssignmentResponse> reassign(
+      @AuthenticationPrincipal OperatorPrincipal administrator, @PathVariable("inquiryId") Long inquiryId,
+      @Valid @RequestBody AdminInquiryReassignmentRequest request) {
+    // 조치한 관리자는 운영 세션에서 확인하고, 요청에서 새 담당자와 필수 사유를 받는다.
+    return ApiResponse.ok(adminInquiries.reassign(inquiryId, administrator.getOperatorId(), administrator.getRole(),
+        administrator.getSessionVersion(), request.assigneeOperatorId(), request.reason()));
   }
 
   @GetMapping("/{inquiryId}/attachments/{attachmentId}")

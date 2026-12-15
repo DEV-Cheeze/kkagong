@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -19,6 +20,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayInputStream;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -599,8 +601,192 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_NOT_FOUND.getMessage()));
   }
 
+  @Test
+  @DisplayName("관리자 재배정 후 새 담당자만 상세와 첨부에 접근하고 실제 변경 한 건을 감사에 남긴다")
+  void reassignsInProgressInquiryAndTransfersAccess() throws Exception {
+    var author = signUp("문의 작성자");
+    String previousLogin = "inquiry-reassign-previous";
+    String nextLogin = "inquiry-reassign-next";
+    long previousId = registerManager(signUp("이전 담당자").id(), previousLogin);
+    long nextId = registerManager(signUp("새 담당자").id(), nextLogin);
+    long inquiryId = insertInquiry(author.id(), "담당자를 바꿀 문의", previousId, CREATED_AT);
+    var attachment = insertDownloadableAttachment(inquiryId);
+    var previous = login(previousLogin);
+    var next = login(nextLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long actorId = adminOperatorId();
+
+    mvc.perform(detail(previous, inquiryId)).andExpect(status().isOk());
+    mvc.perform(detail(next, inquiryId)).andExpect(status().isForbidden());
+
+    String reason = "담당 업무 변경";
+    var response = mvc.perform(reassign(admin, csrf, inquiryId, nextId, "  " + reason + "  ")).andReturn();
+    Instant changedAt = assertAssignmentResponse(response, inquiryId, nextId);
+
+    // 재배정 커밋 후 같은 운영 세션에서 상세와 첨부에 대한 권한이 바뀌었는지 확인한다.
+    mvc.perform(detail(previous, inquiryId)).andExpect(status().isForbidden());
+    mvc.perform(detail(next, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.assignee.operatorId").value(nextId))
+        .andExpect(jsonPath("$.data.assignedAt").value(changedAt.toString()));
+    mvc.perform(head(DOWNLOAD_PATH, inquiryId, attachment.id()).secure(true).session(previous))
+        .andExpect(status().isForbidden());
+    mvc.perform(head(DOWNLOAD_PATH, inquiryId, attachment.id()).secure(true).session(next))
+        .andExpect(status().isOk());
+    verifyNoInteractions(s3);
+
+    var retry = mvc.perform(reassign(admin, csrf, inquiryId, nextId, reason)).andReturn();
+    assertThat(assertAssignmentResponse(retry, inquiryId, nextId)).isEqualTo(changedAt);
+    assertThat(readAssignment(inquiryId)).isEqualTo(new StoredAssignment(InquiryStatus.IN_PROGRESS, nextId, changedAt));
+    assertThat(readReassignmentAudits(inquiryId))
+        .containsExactly(new StoredReassignmentAudit(actorId, previousId, nextId, reason, changedAt));
+  }
+
+  @Test
+  @DisplayName("재배정은 관리자만 가능하고 CSRF 토큰 누락과 불일치도 403을 반환한다")
+  void requiresAdministratorAndMatchingCsrfForReassignment() throws Exception {
+    var author = signUp("문의 작성자");
+    String managerLogin = "inquiry-reassign-acting-manager";
+    long managerId = registerManager(signUp("현재 담당자").id(), managerLogin);
+    long inquiryId = insertInquiry(author.id(), "재배정 권한 확인 문의", managerId, CREATED_AT);
+    var original = readAssignment(inquiryId);
+    var manager = login(managerLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    long targetId = adminOperatorId();
+    String reason = "인수인계";
+
+    mvc.perform(reassign(manager, readCsrf(manager), inquiryId, targetId, reason))
+        .andExpect(status().isForbidden());
+    readCsrf(admin);
+    mvc.perform(patchAssignee(admin, inquiryId, Map.of("assigneeOperatorId", targetId, "reason", reason)))
+        .andExpect(status().isForbidden());
+    mvc.perform(reassign(admin, readCsrf(manager), inquiryId, targetId, reason))
+        .andExpect(status().isForbidden());
+    assertThat(readAssignment(inquiryId)).isEqualTo(original);
+    assertThat(readReassignmentAudits(inquiryId)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("재배정 사유를 생략하거나 공백만 보내면 400을 반환한다")
+  void requiresReasonForReassignment() throws Exception {
+    var author = signUp("문의 작성자");
+    long previousId = registerManager(signUp("현재 담당자").id(), "inquiry-reassign-reason-manager");
+    long inquiryId = insertInquiry(author.id(), "재배정 사유 확인 문의", previousId, CREATED_AT);
+    var original = readAssignment(inquiryId);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long targetId = adminOperatorId();
+
+    mvc.perform(patchAssignee(admin, inquiryId, Map.of("assigneeOperatorId", targetId))
+            .header(csrf.name(), csrf.token()))
+        .andExpect(status().isBadRequest());
+    mvc.perform(reassign(admin, csrf, inquiryId, targetId, " \t "))
+        .andExpect(status().isBadRequest());
+    assertThat(readAssignment(inquiryId)).isEqualTo(original);
+    assertThat(readReassignmentAudits(inquiryId)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("접수 상태와 답변 완료 문의의 재배정은 409이며 없는 문의는 404다")
+  void restrictsReassignmentToInProgressInquiries() throws Exception {
+    var author = signUp("문의 작성자");
+    long previousId = registerManager(signUp("현재 담당자").id(), "inquiry-reassign-status-manager");
+    long received = insertInquiry(author.id(), "접수 상태 문의");
+    long answered = insertInquiry(author.id(), "답변 완료 문의", previousId, CREATED_AT);
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE inquiry SET status = 'ANSWERED', answered_at = ?, public_answer = ? WHERE id = ?
+        """, CREATED_AT.plusMinutes(2), "답변을 완료했습니다.", answered));
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long targetId = adminOperatorId();
+
+    for (long inquiryId : List.of(received, answered)) {
+      var original = readAssignment(inquiryId);
+      mvc.perform(reassign(admin, csrf, inquiryId, targetId, "담당 업무 변경"))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_REASSIGNMENT_CONFLICT.getMessage()));
+      assertThat(readAssignment(inquiryId)).isEqualTo(original);
+      assertThat(readReassignmentAudits(inquiryId)).isEmpty();
+    }
+    mvc.perform(reassign(admin, csrf, Long.MAX_VALUE, targetId, "담당 업무 변경"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_NOT_FOUND.getMessage()));
+  }
+
+  @Test
+  @DisplayName("비활성·미존재 운영자에게는 재배정할 수 없다")
+  void rejectsReassignmentToInactiveOrMissingOperator() throws Exception {
+    var author = signUp("문의 작성자");
+    long previousId = registerManager(signUp("현재 담당자").id(), "inquiry-reassign-active-manager");
+    long disabledId = registerManager(signUp("권한 회수 매니저").id(), "inquiry-reassign-disabled-manager");
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE operator_account SET enabled = false WHERE id = ?
+        """, disabledId));
+    long inquiryId = insertInquiry(author.id(), "담당자 활성 검증 문의", previousId, CREATED_AT);
+    var original = readAssignment(inquiryId);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+
+    for (long targetId : List.of(disabledId, Long.MAX_VALUE)) {
+      mvc.perform(reassign(admin, csrf, inquiryId, targetId, "담당 업무 변경"))
+          .andExpect(status().isNotFound())
+          .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_ASSIGNEE_NOT_FOUND.getMessage()));
+    }
+    assertThat(readAssignment(inquiryId)).isEqualTo(original);
+    assertThat(readReassignmentAudits(inquiryId)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("재배정 감사의 커밋이 실패하면 문의의 담당자와 배정 시각도 롤백된다")
+  void rollsBackReassignmentWhenAuditCannotCommit() throws Exception {
+    var author = signUp("문의 작성자");
+    long previousId = registerManager(signUp("현재 담당자").id(), "inquiry-reassign-rollback-manager");
+    long inquiryId = insertInquiry(author.id(), "감사 롤백 검증 문의", previousId, CREATED_AT);
+    var original = readAssignment(inquiryId);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long targetId = adminOperatorId();
+
+    transaction().executeWithoutResult(ignored -> {
+      // 문의 갱신과 감사 INSERT 이후 커밋에서만 실패하도록 비어 있는 테이블에 지연 FK를 건다.
+      jdbc.execute("CREATE TABLE reassignment_audit_test_inquiry (inquiry_id BIGINT PRIMARY KEY)");
+      jdbc.execute("""
+          ALTER TABLE inquiry_reassignment_audit ADD CONSTRAINT reject_test_reassignment_audit
+          FOREIGN KEY (inquiry_id) REFERENCES reassignment_audit_test_inquiry (inquiry_id)
+          DEFERRABLE INITIALLY DEFERRED NOT VALID
+          """);
+    });
+    try {
+      var result = mvc.perform(reassign(admin, csrf, inquiryId, targetId, "감사 커밋 실패"))
+          .andExpect(status().isInternalServerError()).andReturn();
+      assertThat(result.getResolvedException()).rootCause().isInstanceOfSatisfying(SQLException.class, failure -> {
+        assertThat(failure.getSQLState()).isEqualTo("23503");
+        assertThat(failure.getMessage()).contains("reject_test_reassignment_audit");
+      });
+      assertThat(readAssignment(inquiryId)).isEqualTo(original);
+      assertThat(readReassignmentAudits(inquiryId)).isEmpty();
+    } finally {
+      transaction().executeWithoutResult(ignored -> {
+        jdbc.execute("ALTER TABLE inquiry_reassignment_audit DROP CONSTRAINT reject_test_reassignment_audit");
+        jdbc.execute("DROP TABLE reassignment_audit_test_inquiry");
+      });
+    }
+  }
+
   private MockHttpServletRequestBuilder assignToSelf(MockHttpSession session, CsrfHeader csrf, long inquiryId) {
     return put(ASSIGNMENT_PATH, inquiryId).secure(true).session(session).header(csrf.name(), csrf.token());
+  }
+
+  private MockHttpServletRequestBuilder patchAssignee(MockHttpSession session, long inquiryId, Map<String, ?> body) {
+    return patch(ASSIGNMENT_PATH, inquiryId).secure(true).session(session).contentType(MediaType.APPLICATION_JSON)
+        .content(objectMapper.writeValueAsString(body));
+  }
+
+  private MockHttpServletRequestBuilder reassign(MockHttpSession session, CsrfHeader csrf, long inquiryId,
+      long assigneeOperatorId, String reason) {
+    return patchAssignee(session, inquiryId, Map.of("assigneeOperatorId", assigneeOperatorId, "reason", reason))
+        .header(csrf.name(), csrf.token());
   }
 
   private Instant assertAssignmentResponse(MvcResult result, long inquiryId, long operatorId) throws Exception {
@@ -620,6 +806,15 @@ class AdminInquiryPostgresIntegrationTest {
       return new StoredAssignment(InquiryStatus.valueOf(row.getString("status")),
           row.getObject("assignee_operator_id", Long.class), assignedAt == null ? null : assignedAt.toInstant());
     }, inquiryId);
+  }
+
+  private List<StoredReassignmentAudit> readReassignmentAudits(long inquiryId) {
+    return jdbc.query("""
+        SELECT actor_operator_id, previous_assignee_operator_id, new_assignee_operator_id, reason, created_at
+        FROM inquiry_reassignment_audit WHERE inquiry_id = ? ORDER BY id
+        """, (row, index) -> new StoredReassignmentAudit(row.getLong("actor_operator_id"),
+        row.getObject("previous_assignee_operator_id", Long.class), row.getLong("new_assignee_operator_id"),
+        row.getString("reason"), row.getObject("created_at", OffsetDateTime.class).toInstant()), inquiryId);
   }
 
   private long countRequestsWaitingForInquiryLock() {
@@ -781,5 +976,9 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   private record StoredAssignment(InquiryStatus status, Long assigneeOperatorId, Instant assignedAt) {
+  }
+
+  private record StoredReassignmentAudit(long actorOperatorId, Long previousAssigneeOperatorId,
+                                         long newAssigneeOperatorId, String reason, Instant changedAt) {
   }
 }
