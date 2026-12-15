@@ -22,6 +22,7 @@ public enum ErrorCode {
   INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."),
 
   //Business Error
+  INQUIRY_NOT_FOUND(HttpStatus.NOT_FOUND, "문의를 찾을 수 없습니다."),
   ADMIN_TARGET_GUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 게스트를 찾을 수 없습니다."),
   ADMIN_GUEST_ACCESS_IP_NOT_FOUND(HttpStatus.NOT_FOUND, "열람할 수 있는 접속 IP가 없습니다."),
   ADMIN_IP_BLOCK_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 IP 차단 규칙을 찾을 수 없습니다."),

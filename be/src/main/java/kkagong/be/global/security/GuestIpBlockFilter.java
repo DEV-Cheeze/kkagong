@@ -17,6 +17,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
@@ -34,6 +35,12 @@ public class GuestIpBlockFilter extends OncePerRequestFilter {
       .matcher(HttpMethod.DELETE, "/api/v1/guests/me");
   private static final RequestMatcher INQUIRY_SUBMISSION = PathPatternRequestMatcher.withDefaults()
       .matcher(HttpMethod.POST, "/api/v1/inquiries");
+  // 문의 목록과 상세의 조회 경로만 예외로 두어 첨부 경로에는 일반 차단을 적용한다.
+  static final RequestMatcher INQUIRY_READ = new OrRequestMatcher(
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/inquiries"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.HEAD, "/api/v1/inquiries"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/inquiries/{inquiryId}"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.HEAD, "/api/v1/inquiries/{inquiryId}"));
 
   private final ClientIpResolver clientIpResolver;
   private final Optional<IpBlockRepository> ipBlocks;
@@ -46,9 +53,9 @@ public class GuestIpBlockFilter extends OncePerRequestFilter {
     if (STOMP_HANDSHAKE.matches(request)) {
       return false;
     }
-    // 본인 자료 삭제와 문의 접수에는 뒤의 게스트 쿠키 인증을 적용한다.
+    // 본인 자료 삭제와 문의 접수·조회에는 뒤의 게스트 쿠키 인증을 적용한다.
     return ipBlocks.isEmpty() || !GUEST_API.matches(request)
-        || SELF_DELETION.matches(request) || INQUIRY_SUBMISSION.matches(request);
+        || SELF_DELETION.matches(request) || INQUIRY_SUBMISSION.matches(request) || INQUIRY_READ.matches(request);
   }
 
   @Override
