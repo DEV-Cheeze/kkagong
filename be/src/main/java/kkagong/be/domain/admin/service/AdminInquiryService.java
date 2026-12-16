@@ -52,16 +52,19 @@ public class AdminInquiryService {
   private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-  public AdminInquiryListResponse getInquiries(String title, String authorNickname, Long inquiryId, int page, int size) {
-    // 페이지 범위와 문의 번호를 검증한다.
-    if (page < 0 || size < 1 || size > MAX_PAGE_SIZE || (inquiryId != null && inquiryId < 1)) {
+  public AdminInquiryListResponse getInquiries(String title, String authorNickname, Long authorGuestId, Long inquiryId,
+      int page, int size) {
+    // 페이지 범위와 검색에 사용하는 식별자를 검증한다.
+    if (page < 0 || size < 1 || size > MAX_PAGE_SIZE
+        || (inquiryId != null && inquiryId < 1) || (authorGuestId != null && authorGuestId < 1)) {
       throw new ErrorException(ErrorCode.INVALID_REQUEST);
     }
 
     // 검색어의 앞뒤 공백을 제거하고 목록과 전체 건수를 같은 DB 스냅샷에서 읽는다.
     String titleKeyword = title == null ? "" : title.strip();
     String authorKeyword = authorNickname == null ? "" : authorNickname.strip();
-    var result = inquiryQueries.findInquiries(titleKeyword, authorKeyword, inquiryId, PageRequest.of(page, size));
+    var result = inquiryQueries.findInquiries(titleKeyword, authorKeyword, authorGuestId, inquiryId,
+        PageRequest.of(page, size));
     return new AdminInquiryListResponse(result.getContent(), result.getNumber(), result.getSize(),
         result.getTotalElements(), result.getTotalPages());
   }

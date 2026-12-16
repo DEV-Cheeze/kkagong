@@ -5,6 +5,7 @@ import static kkagong.be.domain.notification.enums.GuestNotificationType.SANCTIO
 import static kkagong.be.domain.notification.enums.GuestNotificationType.SANCTION_RELEASED;
 import static kkagong.be.domain.sanction.enums.GuestAccessScope.FULL_ACCESS;
 import static kkagong.be.domain.sanction.enums.GuestAccessScope.PRIVATE_STUDY;
+import static kkagong.be.domain.sanction.enums.GuestAccessScope.RESTRICTED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.awaitility.Awaitility.await;
@@ -122,7 +123,8 @@ class AdminGuestSanctionPostgresIntegrationTest {
   private static final String POSTGRES_USER = System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_USER", "postgres");
   private static final String POSTGRES_PASSWORD = System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
   private static final String SCHEMA = "admin_sanction_test_" + UUID.randomUUID().toString().replace("-", "");
-  private static final String PATH = "/api/v1/admin/guests/{guestId}/sanctions";
+  private static final String GUESTS_PATH = "/api/v1/admin/guests";
+  private static final String PATH = GUESTS_PATH + "/{guestId}/sanctions";
   private static final String RELEASE_PATH = PATH + "/{sanctionId}/release";
   private static final String HISTORY_PATH = "/api/v1/admin/sanctions/history";
   private static final String AUTH_PATH = "/api/v1/admin/auth";
@@ -215,6 +217,71 @@ class AdminGuestSanctionPostgresIntegrationTest {
     assertThat(readSanction(response.sanctionId())).isEqualTo(response);
     assertApplyAudit(response.sanctionId(), adminOperatorId(), OperatorRole.ADMIN);
     notifications.assertOnlyRecipient(SANCTION_APPLIED, response.sanctionId(), guestId);
+  }
+
+  @Test
+  @DisplayName("이용자 목록은 문의 여부와 가장 강한 유효 제한을 함께 필터링하고 전체 건수도 일치한다")
+  void filtersGuestListByInquiryAndEffectiveSanctionStatus() throws Exception {
+    long overlapping = signUp("목록필터 중첩");
+    long full = signUp("목록필터 전체");
+    long shared = signUp("목록필터 공동");
+    long ended = signUp("목록필터 만료");
+    long warning = signUp("목록필터 경고");
+    long noInquiry = signUp("목록필터 미문의");
+    var now = APPLIED_AT.atOffset(ZoneOffset.UTC);
+    var earlier = now.minusMinutes(1);
+
+    transaction().executeWithoutResult(ignored -> {
+      jdbc.update("""
+          INSERT INTO inquiry (guest_id, title, body)
+          VALUES (?, '첫 문의', '본문'), (?, '둘째 문의', '본문'), (?, '문의', '본문'),
+                 (?, '문의', '본문'), (?, '문의', '본문')
+          """, overlapping, overlapping, full, shared, ended);
+      insertListSanction(overlapping, GuestSanctionType.FULL_SERVICE_RESTRICTION, earlier, null, null);
+      insertListSanction(overlapping, GuestSanctionType.SHARED_ROOM_RESTRICTION, earlier, null, null);
+      insertListSanction(full, GuestSanctionType.FULL_SERVICE_RESTRICTION, earlier, now.plusHours(1), null);
+      insertListSanction(shared, GuestSanctionType.SHARED_ROOM_RESTRICTION, earlier, null, null);
+      // 정확히 만료 시각에 도달한 제한과 이미 해제된 제한은 유효 범위 계산에서 제외한다.
+      insertListSanction(ended, GuestSanctionType.FULL_SERVICE_RESTRICTION, earlier, now, null);
+      insertListSanction(ended, GuestSanctionType.SHARED_ROOM_RESTRICTION, earlier, null, now);
+      insertListSanction(warning, GuestSanctionType.WARNING, earlier, null, null);
+      insertListSanction(noInquiry, GuestSanctionType.FULL_SERVICE_RESTRICTION, earlier, null, null);
+    });
+    var admin = login(ADMIN_LOGIN_ID);
+
+    // 문의나 제한이 여러 건이어도 두 페이지에 대상 게스트가 각각 한 번만 나온다.
+    mvc.perform(filteredGuests(admin, true, RESTRICTED).param("size", "1"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(2))
+        .andExpect(jsonPath("$.data.totalPages").value(2))
+        .andExpect(jsonPath("$.data.guests[0].guestId").value(full));
+    mvc.perform(filteredGuests(admin, true, RESTRICTED).param("size", "1").param("page", "1"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(2))
+        .andExpect(jsonPath("$.data.guests[0].guestId").value(overlapping));
+    mvc.perform(filteredGuests(admin, true, PRIVATE_STUDY))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.data.guests[0].guestId").value(shared));
+    mvc.perform(filteredGuests(admin, true, FULL_ACCESS).param("guestId", Long.toString(ended)))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.data.guests[0].guestId").value(ended));
+    mvc.perform(filteredGuests(admin, false, FULL_ACCESS))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.data.guests[0].guestId").value(warning));
+    mvc.perform(filteredGuests(admin, false, RESTRICTED))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.data.guests[0].guestId").value(noInquiry));
+  }
+
+  private MockHttpServletRequestBuilder filteredGuests(MockHttpSession admin, boolean hasInquiry, GuestAccessScope scope) {
+    return get(GUESTS_PATH).secure(true).session(admin).param("nickname", "목록필터")
+        .param("hasInquiry", Boolean.toString(hasInquiry)).param("sanctionStatus", scope.name());
+  }
+
+  private void insertListSanction(long guestId, GuestSanctionType type, OffsetDateTime appliedAt,
+      OffsetDateTime expiresAt, OffsetDateTime releasedAt) {
+    jdbc.update("""
+        INSERT INTO guest_sanction (guest_id, type, applied_at, expires_at, released_at, release_observed_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, guestId, type.name(), appliedAt, expiresAt, releasedAt, releasedAt);
   }
 
   @ParameterizedTest
