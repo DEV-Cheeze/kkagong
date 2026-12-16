@@ -26,6 +26,14 @@ public class GuestSanctionExpirationScheduler {
       initialDelayString = "${kkagong.sanction.expiration-notification-interval-ms:60000}",
       scheduler = "guestSanctionExpirationTaskScheduler")
   public void notifyExpiredRestrictions() {
+    // 커밋 직후 판정이 중단된 수동 해제는 다음 배치에서 이어 처리한다.
+    for (long guestId : sanctions.findGuestIdsWithPendingManualReleases(BATCH)) {
+      try {
+        releaseNotifier.processPendingManualReleases(guestId);
+      } catch (RuntimeException failure) {
+        log.warn("수동 제재 해제 알림 판정 실패. guestId={}", guestId, failure);
+      }
+    }
     var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     for (var expiration : sanctions.findDueExpirations(now, BATCH)) {
       // 게스트·만료 시각별로 커밋한다. 판정 실패는 다음 배치 대상에 남긴다.

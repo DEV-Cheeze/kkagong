@@ -6,6 +6,8 @@ import static kkagong.be.domain.notification.enums.GuestNotificationType.SANCTIO
 import static kkagong.be.domain.sanction.enums.GuestAccessScope.FULL_ACCESS;
 import static kkagong.be.domain.sanction.enums.GuestAccessScope.PRIVATE_STUDY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -31,6 +33,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionHistoryResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionHistoryResponse.AuditItem;
@@ -100,6 +105,7 @@ import tools.jackson.databind.ObjectMapper;
     "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.guest.access-ip-cleanup-cron=-",
     "kkagong.admin.moderation-audit-cleanup-cron=-",
+    "kkagong.notification.expiration-cleanup-cron=-",
     "kkagong.sanction.expiration-notification-interval-ms=3600000"
 })
 @AutoConfigureMockMvc
@@ -410,6 +416,60 @@ class AdminGuestSanctionPostgresIntegrationTest {
     releaseSanction(admin, csrf, guestId, shared);
     assertReleaseNotification(guestId, shared, FULL_ACCESS, RELEASED_AT);
     assertThat(releaseNotificationSources(guestId)).containsExactly(secondFull, shared);
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = GuestSanctionType.class, names = {"SHARED_ROOM_RESTRICTION", "FULL_SERVICE_RESTRICTION"})
+  @DisplayName("수동 해제 커밋 전에 다른 제한이 만료되면 커밋 후 복구된 범위를 한 번만 알린다")
+  void notifiesActualAccessWhenAnotherRestrictionExpiresBeforeManualReleaseCommits(GuestSanctionType expiringType)
+      throws Exception {
+    var guest = signUpGuest("해제 경합 대상");
+    long guestId = guest.guestId();
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long manual = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.FULL_SERVICE_RESTRICTION, null, null)).sanctionId();
+    long automatic = createSanction(admin, csrf, guestId, sanctionBody(expiringType, EXPIRES_AT, null)).sanctionId();
+    notifications.assertOnlyRecipient(SANCTION_APPLIED, automatic, guestId);
+
+    var releaseWritten = new CompletableFuture<Integer>();
+    var allowCommit = new CountDownLatch(1);
+    Instant committedAt = EXPIRES_AT.plusSeconds(1);
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var release = executor.submit(() -> transaction().executeWithoutResult(ignored -> {
+        assertThatCode(() -> releaseSanction(admin, csrf, guestId, manual)).doesNotThrowAnyException();
+        // 서비스 호출은 끝났지만 바깥 트랜잭션의 게스트 행 잠금은 유지된다.
+        releaseWritten.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+        assertThatCode(() -> assertThat(allowCommit.await(15, SECONDS)).isTrue()).doesNotThrowAnyException();
+      }));
+      try {
+        int releaseBackend = releaseWritten.get(8, SECONDS);
+        doReturn(committedAt).when(sanctionTestClock).instant();
+        var expiration = executor.submit(expirationScheduler::notifyExpiredRestrictions);
+        // 만료 배치가 실행돼 수동 해제의 게스트 행 잠금을 실제로 기다리는지 확인한다.
+        await().atMost(Duration.ofSeconds(8)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid)))
+            """, Boolean.class, releaseBackend)));
+        mvc.perform(get(TIMER_PATH).secure(true).cookie(guest.cookie())).andExpect(status().isForbidden());
+        notifications.assertNoNotification(SANCTION_RELEASED, guestId);
+
+        allowCommit.countDown();
+        release.get(8, SECONDS);
+        expiration.get(8, SECONDS);
+      } finally {
+        allowCommit.countDown();
+      }
+    }
+
+    expirationScheduler.notifyExpiredRestrictions();
+    assertReleasedSanction(manual, RELEASED_AT);
+    assertReleaseNotification(guestId, manual, FULL_ACCESS, committedAt);
+    assertThat(releaseNotificationSources(guestId)).containsExactly(manual);
+    mvc.perform(get("/api/v1/notifications").secure(true).cookie(guest.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications[0].type").value(SANCTION_RELEASED.name()))
+        .andExpect(jsonPath("$.data.notifications[0].source.accessScopeAfterRelease").value(FULL_ACCESS.name()));
   }
 
   @Test

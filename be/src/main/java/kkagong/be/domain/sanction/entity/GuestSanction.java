@@ -62,6 +62,9 @@ public class GuestSanction {
   @Column(name = "released_at")
   private Instant releasedAt;
 
+  @Column(name = "release_observed_at")
+  private Instant releaseObservedAt;
+
   // 만료는 시각으로 판단한다. 이 값은 만료 알림을 이미 판정했는지만 표시한다.
   @Column(name = "expiration_checked", nullable = false)
   private boolean expirationChecked;
@@ -105,6 +108,10 @@ public class GuestSanction {
 
   public void markExpirationChecked() {
     expirationChecked = true;
+  }
+
+  public void observeManualRelease(Instant observedAt) {
+    releaseObservedAt = observedAt;
   }
 
   public void recordAccessScopeAfterRelease(GuestAccessScope accessScope) {

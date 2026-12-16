@@ -23,6 +23,7 @@ import kkagong.be.domain.sanction.entity.GuestSanction;
 import kkagong.be.domain.sanction.entity.GuestSanctionAudit;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
 import kkagong.be.domain.sanction.event.FullServiceRestrictionApplied;
+import kkagong.be.domain.sanction.event.GuestSanctionManuallyReleased;
 import kkagong.be.domain.sanction.event.RoomKickApplied;
 import kkagong.be.domain.sanction.event.SharedRoomRestrictionApplied;
 import kkagong.be.domain.sanction.repository.GuestSanctionAuditRepository;
@@ -91,6 +92,8 @@ public class AdminGuestSanctionService {
     if (!targetExists) {
       throw new ErrorException(ErrorCode.ADMIN_TARGET_GUEST_NOT_FOUND);
     }
+    // 뒤따르는 조치를 적용하기 전에 이미 커밋된 수동 해제의 이용 범위를 확정한다.
+    releaseNotifier.observePendingManualReleasesUnderGuestLock(guestId);
 
     // 강제 퇴장은 현재 좌석의 참여 ID를 저장해 이후 집행에서 같은 배정을 식별할 수 있게 한다.
     UUID targetParticipationId = request.type() == GuestSanctionType.ROOM_KICK
@@ -146,6 +149,7 @@ public class AdminGuestSanctionService {
     var sanction = sanctions.findByGuestIdAndSanctionIdForUpdate(guestId, sanctionId)
         .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_SANCTION_NOT_FOUND));
     var operator = requireCurrentOperator(operatorId, operatorRole, sessionVersion);
+    releaseNotifier.observePendingManualReleasesUnderGuestLock(guestId);
 
     // 행 잠금을 획득한 뒤의 시각으로 제한 유형·만료·기존 해제 여부를 검증한다.
     Instant releasedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -156,7 +160,8 @@ public class AdminGuestSanctionService {
     // 변경 감지로 저장하는 해제 시각과 해제 감사 이력은 함께 커밋된다.
     sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
         GuestSanctionAudit.Action.RELEASE, request.reason(), releasedAt));
-    releaseNotifier.recordManualRelease(guestId, sanction);
+    // 해제 알림의 이용 범위는 커밋이 성공한 뒤 확인한다.
+    events.publishEvent(new GuestSanctionManuallyReleased(guestId));
 
     // 이후 접근은 남은 유효한 제한으로 판단한다. 일시정지된 타이머는 사용자의 재개 요청을 기다린다.
     return new AdminGuestSanctionReleaseResponse(sanctionId, guestId, sanction.getType(), releasedAt);
