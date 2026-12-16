@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.controller;
 
 import jakarta.validation.Valid;
+import kkagong.be.domain.admin.dto.request.AdminGuestDeletionRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestIpRevealRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestNicknameRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestNicknameResetRequest;
@@ -14,6 +15,7 @@ import kkagong.be.domain.admin.dto.response.AdminGuestNicknameResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestRetentionResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionReleaseResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionResponse;
+import kkagong.be.domain.admin.service.AdminGuestDeletionService;
 import kkagong.be.domain.admin.service.AdminGuestSanctionService;
 import kkagong.be.domain.admin.service.AdminGuestService;
 import kkagong.be.domain.admin.service.GuestAccessIpRevealService;
@@ -26,6 +28,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -42,6 +45,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminGuestController {
 
   private final AdminGuestService adminGuests;
+  private final AdminGuestDeletionService guestDeletion;
   private final GuestRetentionService guestRetention;
   private final GuestNicknameService guestNicknames;
   private final GuestAccessIpRevealService guestAccessIps;
@@ -61,6 +65,15 @@ public class AdminGuestController {
   public ApiResponse<AdminGuestDetailResponse> getGuestDetail(@PathVariable("guestId") Long guestId) {
     // 관리자 세션으로 확인한 요청에 해당 게스트의 상세 정보를 반환한다.
     return ApiResponse.ok(adminGuests.getGuestDetail(guestId));
+  }
+
+  @DeleteMapping("/{guestId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void deleteGuest(@AuthenticationPrincipal OperatorPrincipal administrator,
+      @PathVariable("guestId") long guestId, @Valid @RequestBody AdminGuestDeletionRequest request) {
+    // 인증된 관리자와 검증한 사유로 삭제를 수행하고, 삭제·감사가 커밋된 후 204를 반환한다.
+    guestDeletion.deleteGuest(guestId, administrator.getOperatorId(), administrator.getRole(),
+        administrator.getSessionVersion(), request.reason());
   }
 
   @PostMapping("/{guestId}/last-access-ip/reveal")
