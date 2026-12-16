@@ -263,6 +263,30 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("작성자 ID로 동명이인을 구분하고 기존 문의 검색 조건과 함께 적용한다")
+  void filtersInquiriesByAuthorGuestIdEvenWhenNicknamesMatch() throws Exception {
+    String nickname = "같은 닉네임";
+    var author = signUp(nickname);
+    var namesake = signUp(nickname);
+    long first = insertInquiry(author.id(), "타이머 문의");
+    long second = insertInquiry(author.id(), "휴식 문의");
+    long namesakeInquiry = insertInquiry(namesake.id(), "타이머 문의");
+    var admin = login(ADMIN_LOGIN_ID);
+    String guestId = Long.toString(author.id());
+
+    assertInquiryIds(list(admin).param("authorNickname", nickname), namesakeInquiry, second, first);
+    assertInquiryIds(list(admin).param("guestId", guestId).param("size", "1"), second)
+        .andExpect(jsonPath("$.data.totalElements").value(2));
+    assertInquiryIds(list(admin).param("guestId", guestId).param("size", "1").param("page", "1"), first)
+        .andExpect(jsonPath("$.data.totalElements").value(2));
+    assertInquiryIds(list(admin).param("guestId", guestId).param("authorNickname", nickname)
+        .param("title", "타이머").param("inquiryId", Long.toString(first)), first)
+        .andExpect(jsonPath("$.data.inquiries[0].author.guestId").value(author.id()));
+    assertInquiryIds(list(admin).param("guestId", guestId).param("inquiryId", Long.toString(namesakeInquiry)))
+        .andExpect(jsonPath("$.data.totalElements").value(0));
+  }
+
+  @Test
   @DisplayName("목록을 ID 내림차순으로 페이지 처리하고 검색에 맞는 문의만 전체 건수에 포함한다")
   void paginatesFilteredInquiriesByDescendingId() throws Exception {
     var author = signUp("페이지 작성자");
@@ -1488,6 +1512,8 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.inquiries[0].author.guestId").value(active.id()));
     assertInquiryIds(list(admin).param("authorNickname", nickname), activeInquiry)
         .andExpect(jsonPath("$.data.inquiries[0].author.nickname").value(nickname));
+    assertInquiryIds(list(admin).param("guestId", Long.toString(deleted.id())))
+        .andExpect(jsonPath("$.data.totalElements").value(0));
     assertInquiryIds(list(admin).param("title", title).param("size", "1").param("page", "1"))
         .andExpect(jsonPath("$.data.totalElements").value(1));
   }

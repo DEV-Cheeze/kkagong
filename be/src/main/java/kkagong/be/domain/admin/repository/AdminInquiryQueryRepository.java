@@ -46,9 +46,10 @@ public class AdminInquiryQueryRepository {
       LEFT JOIN guest assignee_guest ON assignee_guest.guest_id = assignee.guest_id
       """;
 
-  // 삭제된 작성자의 제목·닉네임은 검색 대상에서 빼고 문의 번호로는 사건을 찾을 수 있게 한다.
+  // 삭제된 작성자는 ID·닉네임 검색에서 제외하고, 문의 번호는 계정 삭제 이후에도 검색할 수 있게 한다.
   private static final String SEARCH_CONDITIONS = """
       WHERE i.id = COALESCE(:inquiryId, i.id)
+        AND (:authorGuestId IS NULL OR i.guest_id = :authorGuestId)
         AND (:title = '' OR (i.guest_id IS NOT NULL AND POSITION(LOWER(:title) IN LOWER(i.title)) > 0))
         AND (:authorNickname = '' OR (i.guest_id IS NOT NULL
           AND POSITION(LOWER(:authorNickname) IN LOWER(author.nickname)) > 0))
@@ -57,10 +58,12 @@ public class AdminInquiryQueryRepository {
   private final NamedParameterJdbcTemplate jdbc;
   private final Clock clock;
 
-  public Page<InquiryItem> findInquiries(String title, String authorNickname, Long inquiryId, Pageable pageable) {
+  public Page<InquiryItem> findInquiries(String title, String authorNickname, Long authorGuestId, Long inquiryId,
+      Pageable pageable) {
     var parameters = new MapSqlParameterSource()
         .addValue("title", title)
         .addValue("authorNickname", authorNickname)
+        .addValue("authorGuestId", authorGuestId, Types.BIGINT)
         .addValue("inquiryId", inquiryId, Types.BIGINT)
         .addValue("limit", pageable.getPageSize())
         .addValue("offset", pageable.getOffset());

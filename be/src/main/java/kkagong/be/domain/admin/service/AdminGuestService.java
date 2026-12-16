@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestListResponse;
@@ -12,6 +13,7 @@ import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
 import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
 import kkagong.be.domain.room.service.RoomService;
+import kkagong.be.domain.sanction.enums.GuestAccessScope;
 import kkagong.be.domain.timer.service.TimerService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -34,8 +36,9 @@ public class AdminGuestService {
   private final Clock clock;
   private final Optional<GuestLastAccessIpRepository> lastAccessIps;
 
-  @Transactional(readOnly = true)
-  public AdminGuestListResponse getGuests(String nickname, Long guestId, int page, int size) {
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  public AdminGuestListResponse getGuests(String nickname, Long guestId, Boolean hasInquiry,
+      GuestAccessScope sanctionStatus, int page, int size) {
     // 페이지 범위와 JPA가 지원하는 오프셋을 확인한다.
     if (page < 0 || size < 1 || size > MAX_PAGE_SIZE || (long) page * size > Integer.MAX_VALUE) {
       throw new ErrorException(ErrorCode.INVALID_REQUEST);
@@ -43,7 +46,10 @@ public class AdminGuestService {
 
     // 닉네임은 앞뒤 공백을 제거한 뒤 부분 검색하고, ID는 입력된 값과 정확히 일치시킨다.
     String keyword = nickname == null ? "" : nickname.strip();
-    var result = guests.findGuests(keyword, guestId, PageRequest.of(page, size))
+    // 목록과 전체 건수는 같은 조회 시각과 스냅샷으로 제한 상태를 판단한다.
+    var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    var result = guests.findGuests(keyword, guestId, hasInquiry, sanctionStatus == null ? null : sanctionStatus.name(),
+        now, PageRequest.of(page, size))
         .map(row -> new GuestItem(row.getGuestId(), row.getNickname(), roleOf(row),
             row.getCreatedAt(), row.getLastSeenAt(), row.getExpiresAt()));
 

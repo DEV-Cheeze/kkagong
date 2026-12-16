@@ -21,6 +21,7 @@ import kkagong.be.domain.admin.service.AdminGuestService;
 import kkagong.be.domain.admin.service.GuestAccessIpRevealService;
 import kkagong.be.domain.admin.service.GuestNicknameService;
 import kkagong.be.domain.admin.service.GuestRetentionService;
+import kkagong.be.domain.sanction.enums.GuestAccessScope;
 import kkagong.be.global.response.ApiResponse;
 import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
@@ -55,10 +56,12 @@ public class AdminGuestController {
   public ApiResponse<AdminGuestListResponse> getGuests(
       @RequestParam(name = "nickname", required = false) String nickname,
       @RequestParam(name = "guestId", required = false) Long guestId,
+      @RequestParam(name = "hasInquiry", required = false) Boolean hasInquiry,
+      @RequestParam(name = "sanctionStatus", required = false) GuestAccessScope sanctionStatus,
       @RequestParam(name = "page", defaultValue = "0") int page,
       @RequestParam(name = "size", defaultValue = "20") int size) {
     // 관리자에게 검색 조건에 해당하는 목록과 페이지 정보를 함께 반환한다.
-    return ApiResponse.ok(adminGuests.getGuests(nickname, guestId, page, size));
+    return ApiResponse.ok(adminGuests.getGuests(nickname, guestId, hasInquiry, sanctionStatus, page, size));
   }
 
   @GetMapping("/{guestId}")
