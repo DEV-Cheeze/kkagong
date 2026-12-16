@@ -1,18 +1,22 @@
 package kkagong.be.domain.admin.controller;
 
 import jakarta.validation.Valid;
+import kkagong.be.domain.admin.dto.request.AdminEvidenceRetentionProposalRequest;
 import kkagong.be.domain.admin.dto.request.AdminReportResolveRequest;
 import kkagong.be.domain.admin.dto.request.AdminReportReviewRequest;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionProposalResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportResolutionResponse;
+import kkagong.be.domain.admin.service.AdminEvidenceRetentionService;
 import kkagong.be.domain.admin.service.AdminReportService;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.global.response.ApiResponse;
 import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -22,6 +26,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -30,6 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminReportController {
 
   private final AdminReportService adminReports;
+  private final AdminEvidenceRetentionService evidenceRetentions;
 
   @GetMapping
   public ApiResponse<AdminReportListResponse> getReports(
@@ -72,5 +78,15 @@ public class AdminReportController {
     // 운영 세션의 운영자와 요청한 결과 유형을 넘기고 저장된 확정 결과를 반환한다.
     return ApiResponse.ok(adminReports.resolve(reportId, operator.getOperatorId(), operator.getSessionVersion(),
         request.resultType()));
+  }
+
+  @PostMapping("/{reportId}/retention-proposals")
+  @ResponseStatus(HttpStatus.CREATED)
+  public ApiResponse<AdminEvidenceRetentionProposalResponse> proposeRetention(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("reportId") long reportId,
+      @Valid @RequestBody AdminEvidenceRetentionProposalRequest request) {
+    // 운영 세션으로 확인한 매니저와 필수 사유로 신고 원문의 보관 제안을 생성한다.
+    return ApiResponse.create(evidenceRetentions.proposeReport(reportId, operator.getOperatorId(),
+        operator.getSessionVersion(), request.reason()));
   }
 }

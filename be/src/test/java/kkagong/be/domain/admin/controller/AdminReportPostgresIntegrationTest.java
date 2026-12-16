@@ -2,6 +2,7 @@ package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
@@ -81,6 +82,7 @@ class AdminReportPostgresIntegrationTest {
   private static final String ASSIGNMENT_PATH = DETAIL_PATH + "/assignee";
   private static final String REVIEW_PATH = DETAIL_PATH + "/review";
   private static final String RESOLUTION_PATH = DETAIL_PATH + "/resolve";
+  private static final String RETENTION_PROPOSAL_PATH = DETAIL_PATH + "/retention-proposals";
   private static final String SANCTIONS_PATH = "/api/v1/admin/guests/{guestId}/sanctions";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "report-initial-admin";
@@ -693,6 +695,91 @@ class AdminReportPostgresIntegrationTest {
     mvc.perform(resolveReport(admin, readCsrf(admin), Long.MAX_VALUE, ReportResultType.NO_ACTION))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_NOT_FOUND.getMessage()));
+  }
+
+  @Test
+  @DisplayName("담당 매니저의 신고 원문 보관 제안은 201로 저장되고 중복 요청은 409다")
+  void createsReportRetentionProposalAndRejectsDuplicate() throws Exception {
+    long reportId = insertReport(signUp("신고 대상"), INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.RECEIVED, CREATED_AT);
+    String managerLogin = "report-retention-proposer";
+    long managerId = registerManager(managerLogin);
+    var manager = login(managerLogin);
+    var csrf = readCsrf(manager);
+    mvc.perform(assignToSelf(manager, csrf, reportId)).andExpect(status().isOk());
+    String reason = "신고 원문을 처리 근거로 보관";
+
+    var response = mvc.perform(retentionProposal(manager, csrf, reportId, Map.of("reason", " " + reason + " ")))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.code").value(201))
+        .andExpect(jsonPath("$.data.decision").value("PROPOSED"))
+        .andExpect(jsonPath("$.data.retentionId").isNumber())
+        .andReturn().getResponse();
+    var data = objectMapper.readTree(response.getContentAsByteArray()).path("data");
+    long retentionId = data.path("retentionId").asLong();
+    var proposedAt = Instant.parse(data.path("proposedAt").asString());
+    assertThat(jdbc.query("""
+        SELECT inquiry_id, report_id, inquiry_attachment_id, proposed_by_operator_id, proposal_reason,
+            proposed_at, decision, decided_by_operator_id, decision_reason, decided_at, purge_at
+        FROM case_evidence_retention WHERE id = ?
+        """, (row, index) -> tuple(row.getObject(1, Long.class), row.getObject(2, Long.class),
+        row.getObject(3, Long.class), row.getLong(4), row.getString(5),
+        row.getObject(6, OffsetDateTime.class).toInstant(), row.getString(7),
+        row.getObject(8, Long.class), row.getString(9), row.getObject(10), row.getObject(11)), retentionId))
+        .containsExactly(tuple(null, reportId, null, managerId, reason, proposedAt, "PROPOSED",
+            null, null, null, null));
+
+    // 같은 자료의 다음 요청은 기존 제안의 사유와 시각까지 보존한다.
+    String proposalsQuery = "SELECT * FROM case_evidence_retention ORDER BY id";
+    var beforeDuplicate = jdbc.queryForList(proposalsQuery);
+    assertThat(beforeDuplicate).hasSize(1);
+    mvc.perform(retentionProposal(manager, csrf, reportId, Map.of("reason", "새로 보낸 사유")))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_PROPOSAL_EXISTS.getMessage()));
+    assertThat(jdbc.queryForList(proposalsQuery)).isEqualTo(beforeDuplicate);
+    assertThat(readAssignment(reportId).status()).isEqualTo(ReportStatus.UNDER_REVIEW);
+  }
+
+  @Test
+  @DisplayName("신고 원문 제안은 현재 담당 매니저의 유효한 CSRF와 사유를 요구한다")
+  void validatesReportRetentionProposals() throws Exception {
+    long targetId = signUp("신고 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME, ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    long adminReportId = insertReport(targetId, INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.UNDER_REVIEW, CREATED_AT);
+    String managerLogin = "report-retention-owner";
+    String otherLogin = "report-retention-other";
+    registerManager(managerLogin);
+    registerManager(otherLogin);
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    mvc.perform(assignToSelf(manager, managerCsrf, reportId)).andExpect(status().isOk());
+    var otherManager = login(otherLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    var body = Map.of("reason", "신고 원문 보관 제안");
+
+    mvc.perform(retentionProposal(admin, adminCsrf, adminReportId, body)).andExpect(status().isForbidden());
+    mvc.perform(retentionProposal(otherManager, readCsrf(otherManager), reportId, body))
+        .andExpect(status().isForbidden());
+    mvc.perform(retentionProposal(manager, reportId, body)).andExpect(status().isForbidden());
+    mvc.perform(retentionProposal(manager, adminCsrf, reportId, body)).andExpect(status().isForbidden());
+
+    List<Map<String, String>> invalidBodies = List.of(Map.of(), Map.of("reason", " \t "));
+    for (var invalidBody : invalidBodies) {
+      mvc.perform(retentionProposal(manager, managerCsrf, reportId, invalidBody)).andExpect(status().isBadRequest());
+    }
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_retention", Long.class)).isZero();
+  }
+
+  private MockHttpServletRequestBuilder retentionProposal(MockHttpSession session, long reportId, Map<String, ?> body) {
+    return post(RETENTION_PROPOSAL_PATH, reportId).secure(true).session(session)
+        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body));
+  }
+
+  private MockHttpServletRequestBuilder retentionProposal(MockHttpSession session, CsrfHeader csrf, long reportId,
+      Map<String, ?> body) {
+    return retentionProposal(session, reportId, body).header(csrf.name(), csrf.token());
   }
 
   private long signUp(String nickname) {

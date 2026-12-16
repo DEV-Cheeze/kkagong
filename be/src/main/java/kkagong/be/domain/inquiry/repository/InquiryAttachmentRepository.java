@@ -13,6 +13,9 @@ public interface InquiryAttachmentRepository extends JpaRepository<InquiryAttach
   List<InquiryAttachment> findAllByInquiry_InquiryIdAndInquiry_Guest_GuestIdOrderByAttachmentOrder(
       Long inquiryId, Long guestId);
 
+  // 문의의 현재 담당자를 확인한 뒤 그 문의에 속한 파일만 제안 대상으로 조회한다.
+  Optional<InquiryAttachment> findByInquiry_InquiryIdAndAttachmentId(Long inquiryId, Long attachmentId);
+
   // 본인 문의에 속하는 첨부인지 한 번의 조회에서 확인한다.
   @Query("""
       SELECT a

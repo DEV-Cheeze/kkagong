@@ -2,6 +2,7 @@ package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.times;
@@ -107,6 +108,8 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String ANSWER_DRAFT_PATH = PATH + "/{inquiryId}/answer-draft";
   private static final String INTERNAL_MEMO_PATH = PATH + "/{inquiryId}/internal-memo";
   private static final String ANSWER_CONFIRMATION_PATH = PATH + "/{inquiryId}/answer/confirm";
+  private static final String RETENTION_PROPOSAL_PATH = PATH + "/%d/retention-proposals";
+  private static final String ATTACHMENT_RETENTION_PROPOSAL_PATH = PATH + "/%d/attachments/%d/retention-proposals";
   private static final String GUEST_DETAIL_PATH = "/api/v1/inquiries/{inquiryId}";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "inquiry-initial-admin";
@@ -1077,6 +1080,138 @@ class AdminInquiryPostgresIntegrationTest {
     var storedAssignment = readAssignment(inquiryId);
     assertThat(storedAssignment.assigneeOperatorId()).isEqualTo(nextId);
     assertThat(storedAssignment.status()).isEqualTo(InquiryStatus.ANSWERED);
+  }
+
+  @Test
+  @DisplayName("담당 매니저가 문의 원문과 첨부 두 파일을 각각 제안하면 201이고 중복은 409다")
+  void createsIndependentRetentionProposalsForInquiryAndAttachments() throws Exception {
+    long authorId = signUp("문의 작성자").id();
+    String managerLogin = "inquiry-retention-proposer";
+    long managerId = registerManager(signUp("보관 제안 담당").id(), managerLogin);
+    long inquiryId = insertInquiry(authorId, "보관 제안 대상 문의", managerId, CREATED_AT);
+    long firstAttachmentId = insertDownloadableAttachment(inquiryId).id();
+    long secondAttachmentId = insertAttachment(inquiryId, 2, "추가 화면.png",
+        MediaType.IMAGE_PNG_VALUE, DOWNLOAD_BYTES.length).id();
+    var manager = login(managerLogin);
+    var csrf = readCsrf(manager);
+    String inquiryPath = RETENTION_PROPOSAL_PATH.formatted(inquiryId);
+    String firstAttachmentPath = ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, firstAttachmentId);
+    String secondAttachmentPath = ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, secondAttachmentId);
+
+    // 원문과 두 파일을 개별 요청으로 제안하고 각 응답이 가리키는 DB 행을 확인한다.
+    String inquiryReason = "답변 근거를 확인하기 위한 원문";
+    var inquiryResult = mvc.perform(retentionProposal(manager, csrf, inquiryPath,
+        Map.of("reason", " " + inquiryReason + " "))).andReturn();
+    assertStoredRetentionProposal(inquiryResult, inquiryId, null, managerId, inquiryReason);
+
+    String firstReason = "최초 오류 화면 확인";
+    var firstResult = mvc.perform(retentionProposal(manager, csrf, firstAttachmentPath,
+        Map.of("reason", firstReason))).andReturn();
+    assertStoredRetentionProposal(firstResult, null, firstAttachmentId, managerId, firstReason);
+
+    String secondReason = "재접속 이후 화면 확인";
+    var secondResult = mvc.perform(retentionProposal(manager, csrf, secondAttachmentPath,
+        Map.of("reason", secondReason))).andReturn();
+    assertStoredRetentionProposal(secondResult, null, secondAttachmentId, managerId, secondReason);
+
+    String proposalsQuery = "SELECT * FROM case_evidence_retention ORDER BY id";
+    var beforeDuplicates = jdbc.queryForList(proposalsQuery);
+    assertThat(beforeDuplicates).hasSize(3);
+    for (String path : List.of(inquiryPath, firstAttachmentPath, secondAttachmentPath)) {
+      mvc.perform(retentionProposal(manager, csrf, path, Map.of("reason", "새로 보낸 사유")))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_PROPOSAL_EXISTS.getMessage()));
+    }
+    assertThat(jdbc.queryForList(proposalsQuery)).isEqualTo(beforeDuplicates);
+    assertThat(readAssignment(inquiryId).status()).isEqualTo(InquiryStatus.IN_PROGRESS);
+  }
+
+  @Test
+  @DisplayName("문의와 첨부 제안은 담당 매니저·유효한 CSRF·비어 있지 않은 사유를 요구한다")
+  void validatesInquiryAndAttachmentRetentionProposals() throws Exception {
+    long authorId = signUp("문의 작성자").id();
+    String managerLogin = "inquiry-retention-owner";
+    String otherLogin = "inquiry-retention-other";
+    long managerId = registerManager(signUp("현재 담당자").id(), managerLogin);
+    registerManager(signUp("비담당 매니저").id(), otherLogin);
+    long inquiryId = insertInquiry(authorId, "매니저 담당 문의", managerId, CREATED_AT);
+    long attachmentId = insertDownloadableAttachment(inquiryId).id();
+    long adminInquiryId = insertInquiry(authorId, "관리자 담당 문의", adminOperatorId(), CREATED_AT);
+    long adminAttachmentId = insertDownloadableAttachment(adminInquiryId).id();
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    var other = login(otherLogin);
+    var otherCsrf = readCsrf(other);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    var body = Map.of("reason", "처리 근거를 보관하기 위한 제안");
+
+    // 담당 관리자의 요청으로 제안의 매니저 권한 조건을 검증한다.
+    for (String path : List.of(RETENTION_PROPOSAL_PATH.formatted(adminInquiryId),
+        ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(adminInquiryId, adminAttachmentId))) {
+      mvc.perform(retentionProposal(admin, adminCsrf, path, body)).andExpect(status().isForbidden());
+    }
+    List<Map<String, String>> invalidBodies = List.of(Map.of(), Map.of("reason", " \t "));
+    for (String path : List.of(RETENTION_PROPOSAL_PATH.formatted(inquiryId),
+        ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, attachmentId))) {
+      mvc.perform(retentionProposal(other, otherCsrf, path, body)).andExpect(status().isForbidden());
+      mvc.perform(retentionProposal(manager, path, body)).andExpect(status().isForbidden());
+      mvc.perform(retentionProposal(manager, adminCsrf, path, body)).andExpect(status().isForbidden());
+      for (var invalidBody : invalidBodies) {
+        mvc.perform(retentionProposal(manager, managerCsrf, path, invalidBody)).andExpect(status().isBadRequest());
+      }
+    }
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_retention", Long.class)).isZero();
+  }
+
+  @Test
+  @DisplayName("같은 매니저가 담당해도 다른 문의의 첨부를 지정하면 404이고 제안이 저장되지 않는다")
+  void rejectsRetentionProposalForAttachmentOfAnotherInquiry() throws Exception {
+    long authorId = signUp("문의 작성자").id();
+    String managerLogin = "inquiry-retention-attachment-owner";
+    long managerId = registerManager(signUp("현재 담당자").id(), managerLogin);
+    long inquiryId = insertInquiry(authorId, "보관 제안 대상 문의", managerId, CREATED_AT);
+    long otherInquiryId = insertInquiry(authorId, "첨부가 있는 다른 문의", managerId, CREATED_AT);
+    long attachmentId = insertDownloadableAttachment(otherInquiryId).id();
+    var manager = login(managerLogin);
+    var csrf = readCsrf(manager);
+
+    mvc.perform(retentionProposal(manager, csrf, ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, attachmentId),
+            Map.of("reason", "문의에 속한 파일 확인")))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_ATTACHMENT_NOT_FOUND.getMessage()));
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_retention", Long.class)).isZero();
+  }
+
+  private MockHttpServletRequestBuilder retentionProposal(MockHttpSession session, String path, Map<String, ?> body) {
+    return post(path).secure(true).session(session).contentType(MediaType.APPLICATION_JSON)
+        .content(objectMapper.writeValueAsString(body));
+  }
+
+  private MockHttpServletRequestBuilder retentionProposal(MockHttpSession session, CsrfHeader csrf, String path,
+      Map<String, ?> body) {
+    return retentionProposal(session, path, body).header(csrf.name(), csrf.token());
+  }
+
+  private void assertStoredRetentionProposal(MvcResult result, Long inquiryId, Long attachmentId, long managerId,
+      String reason) throws Exception {
+    status().isCreated().match(result);
+    jsonPath("$.code").value(201).match(result);
+    jsonPath("$.data.decision").value("PROPOSED").match(result);
+    jsonPath("$.data.retentionId").isNumber().match(result);
+    var data = objectMapper.readTree(result.getResponse().getContentAsByteArray()).path("data");
+    var proposedAt = Instant.parse(data.path("proposedAt").asString());
+    assertThat(jdbc.query("""
+        SELECT inquiry_id, report_id, inquiry_attachment_id, proposed_by_operator_id, proposal_reason,
+            proposed_at, decision, decided_by_operator_id, decision_reason, decided_at, purge_at
+        FROM case_evidence_retention WHERE id = ?
+        """, (row, index) -> tuple(row.getObject(1, Long.class), row.getObject(2, Long.class),
+        row.getObject(3, Long.class), row.getLong(4), row.getString(5),
+        row.getObject(6, OffsetDateTime.class).toInstant(), row.getString(7),
+        row.getObject(8, Long.class), row.getString(9), row.getObject(10), row.getObject(11)),
+        data.path("retentionId").asLong()))
+        .containsExactly(tuple(inquiryId, null, attachmentId, managerId, reason, proposedAt, "PROPOSED",
+            null, null, null, null));
   }
 
   private MockHttpServletRequestBuilder assignToSelf(MockHttpSession session, CsrfHeader csrf, long inquiryId) {
