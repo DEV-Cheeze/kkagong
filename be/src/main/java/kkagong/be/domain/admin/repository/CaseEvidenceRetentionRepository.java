@@ -1,17 +1,41 @@
 package kkagong.be.domain.admin.repository;
 
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.inquiry.entity.Inquiry;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface CaseEvidenceRetentionRepository extends JpaRepository<CaseEvidenceRetention, Long> {
+
+  String AVAILABLE_PROPOSALS = """
+      FROM CaseEvidenceRetention retention
+      LEFT JOIN retention.inquiry inquiry
+      LEFT JOIN retention.report report
+      LEFT JOIN retention.inquiryAttachment attachment
+      LEFT JOIN attachment.inquiry attachmentInquiry
+      WHERE retention.decision = :decision
+        AND inquiry.originalPurgedAt IS NULL AND report.originalPurgedAt IS NULL
+        AND attachment.purgeStartedAt IS NULL
+      """;
+
+  // 승인·반려할 수 있는 자료의 식별자만 읽고 원문과 첨부 내용은 조회하지 않는다.
+  @Query(value = """
+      SELECT retention.retentionId AS retentionId, retention.proposalReason AS proposalReason,
+          retention.proposedAt AS proposedAt, COALESCE(inquiry.inquiryId, attachmentInquiry.inquiryId) AS inquiryId,
+          report.reportId AS reportId, attachment.attachmentId AS attachmentId
+      """ + AVAILABLE_PROPOSALS + """
+      ORDER BY retention.proposedAt DESC, retention.retentionId DESC
+      """, countQuery = "SELECT COUNT(retention)\n" + AVAILABLE_PROPOSALS)
+  Page<ProposalRow> findAvailableProposals(@Param("decision") Decision decision, Pageable pageable);
 
   // 원문과 첨부에 등록된 제안은 자료 ID 단위로 확인한다.
   boolean existsByInquiry_InquiryId(Long inquiryId);
@@ -50,6 +74,21 @@ public interface CaseEvidenceRetentionRepository extends JpaRepository<CaseEvide
   Optional<CaseEvidenceRetention> findByInquiry_InquiryIdAndDecision(long inquiryId, Decision decision);
 
   Optional<CaseEvidenceRetention> findByInquiryAttachment_AttachmentIdAndDecision(long attachmentId, Decision decision);
+
+  interface ProposalRow {
+
+    long getRetentionId();
+
+    String getProposalReason();
+
+    Instant getProposedAt();
+
+    Long getInquiryId();
+
+    Long getReportId();
+
+    Long getAttachmentId();
+  }
 
   interface CaseReference {
 

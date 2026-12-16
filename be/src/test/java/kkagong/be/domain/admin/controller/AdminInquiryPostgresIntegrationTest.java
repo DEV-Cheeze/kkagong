@@ -1,6 +1,9 @@
 package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ATTACHMENT;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ORIGINAL;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.REPORT_ORIGINAL;
 import static kkagong.be.domain.notification.enums.GuestNotificationType.INQUIRY_ANSWERED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
@@ -19,7 +22,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,6 +42,9 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionListResponse;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionListResponse.Proposal;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionListResponse.Target;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
@@ -73,6 +81,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -127,7 +136,8 @@ class AdminInquiryPostgresIntegrationTest {
   private static final String ANSWER_CONFIRMATION_PATH = PATH + "/{inquiryId}/answer/confirm";
   private static final String RETENTION_PROPOSAL_PATH = PATH + "/%d/retention-proposals";
   private static final String ATTACHMENT_RETENTION_PROPOSAL_PATH = PATH + "/%d/attachments/%d/retention-proposals";
-  private static final String RETENTION_DECISION_PATH = "/api/v1/admin/retention-proposals/{retentionId}/decision";
+  private static final String RETENTION_LIST_PATH = "/api/v1/admin/retention-proposals";
+  private static final String RETENTION_DECISION_PATH = RETENTION_LIST_PATH + "/{retentionId}/decision";
   private static final String GUEST_DETAIL_PATH = "/api/v1/inquiries/{inquiryId}";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "inquiry-initial-admin";
@@ -198,8 +208,11 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   @BeforeEach
-  void clearInquiries() {
-    transaction().executeWithoutResult(ignored -> jdbc.update("DELETE FROM inquiry"));
+  void clearCases() {
+    transaction().executeWithoutResult(ignored -> {
+      jdbc.update("DELETE FROM inquiry");
+      jdbc.update("DELETE FROM report");
+    });
   }
 
   @AfterAll
@@ -1232,6 +1245,81 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("보관 제안 목록 GET과 HEAD는 인증된 관리자에게만 허용한다")
+  void requiresAdministratorToReadPendingRetentionProposals() throws Exception {
+    String managerLogin = "retention-list-manager";
+    registerManager(signUp("보관 제안 담당").id(), managerLogin);
+    var manager = login(managerLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.HEAD)) {
+      mvc.perform(request(method, RETENTION_LIST_PATH).secure(true)).andExpect(status().isUnauthorized());
+      mvc.perform(request(method, RETENTION_LIST_PATH).secure(true).session(manager)).andExpect(status().isForbidden());
+      mvc.perform(request(method, RETENTION_LIST_PATH).secure(true).session(admin)).andExpect(status().isOk());
+    }
+    mvc.perform(get(RETENTION_LIST_PATH).secure(true).session(admin).param("size", "101"))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  @DisplayName("관리자 보관 제안 목록은 결정 대기 중인 문의·첨부·신고를 최신순으로 반환한다")
+  void listsOnlyAvailablePendingRetentionProposals() throws Exception {
+    String managerLogin = "retention-list-proposer";
+    long managerId = registerManager(signUp("보관 제안 담당").id(), managerLogin);
+    long authorId = signUp("자료 작성자").id();
+    long inquiryId = insertInquiry(authorId, "보관 검토 문의", managerId, CREATED_AT);
+    long attachmentId = insertDownloadableAttachment(inquiryId).id();
+    long decidedFileId = insertAttachment(inquiryId, 2, "승인.png", MediaType.IMAGE_PNG_VALUE, DOWNLOAD_BYTES.length).id();
+    long rejectedFileId = insertAttachment(inquiryId, 3, "반려.png", MediaType.IMAGE_PNG_VALUE, DOWNLOAD_BYTES.length).id();
+    long purgedInquiryId = insertInquiry(authorId, "파기될 문의", managerId, CREATED_AT);
+    long reportTargetId = signUp("신고 대상").id();
+    long reportId = transaction().execute(ignored -> jdbc.queryForObject("""
+        INSERT INTO report (reporter_guest_id, target_guest_id, assignee_operator_id, type, status,
+            occurred_at, target_nickname, assigned_at)
+        VALUES (?, ?, ?, 'BUG_ABUSE', 'UNDER_REVIEW', ?, '신고 대상', ?) RETURNING id
+        """, Long.class, authorId, reportTargetId, managerId, CREATED_AT, CREATED_AT));
+    var manager = login(managerLogin);
+    var csrf = readCsrf(manager);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+
+    String inquiryReason = "답변 근거인 문의 원문";
+    String attachmentReason = "재현 화면 보관";
+    String reportReason = "신고 판단 근거 보관";
+    long inquiryProposal = createRetentionProposal(manager, csrf, RETENTION_PROPOSAL_PATH.formatted(inquiryId), inquiryReason);
+    long attachmentProposal = createRetentionProposal(manager, csrf,
+        ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, attachmentId), attachmentReason);
+    long reportProposal = createRetentionProposal(manager, csrf,
+        "/api/v1/admin/reports/" + reportId + "/retention-proposals", reportReason);
+    long approvedProposal = createRetentionProposal(manager, csrf,
+        ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, decidedFileId));
+    long rejectedProposal = createRetentionProposal(manager, csrf,
+        ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, rejectedFileId));
+    createRetentionProposal(manager, csrf, RETENTION_PROPOSAL_PATH.formatted(purgedInquiryId));
+    mvc.perform(decideRetention(admin, adminCsrf, approvedProposal, Decision.APPROVED, "필수 자료")).andExpect(status().isOk());
+    mvc.perform(decideRetention(admin, adminCsrf, rejectedProposal, Decision.REJECTED, "중복 자료")).andExpect(status().isOk());
+
+    // 제안 ID와 시각 순서를 다르게 두고, 시각이 같을 때는 더 큰 ID가 먼저 오는지 검증한다.
+    var newest = CREATED_AT.plusHours(1);
+    transaction().executeWithoutResult(ignored -> {
+      jdbc.update("UPDATE case_evidence_retention SET proposed_at = ? WHERE id IN (?, ?)",
+          newest, inquiryProposal, attachmentProposal);
+      jdbc.update("UPDATE case_evidence_retention SET proposed_at = ? WHERE id = ?", CREATED_AT, reportProposal);
+      jdbc.update("""
+          UPDATE inquiry SET status = 'ANSWERED', guest_id = NULL, title = NULL, body = NULL,
+              answered_at = ?, original_purged_at = ? WHERE id = ?
+          """, newest, newest, purgedInquiryId);
+    });
+
+    assertThat(readPendingRetentions(admin, 0, 2)).isEqualTo(new AdminEvidenceRetentionListResponse(List.of(
+        new Proposal(attachmentProposal, new Target(INQUIRY_ATTACHMENT, inquiryId, attachmentId), attachmentReason, newest.toInstant()),
+        new Proposal(inquiryProposal, new Target(INQUIRY_ORIGINAL, inquiryId, inquiryId), inquiryReason, newest.toInstant())
+    ), 0, 2, 3, 2));
+    assertThat(readPendingRetentions(admin, 1, 2)).isEqualTo(new AdminEvidenceRetentionListResponse(List.of(
+        new Proposal(reportProposal, new Target(REPORT_ORIGINAL, reportId, reportId), reportReason, CREATED_AT.toInstant())
+    ), 1, 2, 3, 2));
+  }
+
+  @Test
   @DisplayName("문의와 첨부 제안은 담당 매니저·유효한 CSRF·비어 있지 않은 사유를 요구한다")
   void validatesInquiryAndAttachmentRetentionProposals() throws Exception {
     long authorId = signUp("문의 작성자").id();
@@ -1527,9 +1615,22 @@ class AdminInquiryPostgresIntegrationTest {
   }
 
   private long createRetentionProposal(MockHttpSession session, CsrfHeader csrf, String path) throws Exception {
-    var response = mvc.perform(retentionProposal(session, csrf, path, Map.of("reason", "사건 처리 근거를 확인하기 위한 제안")))
+    return createRetentionProposal(session, csrf, path, "사건 처리 근거를 확인하기 위한 제안");
+  }
+
+  private long createRetentionProposal(MockHttpSession session, CsrfHeader csrf, String path, String reason) throws Exception {
+    var response = mvc.perform(retentionProposal(session, csrf, path, Map.of("reason", reason)))
         .andExpect(status().isCreated()).andReturn().getResponse();
     return objectMapper.readTree(response.getContentAsByteArray()).path("data").path("retentionId").asLong();
+  }
+
+  private AdminEvidenceRetentionListResponse readPendingRetentions(MockHttpSession admin, int page, int size) throws Exception {
+    var response = mvc.perform(get(RETENTION_LIST_PATH).secure(true).session(admin)
+            .param("page", Integer.toString(page)).param("size", Integer.toString(size)))
+        .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andReturn().getResponse();
+    return objectMapper.treeToValue(objectMapper.readTree(response.getContentAsByteArray()).path("data"),
+        AdminEvidenceRetentionListResponse.class);
   }
 
   private MockHttpServletRequestBuilder retentionDecision(long retentionId, Map<String, ?> body) {
