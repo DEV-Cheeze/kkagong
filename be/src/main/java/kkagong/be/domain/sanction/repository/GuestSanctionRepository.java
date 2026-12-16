@@ -1,13 +1,21 @@
 package kkagong.be.domain.sanction.repository;
 
+import jakarta.persistence.LockModeType;
 import java.time.OffsetDateTime;
 import java.util.Optional;
 import kkagong.be.domain.sanction.entity.GuestSanction;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface GuestSanctionRepository extends JpaRepository<GuestSanction, Long> {
+
+  // 대상 게스트에 속한 조치 행을 잠가 같은 제한의 해제 요청을 직렬화한다.
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT s FROM GuestSanction s WHERE s.sanctionId = :sanctionId AND s.guest.guestId = :guestId")
+  Optional<GuestSanction> findByGuestIdAndSanctionIdForUpdate(@Param("guestId") long guestId,
+      @Param("sanctionId") long sanctionId);
 
   // 기간제와 무기한 제한 중 현재 효력이 있는 행이 하나라도 있으면 공동 카페 접근을 막는다.
   @Query(value = """

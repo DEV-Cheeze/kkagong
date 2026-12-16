@@ -5,12 +5,14 @@ import kkagong.be.domain.admin.dto.request.AdminGuestIpRevealRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestNicknameRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestNicknameResetRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestRetentionRequest;
+import kkagong.be.domain.admin.dto.request.AdminGuestSanctionReleaseRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestSanctionRequest;
 import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestIpRevealResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestListResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestNicknameResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestRetentionResponse;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionReleaseResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionResponse;
 import kkagong.be.domain.admin.service.AdminGuestSanctionService;
 import kkagong.be.domain.admin.service.AdminGuestService;
@@ -108,5 +110,14 @@ public class AdminGuestController {
     // 운영 세션에서 조치 실행자를 가져와 제재와 감사 이력이 함께 저장된 결과를 반환한다.
     return ApiResponse.create(guestSanctions.apply(guestId, operator.getOperatorId(), operator.getRole(),
         operator.getSessionVersion(), request));
+  }
+
+  @PostMapping("/{guestId}/sanctions/{sanctionId}/release")
+  public ApiResponse<AdminGuestSanctionReleaseResponse> releaseSanction(
+      @AuthenticationPrincipal OperatorPrincipal administrator, @PathVariable("guestId") long guestId,
+      @PathVariable("sanctionId") long sanctionId, @Valid @RequestBody AdminGuestSanctionReleaseRequest request) {
+    // 세션에서 운영자를 확인하고 해제와 감사 이력의 커밋이 완료된 결과를 반환한다.
+    return ApiResponse.ok(guestSanctions.release(guestId, sanctionId, administrator.getOperatorId(),
+        administrator.getRole(), administrator.getSessionVersion(), request));
   }
 }

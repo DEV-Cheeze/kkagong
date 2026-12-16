@@ -1,20 +1,30 @@
 package kkagong.be.domain.admin.controller;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import jakarta.servlet.http.Cookie;
+import java.lang.reflect.Type;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionReleaseResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionResponse;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
@@ -23,6 +33,7 @@ import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
+import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import org.junit.jupiter.api.AfterAll;
@@ -34,7 +45,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -42,19 +55,29 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.messaging.simp.stomp.StompFrameHandler;
+import org.springframework.messaging.simp.stomp.StompHeaders;
+import org.springframework.messaging.simp.stomp.StompSession;
+import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.WebSocketHttpHeaders;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.messaging.WebSocketStompClient;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
-@SpringBootTest(properties = {
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
+    "server.address=127.0.0.1",
     "spring.jpa.show-sql=false",
     "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.guest.access-ip-cleanup-cron=-"
@@ -69,12 +92,22 @@ class AdminGuestSanctionPostgresIntegrationTest {
   private static final String POSTGRES_PASSWORD = System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
   private static final String SCHEMA = "admin_sanction_test_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/admin/guests/{guestId}/sanctions";
+  private static final String RELEASE_PATH = PATH + "/{sanctionId}/release";
   private static final String AUTH_PATH = "/api/v1/admin/auth";
+  private static final String TIMER_PATH = "/api/v1/timer";
   private static final String ADMIN_LOGIN_ID = "sanction-initial-admin";
   private static final String OPERATOR_PASSWORD = "sanction-test-password";
   private static final String REASON = "공동 카페 이용 방해 확인";
+  private static final String RELEASE_REASON = "검토 결과 이용 제한 해제";
   private static final Instant APPLIED_AT = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusNanos(123_456_000);
   private static final Instant EXPIRES_AT = APPLIED_AT.plusSeconds(3600);
+  private static final Instant RELEASED_AT = APPLIED_AT.plusSeconds(60);
+
+  @LocalServerPort
+  private int port;
+
+  @MockitoSpyBean(name = "sanctionTestClock")
+  private Clock sanctionTestClock;
 
   @Autowired
   private MockMvc mvc;
@@ -287,9 +320,191 @@ class AdminGuestSanctionPostgresIntegrationTest {
     }
   }
 
+  @Test
+  @DisplayName("관리자와 유효한 CSRF 및 사유가 있어야 제재를 해제하고 감사 이력을 남긴다")
+  void requiresAdminCsrfAndReasonToReleaseSanction() throws Exception {
+    long guestId = signUp("해제 권한 대상");
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    var sanction = createSanction(admin, adminCsrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, null, null));
+    long sanctionId = sanction.sanctionId();
+    registerManager("sanction-release-manager");
+    var manager = login("sanction-release-manager");
+    var managerCsrf = readCsrf(manager);
+    var anonymous = new MockHttpSession();
+    var anonymousCsrf = readCsrf(anonymous);
+    var body = Map.of("reason", RELEASE_REASON);
+
+    mvc.perform(releaseRequest(anonymous, anonymousCsrf, guestId, sanctionId, body))
+        .andExpect(status().isUnauthorized());
+    mvc.perform(releaseRequest(manager, managerCsrf, guestId, sanctionId, body))
+        .andExpect(status().isForbidden());
+    mvc.perform(releaseRequest(admin, guestId, sanctionId, body))
+        .andExpect(status().isForbidden());
+    mvc.perform(releaseRequest(admin, managerCsrf, guestId, sanctionId, body))
+        .andExpect(status().isForbidden());
+    for (var invalidBody : List.of(Map.<String, String>of(), Map.of("reason", " \t "))) {
+      mvc.perform(releaseRequest(admin, adminCsrf, guestId, sanctionId, invalidBody))
+          .andExpect(status().isBadRequest());
+    }
+    assertThat(readReleasedAt(sanctionId)).isNull();
+    assertApplyAudit(sanctionId, adminOperatorId(), OperatorRole.ADMIN);
+
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+    var released = releaseSanction(admin, adminCsrf, guestId, sanctionId);
+    assertThat(released).isEqualTo(new AdminGuestSanctionReleaseResponse(
+        sanctionId, guestId, GuestSanctionType.SHARED_ROOM_RESTRICTION, RELEASED_AT));
+    assertReleasedSanction(sanctionId, RELEASED_AT);
+  }
+
+  @Test
+  @DisplayName("타인 제재는 404이고 만료된 제한과 중복 해제는 409다")
+  void rejectsReleaseForAnotherGuestAndInactiveSanctions() throws Exception {
+    long guestId = signUp("기간제 해제 대상");
+    long otherGuestId = signUp("다른 해제 대상");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    var timed = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, EXPIRES_AT, null));
+    var indefinite = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.FULL_SERVICE_RESTRICTION, null, null));
+    var warning = createSanction(admin, csrf, guestId, sanctionBody(GuestSanctionType.WARNING, null, null));
+    var body = Map.of("reason", RELEASE_REASON);
+
+    mvc.perform(releaseRequest(admin, csrf, otherGuestId, timed.sanctionId(), body))
+        .andExpect(status().isNotFound());
+    assertThat(readReleasedAt(timed.sanctionId())).isNull();
+
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+    releaseSanction(admin, csrf, guestId, indefinite.sanctionId());
+
+    doReturn(EXPIRES_AT).when(sanctionTestClock).instant();
+    for (long sanctionId : List.of(timed.sanctionId(), indefinite.sanctionId(), warning.sanctionId())) {
+      mvc.perform(releaseRequest(admin, csrf, guestId, sanctionId, body))
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.message").value(ErrorCode.GUEST_SANCTION_NOT_ACTIVE.getMessage()));
+    }
+    assertThat(readReleasedAt(timed.sanctionId())).isNull();
+    assertThat(readReleasedAt(warning.sanctionId())).isNull();
+    assertApplyAudit(timed.sanctionId(), adminOperatorId(), OperatorRole.ADMIN);
+    assertApplyAudit(warning.sanctionId(), adminOperatorId(), OperatorRole.ADMIN);
+    assertReleasedSanction(indefinite.sanctionId(), RELEASED_AT);
+  }
+
+  @Test
+  @DisplayName("해제 감사의 커밋이 실패하면 해제 시각도 롤백된다")
+  void rollsBackReleaseWhenAuditCannotCommit() throws Exception {
+    long guestId = signUp("해제 감사 검증");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    var sanction = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, EXPIRES_AT, null));
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+
+    transaction().executeWithoutResult(ignored -> {
+      // 기존 적용 감사는 보존하고 새 해제 감사가 들어간 트랜잭션만 커밋에서 실패시킨다.
+      jdbc.execute("CREATE TABLE release_audit_test_allowed (action VARCHAR(8) PRIMARY KEY)");
+      jdbc.update("INSERT INTO release_audit_test_allowed (action) VALUES ('APPLY')");
+      jdbc.execute("""
+          ALTER TABLE guest_sanction_audit ADD CONSTRAINT reject_test_release_audit
+          FOREIGN KEY (action) REFERENCES release_audit_test_allowed (action)
+          DEFERRABLE INITIALLY DEFERRED
+          """);
+    });
+    try {
+      var result = mvc.perform(releaseRequest(admin, csrf, guestId, sanction.sanctionId(),
+              Map.of("reason", RELEASE_REASON)))
+          .andExpect(status().isInternalServerError()).andReturn();
+      assertThat(result.getResolvedException()).rootCause().isInstanceOfSatisfying(SQLException.class, failure -> {
+        assertThat(failure.getSQLState()).isEqualTo("23503");
+        assertThat(failure.getMessage()).contains("reject_test_release_audit");
+      });
+      assertThat(readReleasedAt(sanction.sanctionId())).isNull();
+      assertApplyAudit(sanction.sanctionId(), adminOperatorId(), OperatorRole.ADMIN);
+    } finally {
+      transaction().executeWithoutResult(ignored -> {
+        jdbc.execute("ALTER TABLE guest_sanction_audit DROP CONSTRAINT reject_test_release_audit");
+        jdbc.execute("DROP TABLE release_audit_test_allowed");
+      });
+    }
+    releaseSanction(admin, csrf, guestId, sanction.sanctionId());
+    assertReleasedSanction(sanction.sanctionId(), RELEASED_AT);
+  }
+
+  @Test
+  @DisplayName("전체 제한을 해제해도 공동 카페 제한은 유지되고 타이머는 수동으로 재개한다")
+  void resumesTimerManuallyAfterFullServiceReleaseWhileSharedRoomRestrictionRemains() throws Exception {
+    GuestSession guest = signUpGuest("전체제재 해제");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    WebSocketStompClient stomp = new WebSocketStompClient(new StandardWebSocketClient());
+    try {
+      mvc.perform(post(TIMER_PATH + "/actions").secure(true).cookie(guest.cookie())
+              .contentType(MediaType.APPLICATION_JSON).content("""
+                  {"action":"START"}
+                  """))
+          .andExpect(status().isOk());
+      var running = readTimer(guest);
+      String intervalId = running.path("intervalId").asString();
+      Instant endsAt = Instant.parse(running.path("endsAt").asString());
+      createSanction(admin, csrf, guest.guestId(),
+          sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, null, null));
+      Instant suspendedAt = APPLIED_AT.plusSeconds(45);
+      doReturn(suspendedAt).when(sanctionTestClock).instant();
+      var full = createSanction(admin, csrf, guest.guestId(),
+          sanctionBody(GuestSanctionType.FULL_SERVICE_RESTRICTION, null, null));
+      mvc.perform(get(TIMER_PATH).secure(true).cookie(guest.cookie()))
+          .andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.data.reasonCode").value(ErrorCode.FULL_SERVICE_RESTRICTED.name()));
+
+      doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+      releaseSanction(admin, csrf, guest.guestId(), full.sanctionId());
+      var paused = readTimer(guest);
+      long remainingMs = Duration.between(suspendedAt, endsAt).toMillis();
+      assertThat(paused.path("status").asString()).isEqualTo("PAUSED");
+      assertThat(paused.path("intervalId").asString()).isEqualTo(intervalId);
+      assertThat(paused.path("remainingMs").asLong()).isEqualTo(remainingMs);
+      mvc.perform(get("/api/v1/todos").secure(true).cookie(guest.cookie()))
+          .andExpect(status().isOk());
+
+      StompSession tab = openGuestTab(stomp, guest);
+      try {
+        BlockingQueue<JsonNode> assignments = subscribe(tab, "/user/queue/room-assigned");
+        tab.send("/app/rooms/join", new byte[0]);
+        JsonNode denied = assignments.poll(5, SECONDS);
+        assertThat(denied).isNotNull();
+        assertThat(denied.path("code").asInt()).isEqualTo(403);
+        assertThat(denied.path("message").asString()).isEqualTo(ErrorCode.SHARED_ROOM_RESTRICTED.getMessage());
+        assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+
+        mvc.perform(post(TIMER_PATH + "/actions").secure(true).cookie(guest.cookie())
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                    {"action":"RESUME","intervalId":"%s"}
+                    """.formatted(intervalId)))
+            .andExpect(status().isOk());
+        var resumed = readTimer(guest);
+        assertThat(resumed.path("status").asString()).isEqualTo("RUNNING");
+        assertThat(resumed.path("intervalId").asString()).isEqualTo(intervalId);
+        assertThat(Instant.parse(resumed.path("endsAt").asString())).isEqualTo(RELEASED_AT.plusMillis(remainingMs));
+      } finally {
+        if (tab.isConnected()) {
+          tab.disconnect();
+        }
+      }
+    } finally {
+      stomp.stop();
+      mvc.perform(delete("/api/v1/guests/me").secure(true).cookie(guest.cookie()));
+    }
+  }
+
   private long signUp(String nickname) {
+    return signUpGuest(nickname).guestId();
+  }
+
+  private GuestSession signUpGuest(String nickname) {
     String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
-    return authService.validateToken(token);
+    return new GuestSession(authService.validateToken(token), new Cookie("guestId", token));
   }
 
   private long registerManager(String loginId) {
@@ -377,14 +592,83 @@ class AdminGuestSanctionPostgresIntegrationTest {
     }, sanctionId);
   }
 
+  private AdminGuestSanctionReleaseResponse releaseSanction(MockHttpSession session, CsrfHeader csrf, long guestId,
+      long sanctionId) throws Exception {
+    var response = mvc.perform(releaseRequest(session, csrf, guestId, sanctionId,
+            Map.of("reason", " " + RELEASE_REASON + " ")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(200))
+        .andReturn().getResponse();
+    return objectMapper.treeToValue(objectMapper.readTree(response.getContentAsByteArray()).path("data"),
+        AdminGuestSanctionReleaseResponse.class);
+  }
+
+  private MockHttpServletRequestBuilder releaseRequest(MockHttpSession session, long guestId, long sanctionId,
+      Map<String, ?> body) {
+    return post(RELEASE_PATH, guestId, sanctionId).secure(true).session(session)
+        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body));
+  }
+
+  private MockHttpServletRequestBuilder releaseRequest(MockHttpSession session, CsrfHeader csrf, long guestId,
+      long sanctionId, Map<String, ?> body) {
+    return releaseRequest(session, guestId, sanctionId, body).header(csrf.name(), csrf.token());
+  }
+
+  private Instant readReleasedAt(long sanctionId) {
+    var value = jdbc.queryForObject("SELECT released_at FROM guest_sanction WHERE id = ?", OffsetDateTime.class,
+        sanctionId);
+    return value == null ? null : value.toInstant();
+  }
+
   private void assertApplyAudit(long sanctionId, long operatorId, OperatorRole role) {
-    var audits = jdbc.query("""
+    assertThat(readAudits(sanctionId)).containsExactly(new StoredAudit(operatorId, role, "APPLY", REASON, APPLIED_AT));
+  }
+
+  private void assertReleasedSanction(long sanctionId, Instant releasedAt) {
+    long administratorId = adminOperatorId();
+    assertThat(readReleasedAt(sanctionId)).isEqualTo(releasedAt);
+    assertThat(readAudits(sanctionId)).containsExactly(
+        new StoredAudit(administratorId, OperatorRole.ADMIN, "APPLY", REASON, APPLIED_AT),
+        new StoredAudit(administratorId, OperatorRole.ADMIN, "RELEASE", RELEASE_REASON, releasedAt));
+  }
+
+  private List<StoredAudit> readAudits(long sanctionId) {
+    return jdbc.query("""
         SELECT actor_operator_id, actor_role, action, reason, created_at
         FROM guest_sanction_audit WHERE sanction_id = ?
+        ORDER BY id
         """, (row, index) -> new StoredAudit(row.getLong("actor_operator_id"),
         OperatorRole.valueOf(row.getString("actor_role")), row.getString("action"), row.getString("reason"),
         row.getObject("created_at", OffsetDateTime.class).toInstant()), sanctionId);
-    assertThat(audits).containsExactly(new StoredAudit(operatorId, role, "APPLY", REASON, APPLIED_AT));
+  }
+
+  private JsonNode readTimer(GuestSession guest) throws Exception {
+    var response = mvc.perform(get(TIMER_PATH).secure(true).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    return objectMapper.readTree(response.getContentAsByteArray()).path("data");
+  }
+
+  private StompSession openGuestTab(WebSocketStompClient stomp, GuestSession guest) throws Exception {
+    var headers = new WebSocketHttpHeaders();
+    headers.add("Cookie", guest.cookie().getName() + "=" + guest.cookie().getValue());
+    return stomp.connectAsync("ws://127.0.0.1:" + port + "/ws-stomp", headers, new StompHeaders(),
+        new StompSessionHandlerAdapter() {}).get(5, SECONDS);
+  }
+
+  private BlockingQueue<JsonNode> subscribe(StompSession tab, String destination) {
+    BlockingQueue<JsonNode> frames = new LinkedBlockingQueue<>();
+    tab.subscribe(destination, new StompFrameHandler() {
+      @Override
+      public Type getPayloadType(StompHeaders headers) {
+        return byte[].class;
+      }
+
+      @Override
+      public void handleFrame(StompHeaders headers, Object payload) {
+        frames.add(objectMapper.readTree((byte[]) payload));
+      }
+    });
+    return frames;
   }
 
   private void assertNoSanctionsOrAudits() {
@@ -411,6 +695,9 @@ class AdminGuestSanctionPostgresIntegrationTest {
   }
 
   private record CsrfHeader(String name, String token) {
+  }
+
+  private record GuestSession(long guestId, Cookie cookie) {
   }
 
   private record StoredAudit(long actorOperatorId, OperatorRole role, String action, String reason, Instant createdAt) {

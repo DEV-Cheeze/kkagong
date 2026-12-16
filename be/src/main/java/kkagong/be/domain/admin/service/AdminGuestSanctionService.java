@@ -4,7 +4,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import kkagong.be.domain.admin.dto.request.AdminGuestSanctionReleaseRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestSanctionRequest;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionReleaseResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionResponse;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
@@ -57,10 +59,7 @@ public class AdminGuestSanctionService {
         .orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
 
     // 잠금 대기 중 폐기된 운영 세션을 거부하고 잠근 신고의 최신 담당자와 대상을 검증한다.
-    var operator = operatorAccounts.findById(operatorId)
-        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion
-            && account.getRole() == operatorRole)
-        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+    var operator = requireCurrentOperator(operatorId, operatorRole, sessionVersion);
     validateLinkedReport(report, operator, guestId);
     if (!targetExists) {
       throw new ErrorException(ErrorCode.ADMIN_TARGET_GUEST_NOT_FOUND);
@@ -103,6 +102,38 @@ public class AdminGuestSanctionService {
     }
     return new AdminGuestSanctionResponse(sanction.getSanctionId(), guestId, request.reportId(),
         sanction.getType(), sanction.getAppliedAt(), sanction.getExpiresAt(), sanction.getTargetParticipationId());
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public AdminGuestSanctionReleaseResponse release(long guestId, long sanctionId, long operatorId,
+      OperatorRole operatorRole, long sessionVersion, AdminGuestSanctionReleaseRequest request) {
+    // 해제는 관리자에게만 허용하고, 잠금 대기가 끝난 뒤에도 현재 운영 세션인지 확인한다.
+    if (operatorRole != OperatorRole.ADMIN) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+    var sanction = sanctions.findByGuestIdAndSanctionIdForUpdate(guestId, sanctionId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_SANCTION_NOT_FOUND));
+    var operator = requireCurrentOperator(operatorId, operatorRole, sessionVersion);
+
+    // 행 잠금을 획득한 뒤의 시각으로 제한 유형·만료·기존 해제 여부를 검증한다.
+    Instant releasedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    if (!sanction.release(releasedAt)) {
+      throw new ErrorException(ErrorCode.GUEST_SANCTION_NOT_ACTIVE);
+    }
+
+    // 변경 감지로 저장하는 해제 시각과 해제 감사 이력은 함께 커밋된다.
+    sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
+        GuestSanctionAudit.Action.RELEASE, request.reason(), releasedAt));
+
+    // 이후 접근은 남은 유효한 제한으로 판단한다. 일시정지된 타이머는 사용자의 재개 요청을 기다린다.
+    return new AdminGuestSanctionReleaseResponse(sanctionId, guestId, sanction.getType(), releasedAt);
+  }
+
+  private OperatorAccount requireCurrentOperator(long operatorId, OperatorRole role, long sessionVersion) {
+    return operatorAccounts.findById(operatorId)
+        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion
+            && account.getRole() == role)
+        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
   }
 
   private void requireAllowedSanction(OperatorRole role, AdminGuestSanctionRequest request) {

@@ -106,6 +106,9 @@ public class AdminSecurityConfig {
             // 제재 적용은 운영 세션과 CSRF를 검증하고 서비스에서 역할과 신고 범위를 확인한다.
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/sanctions")
                 .hasAnyRole("ADMIN", "MANAGER")
+            // 제재 해제에는 운영 세션 CSRF 검증과 관리자 권한을 적용한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/sanctions/{sanctionId}/release")
+                .hasRole("ADMIN")
             // 문의 재배정과 게스트 변경 요청에는 운영 CSRF 검증과 관리자 역할을 적용한다.
             .requestMatchers(HttpMethod.PATCH, INQUIRY_ASSIGNEE_PATH, "/api/v1/admin/guests/{guestId}/role",
                 "/api/v1/admin/guests/{guestId}/retention",
