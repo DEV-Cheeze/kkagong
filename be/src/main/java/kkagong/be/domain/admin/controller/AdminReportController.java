@@ -1,9 +1,12 @@
 package kkagong.be.domain.admin.controller;
 
+import jakarta.validation.Valid;
+import kkagong.be.domain.admin.dto.request.AdminReportResolveRequest;
 import kkagong.be.domain.admin.dto.request.AdminReportReviewRequest;
 import kkagong.be.domain.admin.dto.response.AdminReportAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
+import kkagong.be.domain.admin.dto.response.AdminReportResolutionResponse;
 import kkagong.be.domain.admin.service.AdminReportService;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
@@ -14,6 +17,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -60,5 +64,13 @@ public class AdminReportController {
     // 인증된 운영자와 요청에 포함된 검토 필드를 서비스로 넘긴다.
     adminReports.updateReview(reportId, operator.getOperatorId(), operator.getSessionVersion(), request);
     return ApiResponse.ok_noContent();
+  }
+
+  @PostMapping("/{reportId}/resolve")
+  public ApiResponse<AdminReportResolutionResponse> resolve(@AuthenticationPrincipal OperatorPrincipal operator,
+      @PathVariable("reportId") long reportId, @Valid @RequestBody AdminReportResolveRequest request) {
+    // 운영 세션의 운영자와 요청한 결과 유형을 넘기고 저장된 확정 결과를 반환한다.
+    return ApiResponse.ok(adminReports.resolve(reportId, operator.getOperatorId(), operator.getSessionVersion(),
+        request.resultType()));
   }
 }

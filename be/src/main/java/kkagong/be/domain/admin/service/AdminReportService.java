@@ -8,11 +8,13 @@ import kkagong.be.domain.admin.dto.response.AdminReportAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse.CurrentTarget;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
+import kkagong.be.domain.admin.dto.response.AdminReportResolutionResponse;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.report.entity.Report;
+import kkagong.be.domain.report.enums.ReportResultType;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.domain.report.repository.ReportRepository;
@@ -94,8 +96,21 @@ public class AdminReportService {
     report.updateReview(operator, internalReview, publicResult);
   }
 
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public AdminReportResolutionResponse resolve(long reportId, long operatorId, long sessionVersion,
+      ReportResultType resultType) {
+    // 검토 저장과 같은 신고 행을 잠근 뒤 최신 내용과 운영 세션을 확인한다.
+    var report = lockReport(reportId);
+    var operator = requireSessionOperator(operatorId, sessionVersion);
+
+    // 최초 응답과 재요청의 시각을 일치시키기 위해 PostgreSQL과 같은 정밀도로 저장한다.
+    report.resolve(operator, resultType, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    return new AdminReportResolutionResponse(report.getReportId(), report.getStatus(), report.getResultType(),
+        report.getPublicResult(), report.getResolvedAt());
+  }
+
   private Report lockReport(long reportId) {
-    // 배정과 검토 저장에 같은 행 잠금을 사용하고 트랜잭션이 끝날 때까지 유지한다.
+    // 배정·검토 저장·결과 확정에 같은 행 잠금을 사용하고 트랜잭션이 끝날 때까지 유지한다.
     return reports.findByIdForUpdate(reportId).orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
   }
 

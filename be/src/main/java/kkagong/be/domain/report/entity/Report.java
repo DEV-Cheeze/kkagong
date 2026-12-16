@@ -128,10 +128,7 @@ public class Report extends BaseEntity {
   }
 
   public void updateReview(OperatorAccount operator, String internalReview, String publicResult) {
-    // 관리자와 매니저 모두 현재 담당자인 경우에만 검토 내용을 수정할 수 있다.
-    if (!isAssignedTo(operator)) {
-      throw new ErrorException(ErrorCode.FORBIDDEN);
-    }
+    requireAssignee(operator);
     if (status != ReportStatus.UNDER_REVIEW) {
       throw new ErrorException(ErrorCode.REPORT_REVIEW_CONFLICT);
     }
@@ -139,6 +136,35 @@ public class Report extends BaseEntity {
     // 내부 판단과 결과 문구를 저장하고 검토 중 상태를 유지한다.
     this.internalReview = internalReview;
     this.publicResult = publicResult;
+  }
+
+  public void resolve(OperatorAccount operator, ReportResultType requestedResult, Instant resolvedAt) {
+    requireAssignee(operator);
+
+    // 조치 적용은 UC-22에서 확정된 조치를 신고에 연결할 수 있을 때 허용한다.
+    if (requestedResult != ReportResultType.NO_ACTION) {
+      throw new ErrorException(ErrorCode.REPORT_RESOLUTION_ACTION_REQUIRED);
+    }
+
+    // 같은 결과의 재요청은 이미 확정된 결과와 시각을 그대로 사용한다.
+    if (status == ReportStatus.RESOLVED && resultType == requestedResult) {
+      return;
+    }
+    if (status != ReportStatus.UNDER_REVIEW) {
+      throw new ErrorException(ErrorCode.REPORT_RESOLUTION_CONFLICT);
+    }
+
+    // 저장한 검토 내용과 결과 문구를 유지하면서 결과 유형과 완료 시각을 함께 확정한다.
+    this.resolvedAt = Objects.requireNonNull(resolvedAt);
+    this.resultType = requestedResult;
+    this.status = ReportStatus.RESOLVED;
+  }
+
+  private void requireAssignee(OperatorAccount operator) {
+    // 관리자와 매니저 모두 현재 담당자인 경우에만 검토와 확정을 진행할 수 있다.
+    if (!isAssignedTo(operator)) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
   }
 
   private boolean isAssignedTo(OperatorAccount operator) {
