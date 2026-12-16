@@ -35,17 +35,17 @@ public interface CaseEvidenceRetentionRepository extends JpaRepository<CaseEvide
   @Query("SELECT retention FROM CaseEvidenceRetention retention WHERE retention.retentionId = :retentionId")
   Optional<CaseEvidenceRetention> findByIdForUpdate(@Param("retentionId") long retentionId);
 
-  // 문의 종결 시 원문과 해당 문의의 첨부 중 기한을 기다리는 자료를 함께 찾는다.
+  // 승인된 문의 원문과 첨부를 읽어 완료 시 기한을 채우고 원문 열람 여부를 확인한다.
   @Query("""
       SELECT retention FROM CaseEvidenceRetention retention
       LEFT JOIN retention.inquiryAttachment attachment
       WHERE (retention.inquiry = :inquiry OR attachment.inquiry = :inquiry)
-        AND retention.decision = :decision AND retention.purgeAt IS NULL
+        AND retention.decision = :decision
       """)
-  List<CaseEvidenceRetention> findInquiryRetentionsWithoutDeadline(@Param("inquiry") Inquiry inquiry,
+  List<CaseEvidenceRetention> findInquiryRetentions(@Param("inquiry") Inquiry inquiry,
       @Param("decision") Decision decision);
 
-  Optional<CaseEvidenceRetention> findByReport_ReportIdAndDecisionAndPurgeAtIsNull(long reportId, Decision decision);
+  Optional<CaseEvidenceRetention> findByReport_ReportIdAndDecision(long reportId, Decision decision);
 
   interface CaseReference {
 

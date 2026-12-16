@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -22,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayInputStream;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -40,6 +42,7 @@ import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.FocusSettlementService;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.inquiry.enums.InquiryStatus;
@@ -74,6 +77,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
@@ -139,6 +143,9 @@ class AdminInquiryPostgresIntegrationTest {
   private GuestService guestService;
 
   @Autowired
+  private GuestDeletionService guestDeletionService;
+
+  @Autowired
   private AuthService authService;
 
   @Autowired
@@ -161,6 +168,9 @@ class AdminInquiryPostgresIntegrationTest {
 
   @MockitoBean(name = "inquiryS3Client", enforceOverride = true)
   private S3Client s3;
+
+  @MockitoSpyBean(name = "clock")
+  private Clock clock;
 
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
@@ -1280,6 +1290,144 @@ class AdminInquiryPostgresIntegrationTest {
       mvc.perform(decideRetention(admin, adminCsrf, retentionId, decision, " \t ")).andExpect(status().isBadRequest());
     }
     assertThat(jdbc.queryForMap(proposalQuery, retentionId)).isEqualTo(original);
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Decision.class, names = {"APPROVED", "REJECTED"})
+  @DisplayName("삭제 계정의 완료 문의는 현재 담당자와 관리자에게 승인 원문·첨부만 파기 기한 직전까지 제공한다")
+  void limitsInquiryEvidenceAndDownloadsToApprovedMaterialBeforePurgeAt(Decision originalDecision) throws Exception {
+    var author = signUp("보관 문의 작성자");
+    String previousLogin = "inquiry-retained-previous-" + originalDecision.name();
+    String currentLogin = "inquiry-retained-current-" + originalDecision.name();
+    long previousId = registerManager(signUp("이전 담당자").id(), previousLogin);
+    long currentId = registerManager(signUp("현재 담당자").id(), currentLogin);
+    String title = "보관 원문과 첨부를 검증할 문의";
+    long inquiryId = insertInquiry(author.id(), title, previousId, CREATED_AT);
+    var approvedFile = insertDownloadableAttachment(inquiryId);
+    var rejectedFile = insertAttachment(inquiryId, 2, "반려 화면.png", MediaType.IMAGE_PNG_VALUE, DOWNLOAD_BYTES.length);
+    var previous = login(previousLogin);
+    var previousCsrf = readCsrf(previous);
+    var current = login(currentLogin);
+    var currentCsrf = readCsrf(current);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+
+    doReturn(CREATED_AT.plusMinutes(1).toInstant()).when(clock).instant();
+    long originalRetention = createRetentionProposal(previous, previousCsrf, RETENTION_PROPOSAL_PATH.formatted(inquiryId));
+    long approvedRetention = createRetentionProposal(previous, previousCsrf,
+        ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, approvedFile.id()));
+    long rejectedRetention = createRetentionProposal(previous, previousCsrf,
+        ATTACHMENT_RETENTION_PROPOSAL_PATH.formatted(inquiryId, rejectedFile.id()));
+    mvc.perform(decideRetention(admin, adminCsrf, originalRetention, originalDecision, "문의 원문 검토"))
+        .andExpect(status().isOk());
+    mvc.perform(decideRetention(admin, adminCsrf, approvedRetention, Decision.APPROVED, "응답 근거 화면 보관"))
+        .andExpect(status().isOk());
+    mvc.perform(decideRetention(admin, adminCsrf, rejectedRetention, Decision.REJECTED, "중복 자료 반려"))
+        .andExpect(status().isOk());
+    mvc.perform(reassign(admin, adminCsrf, inquiryId, currentId, "담당 업무 변경")).andExpect(status().isOk());
+
+    Instant answeredAt = CREATED_AT.plusMinutes(2).toInstant();
+    Instant purgeAt = answeredAt.plus(Duration.ofDays(90));
+    String answer = "문의에 대한 확정 답변";
+    doReturn(answeredAt).when(clock).instant();
+    mvc.perform(saveAnswerDraft(current, currentCsrf, inquiryId, answer)).andExpect(status().isOk());
+    mvc.perform(confirmAnswer(current, currentCsrf, inquiryId)).andExpect(status().isOk());
+    assertThat(readRetentionDecision(approvedRetention).purgeAt()).isEqualTo(purgeAt);
+    assertThat(guestDeletionService.deleteGuest(author.id())).isTrue();
+
+    // 제안을 올린 이전 담당자는 열람할 수 없고, 반려한 파일은 권한이 있어도 열 수 없다.
+    doReturn(purgeAt.minusNanos(1)).when(clock).instant();
+    mvc.perform(detail(previous, inquiryId)).andExpect(status().isForbidden());
+    mvc.perform(get(DOWNLOAD_PATH, inquiryId, approvedFile.id()).secure(true).session(previous))
+        .andExpect(status().isForbidden());
+    mvc.perform(head(DOWNLOAD_PATH, inquiryId, approvedFile.id()).secure(true).session(previous))
+        .andExpect(status().isForbidden());
+    boolean originalApproved = originalDecision == Decision.APPROVED;
+    for (var session : List.of(admin, current)) {
+      mvc.perform(detail(session, inquiryId))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.author").value(nullValue()))
+          .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toString()))
+          .andExpect(jsonPath("$.data.title").value(originalApproved ? title : null))
+          .andExpect(jsonPath("$.data.body").value(originalApproved ? INQUIRY_BODY : null))
+          .andExpect(jsonPath("$.data.publicAnswer").value(originalApproved ? answer : null))
+          .andExpect(jsonPath("$.data.internalMemo").value(originalApproved ? INTERNAL_MEMO : null))
+          .andExpect(jsonPath("$.data.attachments.length()").value(1))
+          .andExpect(jsonPath("$.data.attachments[0].attachmentId").value(approvedFile.id()));
+      assertHiddenAttachment(session, inquiryId, rejectedFile.id());
+      var headers = mvc.perform(head(DOWNLOAD_PATH, inquiryId, approvedFile.id()).secure(true).session(session))
+          .andExpect(status().isOk()).andExpect(content().bytes(new byte[0])).andReturn().getResponse();
+      assertDownloadHeaders(headers);
+    }
+    verifyNoInteractions(s3);
+
+    var request = GetObjectRequest.builder().bucket(ATTACHMENT_BUCKET).key(approvedFile.objectKey()).build();
+    var object = GetObjectResponse.builder().contentLength((long) DOWNLOAD_BYTES.length).build();
+    when(s3.getObject(request)).thenAnswer(ignored -> new ResponseInputStream<>(object, new ByteArrayInputStream(DOWNLOAD_BYTES)));
+    for (var session : List.of(admin, current)) {
+      mvc.perform(get(DOWNLOAD_PATH, inquiryId, approvedFile.id()).secure(true).session(session))
+          .andExpect(status().isOk()).andExpect(content().bytes(DOWNLOAD_BYTES));
+    }
+    verify(s3, times(2)).getObject(request);
+
+    // 정확히 기한에 도달하면 사건 메타데이터만 반환하고 GET·HEAD 모두 객체를 요청하지 않는다.
+    doReturn(purgeAt).when(clock).instant();
+    for (var session : List.of(admin, current)) {
+      mvc.perform(detail(session, inquiryId))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.inquiryId").value(inquiryId))
+          .andExpect(jsonPath("$.data.status").value(InquiryStatus.ANSWERED.name()))
+          .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toString()))
+          .andExpect(jsonPath("$.data.title").value(nullValue()))
+          .andExpect(jsonPath("$.data.body").value(nullValue()))
+          .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()))
+          .andExpect(jsonPath("$.data.internalMemo").value(nullValue()))
+          .andExpect(jsonPath("$.data.attachments.length()").value(0));
+      assertHiddenAttachment(session, inquiryId, approvedFile.id());
+    }
+    mvc.perform(confirmAnswer(current, currentCsrf, inquiryId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toString()))
+        .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()));
+    verifyNoMoreInteractions(s3);
+  }
+
+  @Test
+  @DisplayName("삭제된 문의 작성자의 제목·프로필은 목록과 검색에서 가리고 문의 번호로는 찾을 수 있다")
+  void omitsDeletedInquiryAuthorAndTitleFromListsAndSearch() throws Exception {
+    String nickname = "공통 문의 작성자";
+    var deleted = signUp(nickname);
+    var active = signUp(nickname);
+    long adminId = adminOperatorId();
+    String title = "공통 문의 작성자의 제목";
+    long deletedInquiry = insertInquiry(deleted.id(), title, adminId, CREATED_AT);
+    long activeInquiry = insertInquiry(active.id(), title, adminId, CREATED_AT);
+    var answeredAt = CREATED_AT.plusMinutes(2);
+    setAnswered(deletedInquiry, "처리 완료 답변", answeredAt);
+    var admin = login(ADMIN_LOGIN_ID);
+
+    assertInquiryIds(list(admin).param("title", title).param("authorNickname", nickname), activeInquiry, deletedInquiry);
+    assertThat(guestDeletionService.deleteGuest(deleted.id())).isTrue();
+
+    assertInquiryIds(list(admin).param("inquiryId", Long.toString(deletedInquiry)), deletedInquiry)
+        .andExpect(jsonPath("$.data.inquiries[0].accountDeleted").value(true))
+        .andExpect(jsonPath("$.data.inquiries[0].answeredAt").value(answeredAt.toInstant().toString()))
+        .andExpect(jsonPath("$.data.inquiries[0].title").value(nullValue()))
+        .andExpect(jsonPath("$.data.inquiries[0].author").value(nullValue()));
+    assertInquiryIds(list(admin).param("title", title), activeInquiry)
+        .andExpect(jsonPath("$.data.inquiries[0].author.guestId").value(active.id()));
+    assertInquiryIds(list(admin).param("authorNickname", nickname), activeInquiry)
+        .andExpect(jsonPath("$.data.inquiries[0].author.nickname").value(nickname));
+    assertInquiryIds(list(admin).param("title", title).param("size", "1").param("page", "1"))
+        .andExpect(jsonPath("$.data.totalElements").value(1));
+  }
+
+  private void assertHiddenAttachment(MockHttpSession session, long inquiryId, long attachmentId) throws Exception {
+    mvc.perform(get(DOWNLOAD_PATH, inquiryId, attachmentId).secure(true).session(session))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.INQUIRY_ATTACHMENT_NOT_FOUND.getMessage()));
+    mvc.perform(head(DOWNLOAD_PATH, inquiryId, attachmentId).secure(true).session(session))
+        .andExpect(status().isNotFound());
   }
 
   private long createRetentionProposal(MockHttpSession session, CsrfHeader csrf, String path) throws Exception {

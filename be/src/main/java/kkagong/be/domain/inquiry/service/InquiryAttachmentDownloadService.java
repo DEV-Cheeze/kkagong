@@ -1,5 +1,8 @@
 package kkagong.be.domain.inquiry.service;
 
+import java.time.Clock;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.inquiry.entity.InquiryAttachment;
 import kkagong.be.domain.inquiry.repository.InquiryAttachmentRepository;
@@ -14,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class InquiryAttachmentDownloadService {
 
   private final InquiryAttachmentRepository attachmentRepository;
+  private final Clock clock;
 
   @Transactional(readOnly = true)
   public InquiryAttachment getOwnedAttachment(Long guestId, Long inquiryId, Long attachmentId) {
@@ -26,7 +30,7 @@ public class InquiryAttachmentDownloadService {
   public InquiryAttachment getOperatorAttachment(Long inquiryId, Long attachmentId, Long operatorId,
       OperatorRole operatorRole) {
     // 문의 자체가 없으면 404를 반환한다.
-    var result = attachmentRepository.findAttachmentForOperator(operatorId, inquiryId, attachmentId)
+    var result = attachmentRepository.findAttachmentForOperator(operatorId, inquiryId, attachmentId, Decision.APPROVED)
         .orElseThrow(() -> new ErrorException(ErrorCode.INQUIRY_NOT_FOUND));
 
     // 관리자는 모든 문의에 접근할 수 있고 매니저는 현재 본인이 담당한 문의에만 접근할 수 있다.
@@ -34,9 +38,10 @@ public class InquiryAttachmentDownloadService {
       throw new ErrorException(ErrorCode.FORBIDDEN);
     }
 
-    // 열람 권한을 확인한 뒤 해당 문의에서 첨부를 찾지 못하면 404를 반환한다.
+    // GET의 S3 스트림과 HEAD의 다운로드 헤더를 만들기 전에 첨부별 승인 기한을 확인한다.
     var attachment = result.getAttachment();
-    if (attachment == null) {
+    if (attachment == null || !CaseEvidenceRetention.allowsReadAt(result.isAccountDeleted(), result.getAnsweredAt(),
+        result.getApprovedPurgeAt(), clock.instant())) {
       throw new ErrorException(ErrorCode.INQUIRY_ATTACHMENT_NOT_FOUND);
     }
     return attachment;

@@ -1,7 +1,9 @@
 package kkagong.be.domain.inquiry.repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.inquiry.entity.InquiryAttachment;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -27,21 +29,30 @@ public interface InquiryAttachmentRepository extends JpaRepository<InquiryAttach
   Optional<InquiryAttachment> findOwnedAttachment(@Param("guestId") Long guestId, @Param("inquiryId") Long inquiryId,
       @Param("attachmentId") Long attachmentId);
 
-  // 현재 담당자와 요청한 첨부를 같은 조회에서 확인한다. 첨부가 일치하지 않아도 문의 행은 반환한다.
+  // 현재 담당자·삭제 여부·첨부별 승인 기한을 확인한다. 첨부가 일치하지 않아도 문의 행은 반환한다.
   @Query("""
       SELECT CASE WHEN assignee.operatorId = :operatorId THEN TRUE ELSE FALSE END AS assignedToOperator,
-          attachment AS attachment
+          CASE WHEN i.guest IS NULL THEN TRUE ELSE FALSE END AS accountDeleted,
+          i.answeredAt AS answeredAt, attachment AS attachment, retention.purgeAt AS approvedPurgeAt
       FROM Inquiry i
       LEFT JOIN i.assignee assignee
       LEFT JOIN InquiryAttachment attachment ON attachment.inquiry = i AND attachment.attachmentId = :attachmentId
+      LEFT JOIN CaseEvidenceRetention retention
+        ON retention.inquiryAttachment = attachment AND retention.decision = :decision
       WHERE i.inquiryId = :inquiryId
       """)
   Optional<OperatorAttachmentRow> findAttachmentForOperator(@Param("operatorId") Long operatorId,
-      @Param("inquiryId") Long inquiryId, @Param("attachmentId") Long attachmentId);
+      @Param("inquiryId") Long inquiryId, @Param("attachmentId") Long attachmentId, @Param("decision") Decision decision);
 
   interface OperatorAttachmentRow {
     boolean isAssignedToOperator();
 
+    boolean isAccountDeleted();
+
+    Instant getAnsweredAt();
+
     InquiryAttachment getAttachment();
+
+    Instant getApprovedPurgeAt();
   }
 }

@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Set;
 import kkagong.be.domain.admin.dto.request.AdminReportReviewRequest;
@@ -73,11 +74,11 @@ public class AdminReportService {
             reports.existsById(reportId) ? ErrorCode.FORBIDDEN : ErrorCode.REPORT_NOT_FOUND));
     var summary = report.summary();
 
-    // 권한 확인을 마친 뒤에만 현재 방 배정과 공개 정보를 읽어 사건 기록과 함께 반환한다.
+    // 원문 열람이 허용되고 대상 계정이 있는 경우에만 현재 방 배정과 공개 정보를 읽는다.
     var currentTarget = findCurrentTarget(summary.target().guestId());
     return new AdminReportDetailResponse(summary.reportId(), summary.type(), summary.status(), summary.createdAt(),
         summary.assigneeOperatorId(), report.assignedAt(), report.description(), report.incident(), currentTarget,
-        report.internalReview(), report.resultType(), report.publicResult(), report.resolvedAt());
+        report.internalReview(), report.resultType(), report.publicResult(), summary.resolvedAt());
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -115,11 +116,16 @@ public class AdminReportService {
       return target != null && sanctions.existsByReport_ReportIdAndGuest_GuestId(reportId, target.getGuestId());
     });
     // 신고 행 잠금 안에서 이미 승인된 원문의 파기 기한을 처리 완료 시각으로 채운다.
-    retentions.findByReport_ReportIdAndDecisionAndPurgeAtIsNull(reportId, Decision.APPROVED)
-        .ifPresent(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
-    // 시각은 PostgreSQL과 같은 정밀도로 저장하고 재요청에도 이미 확정된 값을 반환한다.
+    var approval = retentions.findByReport_ReportIdAndDecision(reportId, Decision.APPROVED);
+    approval.ifPresent(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
+
+    // 확정 요청을 다시 보내도 열람 기한이 지난 결과 문구가 노출되지 않도록 한다.
+    boolean accountDeleted = report.getReporter() == null || report.getTarget() == null;
+    Instant approvedPurgeAt = approval.map(CaseEvidenceRetention::getPurgeAt).orElse(null);
+    boolean resultReadable = report.getOriginalPurgedAt() == null
+        && CaseEvidenceRetention.allowsReadAt(accountDeleted, report.getResolvedAt(), approvedPurgeAt, clock.instant());
     return new AdminReportResolutionResponse(report.getReportId(), report.getStatus(), report.getResultType(),
-        report.getPublicResult(), report.getResolvedAt());
+        resultReadable ? report.getPublicResult() : null, report.getResolvedAt());
   }
 
   private Report lockReport(long reportId) {
@@ -135,7 +141,6 @@ public class AdminReportService {
   }
 
   private CurrentTarget findCurrentTarget(Long guestId) {
-    // 계정이 삭제되면 현재 대상 정보는 null로 반환하고 신고에 기록된 당시 정보는 조회할 수 있다.
     if (guestId == null) {
       return null;
     }

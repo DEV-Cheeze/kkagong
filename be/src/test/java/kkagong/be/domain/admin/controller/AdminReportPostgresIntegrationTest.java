@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -14,6 +15,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -45,6 +47,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -57,6 +60,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
@@ -129,6 +133,9 @@ class AdminReportPostgresIntegrationTest {
 
   @Autowired
   private TodoCommandService todoCommandService;
+
+  @MockitoSpyBean(name = "clock")
+  private Clock clock;
 
   private long reporterId;
 
@@ -291,8 +298,8 @@ class AdminReportPostgresIntegrationTest {
   }
 
   @Test
-  @DisplayName("대상의 닉네임 변경·퇴장·계정 삭제 후에도 신고 당시 정보와 검토 결과를 유지한다")
-  void retainsReportSnapshotAndResultAsCurrentTargetChanges() throws Exception {
+  @DisplayName("닉네임 변경·퇴장 시 신고 당시 정보를 유지하고 계정 삭제 뒤에는 미승인 원문을 숨긴다")
+  void keepsReportSnapshotUntilUnapprovedEvidenceIsHiddenOnDeletion() throws Exception {
     long targetId = signUp(INCIDENT_NICKNAME);
     String currentNickname = "변경된 대상";
     String currentTaskTitle = "현재 공개 작업";
@@ -326,8 +333,7 @@ class AdminReportPostgresIntegrationTest {
           .andExpect(jsonPath("$.data.currentTarget.publicTaskTitle").value(nullValue()));
 
       assertThat(guestDeletionService.deleteGuest(targetId)).isTrue();
-      assertResolvedReportDetail(admin, reportId, roomId)
-          .andExpect(jsonPath("$.data.currentTarget").value(nullValue()));
+      assertHiddenResolvedReportDetail(admin, reportId);
     } finally {
       roomManager.removeParticipation(targetId);
     }
@@ -571,8 +577,13 @@ class AdminReportPostgresIntegrationTest {
     assertThat(guestDeletionService.deleteGuest(targetId)).isTrue();
     assertThat(jdbc.queryForObject("SELECT guest_id FROM guest_sanction WHERE id = ?", Long.class, sanctionId))
         .isNull();
-    var retry = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED)).andReturn();
-    assertThat(assertResolutionResponse(retry, reportId, ReportResultType.ACTION_APPLIED)).isEqualTo(resolvedAt);
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.reportId").value(reportId))
+        .andExpect(jsonPath("$.data.status").value(ReportStatus.RESOLVED.name()))
+        .andExpect(jsonPath("$.data.resultType").value(ReportResultType.ACTION_APPLIED.name()))
+        .andExpect(jsonPath("$.data.resolvedAt").value(resolvedAt.toString()))
+        .andExpect(jsonPath("$.data.publicResult").value(nullValue()));
     mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION))
         .andExpect(status().isConflict());
     assertThat(readResolution(reportId)).isEqualTo(expected);
@@ -843,6 +854,86 @@ class AdminReportPostgresIntegrationTest {
     }
   }
 
+  @ParameterizedTest(name = "신고자 삭제 여부 {0}")
+  @ValueSource(booleans = {true, false})
+  @DisplayName("신고자나 대상이 삭제된 완료 신고의 승인 원문은 관리자·현재 담당자만 기한 직전까지 볼 수 있다")
+  void limitsApprovedReportEvidenceToAuthorizedOperatorsBeforePurgeAt(boolean deleteReporter) throws Exception {
+    long targetId = signUp(INCIDENT_NICKNAME);
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.INAPPROPRIATE_TASK_TITLE, ReportStatus.RECEIVED, CREATED_AT);
+    long incidentRoomId = 42L;
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE report SET room_id = ?, public_task_title = ?, description = ? WHERE id = ?
+        """, incidentRoomId, INCIDENT_TASK_TITLE, REPORT_DESCRIPTION, reportId));
+    seedReviewText(reportId);
+    String managerLogin = "report-retained-assignee-" + deleteReporter;
+    String otherLogin = "report-retained-other-" + deleteReporter;
+    registerManager(managerLogin);
+    registerManager(otherLogin);
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    var other = login(otherLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+
+    doReturn(CREATED_AT.plusMinutes(1).toInstant()).when(clock).instant();
+    long retentionId = assignAndProposeReportRetention(manager, managerCsrf, reportId);
+    mvc.perform(decideRetention(admin, adminCsrf, retentionId, Decision.APPROVED, "신고 판단 근거 보관"))
+        .andExpect(status().isOk());
+    Instant resolvedAt = CREATED_AT.plusMinutes(2).toInstant();
+    Instant purgeAt = resolvedAt.plus(Duration.ofDays(90));
+    doReturn(resolvedAt).when(clock).instant();
+    var resolution = mvc.perform(resolveReport(manager, managerCsrf, reportId, ReportResultType.NO_ACTION)).andReturn();
+    assertThat(assertResolutionResponse(resolution, reportId, ReportResultType.NO_ACTION)).isEqualTo(resolvedAt);
+    assertThat(readRetentionDecision(retentionId).purgeAt()).isEqualTo(purgeAt);
+    assertThat(guestDeletionService.deleteGuest(deleteReporter ? reporterId : targetId)).isTrue();
+
+    doReturn(purgeAt.minusNanos(1)).when(clock).instant();
+    assertResolvedReportDetail(admin, reportId, incidentRoomId);
+    assertResolvedReportDetail(manager, reportId, incidentRoomId);
+    mvc.perform(detail(other, reportId)).andExpect(status().isForbidden());
+
+    doReturn(purgeAt).when(clock).instant();
+    assertHiddenResolvedReportDetail(admin, reportId);
+    assertHiddenResolvedReportDetail(manager, reportId);
+    mvc.perform(resolveReport(manager, managerCsrf, reportId, ReportResultType.NO_ACTION))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.resolvedAt").value(resolvedAt.toString()))
+        .andExpect(jsonPath("$.data.publicResult").value(nullValue()));
+  }
+
+  @Test
+  @DisplayName("삭제된 신고 대상의 ID·신고 당시 닉네임은 목록과 검색에서 가리고 신고 번호로는 찾을 수 있다")
+  void omitsDeletedReportTargetFromListsAndSearch() throws Exception {
+    String historicalNickname = "공통 신고 당시 닉네임";
+    long deletedTarget = signUp("삭제될 신고 대상");
+    long activeTarget = signUp("정상 신고 대상");
+    long deletedReport = insertReport(deletedTarget, historicalNickname,
+        ReportType.BUG_ABUSE, ReportStatus.RESOLVED, CREATED_AT);
+    long activeReport = insertReport(activeTarget, historicalNickname,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    var admin = login(ADMIN_LOGIN_ID);
+
+    assertReportIds(list(admin).param("targetNickname", historicalNickname), activeReport, deletedReport);
+    assertReportIds(list(admin).param("targetGuestId", Long.toString(deletedTarget)), deletedReport);
+    assertThat(guestDeletionService.deleteGuest(deletedTarget)).isTrue();
+    assertThat(jdbc.queryForObject("SELECT target_nickname FROM report WHERE id = ?", String.class, deletedReport))
+        .isEqualTo(historicalNickname);
+
+    assertReportIds(list(admin).param("reportId", Long.toString(deletedReport)), deletedReport)
+        .andExpect(jsonPath("$.data.reports[0].accountDeleted").value(true))
+        .andExpect(jsonPath("$.data.reports[0].resolvedAt").value(CREATED_AT.plusMinutes(2).toInstant().toString()))
+        .andExpect(jsonPath("$.data.reports[0].target.guestId").value(nullValue()))
+        .andExpect(jsonPath("$.data.reports[0].target.nickname").value(nullValue()));
+    assertReportIds(list(admin).param("targetGuestId", Long.toString(deletedTarget)))
+        .andExpect(jsonPath("$.data.totalElements").value(0));
+    assertReportIds(list(admin).param("targetNickname", historicalNickname), activeReport)
+        .andExpect(jsonPath("$.data.reports[0].target.guestId").value(activeTarget))
+        .andExpect(jsonPath("$.data.reports[0].target.nickname").value(historicalNickname));
+    assertReportIds(list(admin).param("targetNickname", historicalNickname).param("size", "1").param("page", "1"))
+        .andExpect(jsonPath("$.data.totalElements").value(1));
+  }
+
   private long assignAndProposeReportRetention(MockHttpSession session, CsrfHeader csrf, long reportId) throws Exception {
     mvc.perform(assignToSelf(session, csrf, reportId)).andExpect(status().isOk());
     var response = mvc.perform(retentionProposal(session, csrf, reportId, Map.of("reason", "신고 원문 보관 제안")))
@@ -1085,6 +1176,23 @@ class AdminReportPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.resultType").value("NO_ACTION"))
         .andExpect(jsonPath("$.data.publicResult").value(PUBLIC_RESULT))
         .andExpect(jsonPath("$.data.resolvedAt").value(CREATED_AT.plusMinutes(2).toInstant().toString()));
+  }
+
+  private void assertHiddenResolvedReportDetail(MockHttpSession session, long reportId) throws Exception {
+    mvc.perform(detail(session, reportId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.reportId").value(reportId))
+        .andExpect(jsonPath("$.data.status").value(ReportStatus.RESOLVED.name()))
+        .andExpect(jsonPath("$.data.resultType").value(ReportResultType.NO_ACTION.name()))
+        .andExpect(jsonPath("$.data.resolvedAt").value(CREATED_AT.plusMinutes(2).toInstant().toString()))
+        .andExpect(jsonPath("$.data.incident.occurredAt").value(CREATED_AT.toInstant().toString()))
+        .andExpect(jsonPath("$.data.description").value(nullValue()))
+        .andExpect(jsonPath("$.data.incident.roomId").value(nullValue()))
+        .andExpect(jsonPath("$.data.incident.targetNickname").value(nullValue()))
+        .andExpect(jsonPath("$.data.incident.publicTaskTitle").value(nullValue()))
+        .andExpect(jsonPath("$.data.internalReview").value(nullValue()))
+        .andExpect(jsonPath("$.data.publicResult").value(nullValue()))
+        .andExpect(jsonPath("$.data.currentTarget").value(nullValue()));
   }
 
   private ResultActions assertReportIds(MockHttpServletRequestBuilder request, long... reportIds) throws Exception {

@@ -20,10 +20,13 @@ public record AdminReportListResponse(
       ReportType type,
       ReportStatus status,
       @JsonInclude(JsonInclude.Include.ALWAYS) Long assigneeOperatorId,
-      Instant createdAt
+      Instant createdAt,
+      @JsonInclude(JsonInclude.Include.ALWAYS) Instant resolvedAt,
+      boolean accountDeleted
   ) {
   }
 
-  public record Target(@JsonInclude(JsonInclude.Include.ALWAYS) Long guestId, String nickname) {
+  @JsonInclude(JsonInclude.Include.ALWAYS)
+  public record Target(Long guestId, String nickname) {
   }
 }

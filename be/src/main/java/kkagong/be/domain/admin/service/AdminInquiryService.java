@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
@@ -86,7 +87,7 @@ public class AdminInquiryService {
 
     return new AdminInquiryDetailResponse(summary.inquiryId(), summary.title(), inquiry.body(), summary.author(),
         summary.status(), summary.assignee(), summary.createdAt(), inquiry.assignedAt(),
-        answered ? inquiry.answeredAt() : null, answerDraft, publicAnswer, inquiry.internalMemo(),
+        answered ? summary.answeredAt() : null, answerDraft, publicAnswer, inquiry.internalMemo(),
         inquiry.attachments(), dailyFocus);
   }
 
@@ -154,10 +155,17 @@ public class AdminInquiryService {
     // 첫 응답과 재요청의 완료 시각이 일치하도록 DB와 같은 마이크로초 정밀도로 넘긴다.
     inquiry.confirmAnswer(operator, clock.instant().truncatedTo(ChronoUnit.MICROS));
     // 문의 행 잠금 안에서 이미 승인된 원문·첨부의 파기 기한을 답변 완료 시각으로 채운다.
-    retentions.findInquiryRetentionsWithoutDeadline(inquiry, Decision.APPROVED)
-        .forEach(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
+    var approvedRetentions = retentions.findInquiryRetentions(inquiry, Decision.APPROVED);
+    approvedRetentions.forEach(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
+
+    // 답변 확정과 재요청에서도 상세 조회와 같은 기준으로 답변 텍스트를 공개한다.
+    Instant approvedPurgeAt = approvedRetentions.stream().filter(retention -> retention.getInquiry() != null)
+        .findFirst().map(CaseEvidenceRetention::getPurgeAt).orElse(null);
+    boolean answerReadable = inquiry.getOriginalPurgedAt() == null
+        && CaseEvidenceRetention.allowsReadAt(inquiry.getGuest() == null, inquiry.getAnsweredAt(), approvedPurgeAt,
+            clock.instant());
     return new AdminInquiryAnswerConfirmationResponse(inquiry.getInquiryId(), inquiry.getStatus(),
-        inquiry.getPublicAnswer(), inquiry.getAnsweredAt());
+        answerReadable ? inquiry.getPublicAnswer() : null, inquiry.getAnsweredAt());
   }
 
   private Inquiry lockInquiry(Long inquiryId) {

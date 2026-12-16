@@ -134,6 +134,11 @@ public class CaseEvidenceRetention {
     }
   }
 
+  public static boolean allowsReadAt(boolean accountDeleted, Instant completedAt, Instant approvedPurgeAt, Instant now) {
+    // 계정이 삭제된 완료 사건은 자료별 승인 기한 직전까지만 열람할 수 있다.
+    return !accountDeleted || completedAt == null || (approvedPurgeAt != null && now.isBefore(approvedPurgeAt));
+  }
+
   private Instant calculatePurgeDeadline(Instant approvalTime) {
     Instant completedAt;
     if (report != null) {
