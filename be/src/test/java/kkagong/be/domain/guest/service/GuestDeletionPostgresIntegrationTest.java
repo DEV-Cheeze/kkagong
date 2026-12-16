@@ -127,6 +127,7 @@ class GuestDeletionPostgresIntegrationTest {
       "guest", "guest_setting", "guest_sound_setting", "todo", "daily_focus", "guest_last_access_ip");
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_DELETION_PATH = "/api/v1/admin/guests/{guestId}";
+  private static final String PUBLIC_NOTICES_PATH = "/api/v1/notices";
   private static final String ADMIN_LOGIN_ID = "deletion-initial-admin";
   private static final String OPERATOR_PASSWORD = "deletion-test-password";
   private static final String DELETION_REASON = "운영 정책 위반 자료 삭제";
@@ -215,9 +216,11 @@ class GuestDeletionPostgresIntegrationTest {
   }
 
   @BeforeEach
-  void clearGuests() {
-    new TransactionTemplate(transactionManager)
-        .executeWithoutResult(status -> jdbcTemplate.update("DELETE FROM guest"));
+  void clearGuestsAndNotices() {
+    new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+      jdbcTemplate.update("DELETE FROM guest");
+      jdbcTemplate.update("DELETE FROM notice");
+    });
   }
 
   @Test
@@ -314,21 +317,64 @@ class GuestDeletionPostgresIntegrationTest {
     verifyNoMoreInteractions(attachmentStorage);
   }
 
+  @ParameterizedTest(name = "{0} 후 공개 공지 좋아요 정리")
+  @EnumSource(DeletionPath.class)
+  @DisplayName("V31에서 게스트 삭제 경로마다 공개 공지 좋아요 수가 줄고 다른 게스트의 좋아요는 유지된다")
+  void allDeletionPathsRemoveOnlyDeletedGuestsNoticeLikes(DeletionPath path) throws Exception {
+    LocalDateTime now = LocalDateTime.now();
+    long guestId = createGuestWithOwnedRows(path == DeletionPath.INACTIVITY_EXPIRATION
+        ? now.minusMinutes(1) : now.plusDays(1));
+    long otherGuestId = createGuestWithOwnedRows(now.plusDays(1));
+    var otherGuestCookie = issueGuestCookie(otherGuestId);
+
+    // 하나의 게시 공지에 삭제 대상과 유효한 다른 게스트의 좋아요를 준비한다.
+    long noticeId = new TransactionTemplate(transactionManager).execute(ignored -> {
+      long id = jdbcTemplate.queryForObject("""
+          INSERT INTO notice (title, body, status, first_published_at)
+          VALUES ('서비스 공지', '공지 본문', 'PUBLISHED', ?) RETURNING id
+          """, Long.class, NOW.atOffset(ZoneOffset.UTC));
+      jdbcTemplate.update("INSERT INTO notice_like (notice_id, guest_id) VALUES (?, ?), (?, ?)",
+          id, guestId, id, otherGuestId);
+      return id;
+    });
+    assertPublicNoticeLikes(noticeId, otherGuestCookie, 2);
+
+    deleteThrough(path, guestId);
+
+    assertThat(guestRepository.existsById(guestId)).isFalse();
+    assertThat(jdbcTemplate.queryForList("SELECT guest_id FROM notice_like WHERE notice_id = ?",
+        Long.class, noticeId)).containsExactly(otherGuestId);
+    assertPublicNoticeLikes(noticeId, otherGuestCookie, 1);
+  }
+
+  private void assertPublicNoticeLikes(long noticeId, Cookie cookie, int count) throws Exception {
+    // 비로그인 목록에서 전체 수를 보고, 다른 게스트의 쿠키로 상세에서 본인 선택 상태를 확인한다.
+    mvc.perform(get(PUBLIC_NOTICES_PATH).secure(true)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notices[0].noticeId").value(noticeId))
+        .andExpect(jsonPath("$.data.notices[0].likeCount").value(count));
+    mvc.perform(get(PUBLIC_NOTICES_PATH + "/{noticeId}", noticeId).secure(true).cookie(cookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.likeCount").value(count))
+        .andExpect(jsonPath("$.data.likedByMe").value(true));
+  }
+
   private void deleteThrough(DeletionPath path, long guestId) throws Exception {
     switch (path) {
-      case SELF_DELETE -> {
-        String token = sessionTokens.generate();
-        new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbcTemplate.update(
-            "UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", sessionTokens.hashForLookup(token), guestId));
-        mvc.perform(delete("/api/v1/guests/me").secure(true).cookie(new Cookie("guestId", token)))
-            .andExpect(status().isNoContent());
-      }
+      case SELF_DELETE -> mvc.perform(delete("/api/v1/guests/me").secure(true).cookie(issueGuestCookie(guestId)))
+          .andExpect(status().isNoContent());
       case ADMIN_DELETE -> {
         var admin = login(ADMIN_LOGIN_ID);
         mvc.perform(adminDeletion(admin, readCsrf(admin), guestId, DELETION_BODY)).andExpect(status().isNoContent());
       }
       case INACTIVITY_EXPIRATION -> expirationScheduler.deleteExpiredGuests();
     }
+  }
+
+  private Cookie issueGuestCookie(long guestId) {
+    String token = sessionTokens.generate();
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbcTemplate.update(
+        "UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", sessionTokens.hashForLookup(token), guestId));
+    return new Cookie("guestId", token);
   }
 
   private DeletionCases prepareDeletionCases(long guestId, long reporterId, long operatorId) {
@@ -463,13 +509,13 @@ class GuestDeletionPostgresIntegrationTest {
       };
       assertStudyStateRetained.run();
 
-      // 삭제와 감사 행 삽입은 실행하고, 감사 쪽 FK만 커밋 시점에 검사하게 한다.
+      // 앞선 테스트의 감사 행은 건너뛰고, 이번 삭제로 삽입한 감사 행의 FK는 커밋 시점에 검사한다.
       transaction.executeWithoutResult(ignored -> {
         jdbcTemplate.execute("CREATE TABLE guest_deletion_audit_test_allowed (guest_id BIGINT PRIMARY KEY)");
         jdbcTemplate.execute("""
             ALTER TABLE guest_deletion_audit ADD CONSTRAINT reject_test_deletion_audit
             FOREIGN KEY (guest_id) REFERENCES guest_deletion_audit_test_allowed (guest_id)
-            DEFERRABLE INITIALLY DEFERRED
+            DEFERRABLE INITIALLY DEFERRED NOT VALID
             """);
       });
       try {
