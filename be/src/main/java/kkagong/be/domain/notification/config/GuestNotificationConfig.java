@@ -1,0 +1,24 @@
+package kkagong.be.domain.notification.config;
+
+import java.util.concurrent.ThreadPoolExecutor;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+
+@Configuration(proxyBeanMethods = false)
+@Profile("postgresql")
+public class GuestNotificationConfig {
+
+  @Bean(defaultCandidate = false)
+  public ThreadPoolTaskExecutor guestNotificationExecutor() {
+    // 알림 저장은 별도 스레드로 처리하고, 대기열이 차면 요청 스레드에서 대신 실행하지 않는다.
+    var executor = new ThreadPoolTaskExecutor();
+    executor.setCorePoolSize(1);
+    executor.setMaxPoolSize(1);
+    executor.setQueueCapacity(256);
+    executor.setThreadNamePrefix("guest-notification-");
+    executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+    return executor;
+  }
+}

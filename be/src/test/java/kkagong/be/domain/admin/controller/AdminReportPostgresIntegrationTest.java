@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static kkagong.be.domain.notification.enums.GuestNotificationType.REPORT_RESOLVED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
@@ -32,6 +33,7 @@ import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.notification.GuestNotificationTestSupport;
 import kkagong.be.domain.report.enums.ReportResultType;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
@@ -45,12 +47,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -77,6 +83,8 @@ import tools.jackson.databind.ObjectMapper;
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
+@Import(GuestNotificationTestSupport.class)
+@ExtendWith(OutputCaptureExtension.class)
 class AdminReportPostgresIntegrationTest {
 
   private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
@@ -109,6 +117,9 @@ class AdminReportPostgresIntegrationTest {
 
   @Autowired
   private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private GuestNotificationTestSupport notifications;
 
   @Autowired
   private GuestService guestService;
@@ -549,15 +560,18 @@ class AdminReportPostgresIntegrationTest {
     assertThat(assertResolutionResponse(retry, reportId, ReportResultType.NO_ACTION)).isEqualTo(resolvedAt);
     assertThat(readResolution(reportId)).isEqualTo(expected);
     assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
+    notifications.assertOnlyRecipient(REPORT_RESOLVED, reportId, reporterId);
   }
 
   @ParameterizedTest
   @EnumSource(OperatorRole.class)
-  @DisplayName("담당 운영자가 연결된 제재로 조치 적용을 확정하고 재요청하면 최초 결과를 유지한다")
+  @DisplayName("대상 삭제 후 신고 원문을 파기해도 최초 조치 적용 결과와 완료 시각을 유지한다")
   void resolvesWithLinkedSanctionAndKeepsTheSameResultOnRetry(OperatorRole role) throws Exception {
     long targetId = signUp("조치 적용 대상");
     long reportId = insertReport(targetId, INCIDENT_NICKNAME,
         ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    transaction().executeWithoutResult(ignored -> jdbc.update("UPDATE report SET description = ? WHERE id = ?",
+        REPORT_DESCRIPTION, reportId));
     String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "report-action-assignee";
     if (role == OperatorRole.MANAGER) {
       registerManager(loginId);
@@ -572,11 +586,21 @@ class AdminReportPostgresIntegrationTest {
     Instant resolvedAt = assertResolutionResponse(first, reportId, ReportResultType.ACTION_APPLIED);
     var expected = new StoredResolution(ReportStatus.RESOLVED, ReportResultType.ACTION_APPLIED, resolvedAt);
     assertThat(readResolution(reportId)).isEqualTo(expected);
+    assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
 
-    // 대상 계정이 사라져 제재의 게스트 참조가 해제돼도 이미 확정한 처리 결과는 남는다.
+    // 대상 계정을 삭제한 뒤 원문 파기 트랜잭션이 커밋되기를 기다린다.
     assertThat(guestDeletionService.deleteGuest(targetId)).isTrue();
     assertThat(jdbc.queryForObject("SELECT guest_id FROM guest_sanction WHERE id = ?", Long.class, sanctionId))
         .isNull();
+    await("삭제된 대상의 신고 원문 파기").atMost(8, SECONDS).untilAsserted(() ->
+        assertThat(jdbc.queryForMap("""
+            SELECT original_purged_at, description, internal_review, public_result FROM report WHERE id = ?
+            """, reportId)).hasEntrySatisfying("original_purged_at", purgedAt -> assertThat(purgedAt).isNotNull())
+            .containsEntry("description", null)
+            .containsEntry("internal_review", null)
+            .containsEntry("public_result", null));
+
+    // 원문 파기가 끝난 뒤에도 같은 확정 요청은 최초 결과와 완료 시각을 반환한다.
     mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.reportId").value(reportId))
@@ -587,7 +611,6 @@ class AdminReportPostgresIntegrationTest {
     mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION))
         .andExpect(status().isConflict());
     assertThat(readResolution(reportId)).isEqualTo(expected);
-    assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
     assertThat(jdbc.queryForList("SELECT id FROM guest_sanction WHERE report_id = ?", Long.class, reportId))
         .containsExactly(sanctionId);
   }
@@ -614,6 +637,53 @@ class AdminReportPostgresIntegrationTest {
     assertThat(assertResolutionResponse(responses.getLast(), reportId, resultType)).isEqualTo(resolvedAt);
     assertThat(readResolution(reportId))
         .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, resultType, resolvedAt));
+    notifications.assertOnlyRecipient(REPORT_RESOLVED, reportId, reporterId);
+  }
+
+  @Test
+  @DisplayName("신고 결과 확정이 커밋에서 실패하면 검토 상태가 유지되고 결과 알림은 저장되지 않는다")
+  void doesNotNotifyWhenReportResolutionRollsBack() throws Exception {
+    long reportId = insertReport(signUp("확정 롤백 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    seedReviewText(reportId);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+
+    notifications.rejectSourceCommit("report");
+    try {
+      var failed = mvc.perform(resolveReport(admin, csrf, reportId, ReportResultType.NO_ACTION))
+          .andExpect(status().isInternalServerError()).andReturn();
+
+      assertThat(failed.getResolvedException()).hasStackTraceContaining("reject_test_notification_source_commit");
+      assertThat(readResolution(reportId)).isEqualTo(new StoredResolution(ReportStatus.UNDER_REVIEW, null, null));
+      notifications.assertNoNotification(REPORT_RESOLVED, reporterId);
+    } finally {
+      notifications.restoreSourceCommit("report");
+    }
+  }
+
+  @Test
+  @DisplayName("결과 알림의 PostgreSQL 저장이 실패해도 신고 결과 확정은 200으로 성공한다")
+  void resolvesReportWhenNotificationInsertFails(CapturedOutput output) throws Exception {
+    long reportId = insertReport(signUp("결과 알림 실패 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    seedReviewText(reportId);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+
+    notifications.rejectNotificationInsert(REPORT_RESOLVED, reporterId);
+    try {
+      var response = mvc.perform(resolveReport(admin, csrf, reportId, ReportResultType.NO_ACTION)).andReturn();
+      Instant resolvedAt = assertResolutionResponse(response, reportId, ReportResultType.NO_ACTION);
+
+      assertThat(readResolution(reportId))
+          .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, ReportResultType.NO_ACTION, resolvedAt));
+      notifications.assertNoNotification(REPORT_RESOLVED, reporterId);
+      assertThat(output).contains("게스트 알림 저장 실패. guestId=" + reporterId + ", type=REPORT_RESOLVED, sourceId=" + reportId)
+          .contains("reject_test_notification_insert");
+    } finally {
+      notifications.restoreNotificationInsert();
+    }
   }
 
   @ParameterizedTest

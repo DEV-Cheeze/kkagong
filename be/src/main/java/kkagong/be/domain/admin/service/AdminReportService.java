@@ -17,6 +17,8 @@ import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
 import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.notification.enums.GuestNotificationType;
+import kkagong.be.domain.notification.event.GuestNotificationRequested;
 import kkagong.be.domain.report.entity.Report;
 import kkagong.be.domain.report.enums.ReportResultType;
 import kkagong.be.domain.report.enums.ReportStatus;
@@ -29,6 +31,7 @@ import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -48,6 +51,7 @@ public class AdminReportService {
   private final CaseEvidencePurgePlanner evidencePurgePlanner;
   private final RoomStateRepository roomStateRepository;
   private final RoomManager roomManager;
+  private final ApplicationEventPublisher events;
   private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -121,12 +125,18 @@ public class AdminReportService {
     var approval = retentions.findByReport_ReportIdAndDecision(reportId, Decision.APPROVED);
     approval.ifPresent(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
 
-    boolean accountDeleted = report.getReporter() == null || report.getTarget() == null;
+    var reporter = report.getReporter();
+    boolean accountDeleted = reporter == null || report.getTarget() == null;
     Instant approvedPurgeAt = approval.map(CaseEvidenceRetention::getPurgeAt).orElse(null);
     Instant now = clock.instant();
     // 신고자나 대상이 삭제된 상태에서 처음 완료하면 원문의 보관 여부를 판정한다.
     if (!alreadyResolved && accountDeleted) {
       evidencePurgePlanner.classifyCompletedReport(report, approvedPurgeAt, now);
+    }
+    if (!alreadyResolved && reporter != null) {
+      // 대상 계정이 삭제돼도 신고자가 남아 있으면 최초 확정에 대한 알림을 받는다.
+      events.publishEvent(new GuestNotificationRequested(reporter.getGuestId(), GuestNotificationType.REPORT_RESOLVED,
+          reportId, report.getResolvedAt()));
     }
 
     // 확정 요청을 다시 보내도 열람 기한이 지난 결과 문구가 노출되지 않도록 한다.

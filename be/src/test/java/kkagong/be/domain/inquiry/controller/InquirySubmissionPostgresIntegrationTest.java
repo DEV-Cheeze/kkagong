@@ -1,5 +1,6 @@
 package kkagong.be.domain.inquiry.controller;
 
+import static kkagong.be.domain.notification.enums.GuestNotificationType.INQUIRY_RECEIVED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -24,11 +25,13 @@ import javax.imageio.ImageIO;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.notification.GuestNotificationTestSupport;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -36,7 +39,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -71,6 +77,8 @@ import tools.jackson.databind.ObjectMapper;
     "kkagong.guest.access-ip-cleanup-cron=-"
 })
 @ActiveProfiles("postgresql")
+@Import(GuestNotificationTestSupport.class)
+@ExtendWith(OutputCaptureExtension.class)
 class InquirySubmissionPostgresIntegrationTest {
 
   private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
@@ -95,6 +103,8 @@ class InquirySubmissionPostgresIntegrationTest {
   private ObjectMapper objectMapper;
   @Autowired
   private PlatformTransactionManager transactionManager;
+  @Autowired
+  private GuestNotificationTestSupport notifications;
 
   @MockitoBean(name = "inquiryS3Client", enforceOverride = true)
   private S3Client s3;
@@ -158,6 +168,7 @@ class InquirySubmissionPostgresIntegrationTest {
     var jpeg = new Attachment("picture.JPEG", image("jpeg"));
     long id = assertCreated(submit(token, "  문의  ", "  첫 줄\n둘째 줄  ", png, jpeg));
     assertSavedInquiry(id, "문의", "첫 줄\n둘째 줄");
+    notifications.assertOnlyRecipient(INQUIRY_RECEIVED, id, guestId);
 
     var saved = savedAttachments(id);
     assertThat(saved).hasSize(2);
@@ -299,11 +310,28 @@ class InquirySubmissionPostgresIntegrationTest {
       verify(s3, times(2)).deleteObject(any(DeleteObjectRequest.class));
       assertThat(uploadedObjects).isEmpty();
       assertNoInquiryRows();
+      notifications.assertNoNotification(INQUIRY_RECEIVED, guestId);
     } finally {
       transaction().executeWithoutResult(ignored -> {
         jdbc.execute("ALTER TABLE inquiry_attachment DROP CONSTRAINT inquiry_test_attachment_commit");
         jdbc.execute("DROP TABLE inquiry_test_allowed_order");
       });
+    }
+  }
+
+  @Test
+  @DisplayName("접수 알림의 PostgreSQL 저장이 실패해도 문의 접수는 201로 성공한다")
+  void acceptsInquiryWhenNotificationInsertFails(CapturedOutput output) {
+    notifications.rejectNotificationInsert(INQUIRY_RECEIVED, guestId);
+    try {
+      long inquiryId = assertCreated(submit(token, "접수 알림 실패", "문의 본문"));
+
+      assertSavedInquiry(inquiryId, "접수 알림 실패", "문의 본문");
+      notifications.assertNoNotification(INQUIRY_RECEIVED, guestId);
+      assertThat(output).contains("게스트 알림 저장 실패. guestId=" + guestId + ", type=INQUIRY_RECEIVED, sourceId=" + inquiryId)
+          .contains("reject_test_notification_insert");
+    } finally {
+      notifications.restoreNotificationInsert();
     }
   }
 

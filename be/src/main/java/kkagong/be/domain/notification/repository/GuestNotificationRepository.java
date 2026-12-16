@@ -1,0 +1,35 @@
+package kkagong.be.domain.notification.repository;
+
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Map;
+import kkagong.be.domain.notification.enums.GuestNotificationType;
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Repository
+@Profile("postgresql")
+@RequiredArgsConstructor
+public class GuestNotificationRepository {
+
+  private final NamedParameterJdbcTemplate jdbc;
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void saveIfAbsent(long guestId, GuestNotificationType type, long sourceId, Instant createdAt) {
+    // 수신자 삭제와 삽입을 같은 게스트 행으로 조율한다. 이미 삭제됐다면 SELECT 결과가 없다.
+    // 중복 이벤트는 V32의 유니크 제약으로 무시해 기존 읽음 상태와 생성 시각을 보존한다.
+    jdbc.update("""
+        WITH existing_guest AS (
+          SELECT guest_id FROM guest WHERE guest_id = :guestId FOR KEY SHARE
+        )
+        INSERT INTO guest_notification (guest_id, type, source_id, created_at)
+        SELECT guest_id, :type, :sourceId, :createdAt FROM existing_guest
+        ON CONFLICT (guest_id, type, source_id) DO NOTHING
+        """, Map.of("guestId", guestId, "type", type.name(), "sourceId", sourceId,
+        "createdAt", createdAt.atOffset(ZoneOffset.UTC)));
+  }
+}

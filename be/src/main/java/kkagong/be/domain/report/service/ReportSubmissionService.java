@@ -5,6 +5,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.notification.enums.GuestNotificationType;
+import kkagong.be.domain.notification.event.GuestNotificationRequested;
 import kkagong.be.domain.report.dto.request.ReportCreateRequest;
 import kkagong.be.domain.report.dto.response.ReportCreateResponse;
 import kkagong.be.domain.report.entity.Report;
@@ -15,6 +17,7 @@ import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +29,7 @@ public class ReportSubmissionService {
   private final GuestRepository guestRepository;
   private final RoomStateRepository roomStateRepository;
   private final ReportRepository reportRepository;
+  private final ApplicationEventPublisher events;
   private final Clock clock;
 
   @Transactional
@@ -80,6 +84,9 @@ public class ReportSubmissionService {
         .publicTaskTitle(targetProfile.getCurrentTaskTitle())
         .build();
     var saved = reportRepository.save(report);
+    // 신고 접수 알림의 수신자는 신고자다. 신고 저장이 커밋된 뒤에 처리한다.
+    events.publishEvent(new GuestNotificationRequested(reporterGuestId, GuestNotificationType.REPORT_RECEIVED,
+        saved.getReportId(), occurredAt));
     return new ReportCreateResponse(saved.getReportId(), saved.getStatus());
   }
 }

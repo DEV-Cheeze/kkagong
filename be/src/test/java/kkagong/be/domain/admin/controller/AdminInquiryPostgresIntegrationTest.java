@@ -1,11 +1,14 @@
 package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static kkagong.be.domain.notification.enums.GuestNotificationType.INQUIRY_ANSWERED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -46,6 +49,7 @@ import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.inquiry.enums.InquiryStatus;
+import kkagong.be.domain.notification.GuestNotificationTestSupport;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.entity.TimerState.Phase;
@@ -57,12 +61,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -88,6 +96,7 @@ import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
@@ -98,6 +107,8 @@ import tools.jackson.databind.ObjectMapper;
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
+@Import(GuestNotificationTestSupport.class)
+@ExtendWith(OutputCaptureExtension.class)
 // 테스트에서 준비한 정산 대기와 재시도 상태를 정기 작업이 바꾸지 않게 한다.
 @MockitoBean(name = "focusSettlementTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
 @MockitoBean(name = "focusPersistenceTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
@@ -138,6 +149,9 @@ class AdminInquiryPostgresIntegrationTest {
 
   @Autowired
   private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private GuestNotificationTestSupport notifications;
 
   @Autowired
   private GuestService guestService;
@@ -1007,6 +1021,7 @@ class AdminInquiryPostgresIntegrationTest {
     assertThat(objectMapper.readTree(retry.getContentAsByteArray())).isEqualTo(firstPayload);
     assertThat(readAnswerState(inquiryId)).isEqualTo(confirmed);
     assertThat(readInquiryText(inquiryId).internalMemo()).isEqualTo(INTERNAL_MEMO);
+    notifications.assertOnlyRecipient(INQUIRY_ANSWERED, inquiryId, author.id());
 
     mvc.perform(get(GUEST_DETAIL_PATH, inquiryId).secure(true).cookie(author.cookie()))
         .andExpect(status().isOk())
@@ -1015,6 +1030,59 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toString()))
         .andExpect(jsonPath("$.data.answerDraft").doesNotHaveJsonPath())
         .andExpect(jsonPath("$.data.internalMemo").doesNotHaveJsonPath());
+  }
+
+  @Test
+  @DisplayName("답변 확정이 커밋에서 실패하면 기존 초안이 유지되고 답변 알림은 저장되지 않는다")
+  void doesNotNotifyWhenAnswerConfirmationRollsBack() throws Exception {
+    var author = signUp("답변 롤백 문의자");
+    long inquiryId = insertInquiry(author.id(), "답변 롤백 문의", adminOperatorId(), CREATED_AT);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    String draft = "확정 전 답변 초안";
+    mvc.perform(saveAnswerDraft(admin, csrf, inquiryId, draft)).andExpect(status().isOk());
+
+    notifications.rejectSourceCommit("inquiry");
+    try {
+      var failed = mvc.perform(confirmAnswer(admin, csrf, inquiryId))
+          .andExpect(status().isInternalServerError()).andReturn();
+
+      assertThat(failed.getResolvedException()).hasStackTraceContaining("reject_test_notification_source_commit");
+      assertThat(readAnswerState(inquiryId)).isEqualTo(new StoredAnswerState(InquiryStatus.IN_PROGRESS, draft, null));
+      notifications.assertNoNotification(INQUIRY_ANSWERED, author.id());
+    } finally {
+      notifications.restoreSourceCommit("inquiry");
+    }
+  }
+
+  @Test
+  @DisplayName("답변 알림의 PostgreSQL 저장이 실패해도 답변 확정은 200으로 성공한다")
+  void confirmsAnswerWhenNotificationInsertFails(CapturedOutput output) throws Exception {
+    var author = signUp("답변 알림 문의자");
+    long inquiryId = insertInquiry(author.id(), "답변 알림 실패 문의", adminOperatorId(), CREATED_AT);
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    String draft = "알림 저장에 실패해도 저장될 답변";
+    mvc.perform(saveAnswerDraft(admin, csrf, inquiryId, draft)).andExpect(status().isOk());
+
+    notifications.rejectNotificationInsert(INQUIRY_ANSWERED, author.id());
+    try {
+      var response = mvc.perform(confirmAnswer(admin, csrf, inquiryId))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.status").value("ANSWERED"))
+          .andExpect(jsonPath("$.data.publicAnswer").value(draft))
+          .andReturn().getResponse();
+      var answeredAt = Instant.parse(objectMapper.readTree(response.getContentAsByteArray())
+          .path("data").path("answeredAt").asString());
+
+      assertThat(readAnswerState(inquiryId)).isEqualTo(new StoredAnswerState(InquiryStatus.ANSWERED, draft, answeredAt));
+      notifications.assertNoNotification(INQUIRY_ANSWERED, author.id());
+      assertThat(output).contains("게스트 알림 저장 실패. guestId=" + author.id()
+              + ", type=INQUIRY_ANSWERED, sourceId=" + inquiryId)
+          .contains("reject_test_notification_insert");
+    } finally {
+      notifications.restoreNotificationInsert();
+    }
   }
 
   @Test
@@ -1359,7 +1427,8 @@ class AdminInquiryPostgresIntegrationTest {
           .andExpect(status().isOk()).andExpect(content().bytes(new byte[0])).andReturn().getResponse();
       assertDownloadHeaders(headers);
     }
-    verifyNoInteractions(s3);
+    // 계정 삭제가 시작한 S3 파기 작업과 별개로 다운로드 객체를 읽지 않았는지 확인한다.
+    verify(s3, never()).getObject(any(GetObjectRequest.class));
 
     var request = GetObjectRequest.builder().bucket(ATTACHMENT_BUCKET).key(approvedFile.objectKey()).build();
     var object = GetObjectResponse.builder().contentLength((long) DOWNLOAD_BYTES.length).build();
@@ -1389,7 +1458,8 @@ class AdminInquiryPostgresIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.answeredAt").value(answeredAt.toString()))
         .andExpect(jsonPath("$.data.publicAnswer").value(nullValue()));
-    verifyNoMoreInteractions(s3);
+    verify(s3, times(2)).getObject(any(GetObjectRequest.class));
+    verify(s3, never()).headObject(any(HeadObjectRequest.class));
   }
 
   @Test
