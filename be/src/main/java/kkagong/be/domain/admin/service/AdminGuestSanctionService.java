@@ -1,0 +1,124 @@
+package kkagong.be.domain.admin.service;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
+import kkagong.be.domain.admin.dto.request.AdminGuestSanctionRequest;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionResponse;
+import kkagong.be.domain.admin.entity.OperatorAccount;
+import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.report.entity.Report;
+import kkagong.be.domain.report.enums.ReportStatus;
+import kkagong.be.domain.report.repository.ReportRepository;
+import kkagong.be.domain.sanction.entity.GuestSanction;
+import kkagong.be.domain.sanction.entity.GuestSanctionAudit;
+import kkagong.be.domain.sanction.enums.GuestSanctionType;
+import kkagong.be.domain.sanction.repository.GuestSanctionAuditRepository;
+import kkagong.be.domain.sanction.repository.GuestSanctionRepository;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
+import kkagong.be.global.room.RoomManager;
+import kkagong.be.global.room.RoomParticipant;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@RequiredArgsConstructor
+public class AdminGuestSanctionService {
+
+  private static final Instant MAX_POSTGRES_EXPIRATION = Instant.parse("+294276-12-31T23:59:59.999999Z");
+
+  private final GuestRepository guests;
+  private final ReportRepository reports;
+  private final OperatorAccountRepository operatorAccounts;
+  private final GuestSanctionRepository sanctions;
+  private final GuestSanctionAuditRepository sanctionAudits;
+  private final RoomManager roomManager;
+  private final Clock clock;
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public AdminGuestSanctionResponse apply(long guestId, long operatorId, OperatorRole operatorRole,
+      long sessionVersion, AdminGuestSanctionRequest request) {
+    requireAllowedSanction(operatorRole, request);
+
+    // 게스트 삭제가 연관 신고의 참조를 변경할 수 있으므로 게스트 행, 신고 행 순서로 잠근다.
+    boolean targetExists = guests.lockGuestForUpdate(guestId).isPresent();
+    Report report = request.reportId() == null ? null : reports.findByIdForUpdate(request.reportId())
+        .orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
+
+    // 잠금 대기 중 폐기된 운영 세션을 거부하고 잠근 신고의 최신 담당자와 대상을 검증한다.
+    var operator = operatorAccounts.findById(operatorId)
+        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion
+            && account.getRole() == operatorRole)
+        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+    validateLinkedReport(report, operator, guestId);
+    if (!targetExists) {
+      throw new ErrorException(ErrorCode.ADMIN_TARGET_GUEST_NOT_FOUND);
+    }
+
+    // 강제 퇴장은 현재 좌석의 참여 ID를 저장해 이후 집행에서 같은 배정을 식별할 수 있게 한다.
+    UUID targetParticipationId = request.type() == GuestSanctionType.ROOM_KICK
+        ? roomManager.findParticipation(guestId).map(RoomParticipant::participationId)
+            .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_SANCTION_NO_ROOM_PARTICIPATION))
+        : null;
+
+    // 시각은 DB 정밀도로 맞추고 엔티티에서 조치 유형과 기간의 조합을 확인한다.
+    Instant appliedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    Instant expiresAt = request.expiresAt() == null ? null : request.expiresAt().truncatedTo(ChronoUnit.MICROS);
+    if (expiresAt != null && expiresAt.isAfter(MAX_POSTGRES_EXPIRATION)) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    var sanction = sanctions.save(GuestSanction.builder()
+        .guest(guests.getReferenceById(guestId))
+        .report(report)
+        .type(request.type())
+        .targetParticipationId(targetParticipationId)
+        .appliedAt(appliedAt)
+        .expiresAt(expiresAt)
+        .build());
+
+    // 조치와 적용 감사 이력을 함께 커밋해 감사 저장 실패 시 조치도 롤백한다.
+    sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
+        GuestSanctionAudit.Action.APPLY, request.reason(), appliedAt));
+    return new AdminGuestSanctionResponse(sanction.getSanctionId(), guestId, request.reportId(),
+        sanction.getType(), sanction.getAppliedAt(), sanction.getExpiresAt(), sanction.getTargetParticipationId());
+  }
+
+  private void requireAllowedSanction(OperatorRole role, AdminGuestSanctionRequest request) {
+    // 매니저는 신고에 연결된 경고·강제 퇴장·기간제 공동 카페 제한을 적용할 수 있다.
+    if (role == OperatorRole.ADMIN) {
+      return;
+    }
+    boolean permittedType = switch (request.type()) {
+      case WARNING, ROOM_KICK -> true;
+      case SHARED_ROOM_RESTRICTION -> request.expiresAt() != null;
+      case FULL_SERVICE_RESTRICTION -> false;
+    };
+    if (role != OperatorRole.MANAGER || request.reportId() == null || !permittedType) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private void validateLinkedReport(Report report, OperatorAccount operator, long guestId) {
+    if (report == null) {
+      return;
+    }
+
+    // 매니저는 검토 중인 본인 담당 신고에서만 조치할 수 있다.
+    if (operator.getRole() == OperatorRole.MANAGER && (report.getStatus() != ReportStatus.UNDER_REVIEW
+        || report.getAssignee() == null || !operator.getOperatorId().equals(report.getAssignee().getOperatorId()))) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+
+    // 신고를 연결하는 경우 URL의 게스트 ID와 신고에 기록된 대상이 일치해야 한다.
+    var target = report.getTarget();
+    if (target == null || !target.getGuestId().equals(guestId)) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+  }
+}
