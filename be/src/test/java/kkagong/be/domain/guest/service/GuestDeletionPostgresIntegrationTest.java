@@ -1,10 +1,15 @@
 package kkagong.be.domain.guest.service;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ATTACHMENT;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ORIGINAL;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.REPORT_ORIGINAL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -15,6 +20,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import jakarta.servlet.http.Cookie;
 import java.lang.reflect.Type;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,13 +37,18 @@ import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.admin.service.AdminInquiryService;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates.Material;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.inquiry.service.S3InquiryAttachmentStorage;
 import kkagong.be.domain.room.service.RoomService;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
@@ -53,6 +64,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -82,6 +94,9 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -102,6 +117,7 @@ import tools.jackson.databind.ObjectMapper;
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
 @Import(GuestDeletionPostgresIntegrationTest.DeletionClockConfiguration.class)
+@RecordApplicationEvents
 @DirtiesContext
 class GuestDeletionPostgresIntegrationTest {
 
@@ -124,6 +140,15 @@ class GuestDeletionPostgresIntegrationTest {
 
   @Autowired
   private MockMvc mvc;
+
+  @Autowired
+  private ApplicationEvents applicationEvents;
+
+  @Autowired
+  private AdminInquiryService adminInquiries;
+
+  @MockitoBean(enforceOverride = true)
+  private S3InquiryAttachmentStorage attachmentStorage;
 
   @Autowired
   private ObjectMapper objectMapper;
@@ -231,6 +256,146 @@ class GuestDeletionPostgresIntegrationTest {
     assertGuestRows(guestId, 1);
     assertThat(readDeletionAudits(guestId)).isEmpty();
     assertThat(readDeletionAudits(missingGuestId)).isEmpty();
+  }
+
+  @ParameterizedTest(name = "{0} 후 D-015 보관·파기 판정")
+  @EnumSource(DeletionPath.class)
+  @DisplayName("V30에서 본인 삭제·관리자 삭제·30일 미접속 만료는 같은 D-015 규칙을 적용한다")
+  void allDeletionPathsApplyCaseEvidenceRetention(DeletionPath path) throws Exception {
+    assertThat(jdbcTemplate.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '30'",
+        Boolean.class)).isTrue();
+    LocalDateTime now = LocalDateTime.now();
+    long guestId = createGuestWithOwnedRows(path == DeletionPath.INACTIVITY_EXPIRATION
+        ? now.minusMinutes(1) : now.plusDays(1));
+    long reporterId = createGuestWithOwnedRows(now.plusDays(1));
+    var operator = operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow();
+    var cases = prepareDeletionCases(guestId, reporterId, operator.getOperatorId());
+
+    deleteThrough(path, guestId);
+
+    assertGuestRows(guestId, 0);
+    assertThat(applicationEvents.stream(GuestDeleted.class).map(GuestDeleted::guestId).toList())
+        .containsExactly(guestId);
+    var expiredReport = new Material(REPORT_ORIGINAL, cases.reportId(), cases.reportId());
+    var unapprovedFile = new Material(INQUIRY_ATTACHMENT, cases.completedInquiryId(), cases.unapprovedFileId());
+    var pendingOriginal = new Material(INQUIRY_ORIGINAL, cases.pendingInquiryId(), cases.pendingInquiryId());
+    var pendingFile = new Material(INQUIRY_ATTACHMENT, cases.pendingInquiryId(), cases.pendingFileId());
+    assertThat(casePurgeCandidates()).containsExactlyInAnyOrder(expiredReport, unapprovedFile);
+
+    // 삭제 전에 완료된 사건은 승인 상태와 기한을 적용하고 진행 중인 사건은 그대로 처리할 수 있다.
+    await().alias("커밋 이후 완료된 사건 파기").atMost(8, SECONDS).untilAsserted(() -> {
+      assertThat(attachmentIds(cases.completedInquiryId())).containsExactly(cases.approvedFileId());
+      assertThat(jdbcTemplate.queryForMap("SELECT * FROM report WHERE id = ?", cases.reportId()))
+          .containsEntry("target_guest_id", null).containsEntry("reporter_guest_id", reporterId)
+          .containsEntry("status", "RESOLVED").containsEntry("result_type", "NO_ACTION")
+          .containsEntry("resolved_at", Timestamp.from(NOW.minus(91, ChronoUnit.DAYS)))
+          .containsEntry("description", null).containsEntry("target_nickname", null);
+    });
+    assertThat(jdbcTemplate.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.completedInquiryId()))
+        .containsEntry("guest_id", null).containsEntry("status", "ANSWERED")
+        .containsEntry("body", "승인된 문의 원문").containsEntry("original_purged_at", null);
+    assertThat(jdbcTemplate.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.pendingInquiryId()))
+        .containsEntry("guest_id", null).containsEntry("status", "IN_PROGRESS")
+        .containsEntry("body", "처리 중인 문의 원문");
+    assertThat(attachmentIds(cases.pendingInquiryId())).containsExactly(cases.pendingFileId());
+
+    // 삭제 뒤에 사건을 완료하면 이 시점에 처음으로 미승인 원문과 파일을 파기한다.
+    adminInquiries.confirmAnswer(cases.pendingInquiryId(), operator.getOperatorId(), operator.getSessionVersion());
+    assertThat(casePurgeCandidates()).containsExactlyInAnyOrder(expiredReport, unapprovedFile, pendingOriginal, pendingFile);
+    await().alias("삭제 후 종결된 사건 파기 및 감사").atMost(8, SECONDS).untilAsserted(() -> {
+      assertThat(attachmentIds(cases.pendingInquiryId())).isEmpty();
+      assertThat(jdbcTemplate.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.pendingInquiryId()))
+          .containsEntry("status", "ANSWERED").containsEntry("answered_at", Timestamp.from(NOW))
+          .containsEntry("body", null);
+      assertThat(casePurgeAudits(cases)).containsExactlyInAnyOrder(expiredReport, unapprovedFile, pendingOriginal, pendingFile);
+    });
+    verify(attachmentStorage).purge(evidenceObjectKey(cases.completedInquiryId(), 2));
+    verify(attachmentStorage).purge(evidenceObjectKey(cases.pendingInquiryId(), 1));
+    verifyNoMoreInteractions(attachmentStorage);
+  }
+
+  private void deleteThrough(DeletionPath path, long guestId) throws Exception {
+    switch (path) {
+      case SELF_DELETE -> {
+        String token = sessionTokens.generate();
+        new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbcTemplate.update(
+            "UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", sessionTokens.hashForLookup(token), guestId));
+        mvc.perform(delete("/api/v1/guests/me").secure(true).cookie(new Cookie("guestId", token)))
+            .andExpect(status().isNoContent());
+      }
+      case ADMIN_DELETE -> {
+        var admin = login(ADMIN_LOGIN_ID);
+        mvc.perform(adminDeletion(admin, readCsrf(admin), guestId, DELETION_BODY)).andExpect(status().isNoContent());
+      }
+      case INACTIVITY_EXPIRATION -> expirationScheduler.deleteExpiredGuests();
+    }
+  }
+
+  private DeletionCases prepareDeletionCases(long guestId, long reporterId, long operatorId) {
+    return new TransactionTemplate(transactionManager).execute(ignored -> {
+      var answeredAt = NOW.minus(1, ChronoUnit.DAYS).atOffset(ZoneOffset.UTC);
+      var resolvedAt = NOW.minus(91, ChronoUnit.DAYS).atOffset(ZoneOffset.UTC);
+      long pendingInquiry = insertInquiry(guestId, operatorId, "IN_PROGRESS", "처리 중인 문의 원문", answeredAt, null);
+      long completedInquiry = insertInquiry(guestId, operatorId, "ANSWERED", "승인된 문의 원문", answeredAt, answeredAt);
+      long pendingFile = insertEvidenceAttachment(pendingInquiry, 1);
+      long approvedFile = insertEvidenceAttachment(completedInquiry, 1);
+      long unapprovedFile = insertEvidenceAttachment(completedInquiry, 2);
+      long report = jdbcTemplate.queryForObject("""
+          INSERT INTO report (reporter_guest_id, target_guest_id, assignee_operator_id, type, status, description,
+              occurred_at, room_id, target_nickname, result_type, assigned_at, resolved_at)
+          VALUES (?, ?, ?, 'OTHER', 'RESOLVED', '신고 원문', ?, 42, '신고 대상', 'NO_ACTION', ?, ?) RETURNING id
+          """, Long.class, reporterId, guestId, operatorId, resolvedAt.minusMinutes(5), resolvedAt, resolvedAt);
+      approveEvidence(completedInquiry, null, null, operatorId, answeredAt);
+      approveEvidence(null, null, approvedFile, operatorId, answeredAt);
+      approveEvidence(null, report, null, operatorId, resolvedAt);
+      return new DeletionCases(pendingInquiry, completedInquiry, report, pendingFile, approvedFile, unapprovedFile);
+    });
+  }
+
+  private long insertInquiry(long guestId, long operatorId, String status, String body, OffsetDateTime assignedAt,
+      OffsetDateTime answeredAt) {
+    return jdbcTemplate.queryForObject("""
+        INSERT INTO inquiry (guest_id, assignee_operator_id, status, title, body, public_answer, assigned_at, answered_at)
+        VALUES (?, ?, ?, '계정 삭제 문의', ?, '문의 답변', ?, ?) RETURNING id
+        """, Long.class, guestId, operatorId, status, body, assignedAt, answeredAt);
+  }
+
+  private long insertEvidenceAttachment(long inquiryId, int order) {
+    return jdbcTemplate.queryForObject("""
+        INSERT INTO inquiry_attachment (inquiry_id, object_key, original_filename, content_type, size_bytes, attachment_order)
+        VALUES (?, ?, 'evidence.png', 'image/png', 32, ?) RETURNING id
+        """, Long.class, inquiryId, evidenceObjectKey(inquiryId, order), order);
+  }
+
+  private void approveEvidence(Long inquiryId, Long reportId, Long attachmentId, long operatorId, OffsetDateTime completedAt) {
+    jdbcTemplate.update("""
+        INSERT INTO case_evidence_retention (inquiry_id, report_id, inquiry_attachment_id, proposed_by_operator_id,
+            proposal_reason, proposed_at, decision, decided_by_operator_id, decision_reason, decided_at, purge_at)
+        VALUES (?, ?, ?, ?, '사건 자료 보관 제안', ?, 'APPROVED', ?, '보관 승인', ?, ?)
+        """, inquiryId, reportId, attachmentId, operatorId, completedAt.minusMinutes(2), operatorId,
+        completedAt.minusMinutes(1), completedAt.plusDays(90));
+  }
+
+  private String evidenceObjectKey(long inquiryId, int order) {
+    return "inquiries/deletion-" + inquiryId + "-" + order;
+  }
+
+  private List<Long> attachmentIds(long inquiryId) {
+    return jdbcTemplate.queryForList("SELECT id FROM inquiry_attachment WHERE inquiry_id = ? ORDER BY attachment_order",
+        Long.class, inquiryId);
+  }
+
+  private List<Material> casePurgeCandidates() {
+    return applicationEvents.stream(CaseEvidencePurgeCandidates.class).flatMap(event -> event.materials().stream()).toList();
+  }
+
+  private List<Material> casePurgeAudits(DeletionCases cases) {
+    return jdbcTemplate.query("""
+        SELECT evidence_type, case_id, evidence_id FROM case_evidence_audit WHERE action = 'PURGE'
+          AND ((evidence_type = 'REPORT_ORIGINAL' AND case_id = ?)
+            OR (evidence_type IN ('INQUIRY_ORIGINAL', 'INQUIRY_ATTACHMENT') AND case_id IN (?, ?)))
+        """, (row, index) -> new Material(EvidenceType.valueOf(row.getString(1)), row.getLong(2), row.getLong(3)),
+        cases.reportId(), cases.pendingInquiryId(), cases.completedInquiryId());
   }
 
   @Test
@@ -882,5 +1047,15 @@ class GuestDeletionPostgresIntegrationTest {
   }
 
   private record CsrfHeader(String name, String token) {
+  }
+
+  private record DeletionCases(long pendingInquiryId, long completedInquiryId, long reportId, long pendingFileId,
+                               long approvedFileId, long unapprovedFileId) {
+  }
+
+  private enum DeletionPath {
+    SELF_DELETE,
+    ADMIN_DELETE,
+    INACTIVITY_EXPIRATION
   }
 }
