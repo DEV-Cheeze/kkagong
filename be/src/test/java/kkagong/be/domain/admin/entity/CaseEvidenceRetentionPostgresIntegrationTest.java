@@ -1,21 +1,36 @@
 package kkagong.be.domain.admin.entity;
 
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ATTACHMENT;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ORIGINAL;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.REPORT_ORIGINAL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.Mockito.when;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.CaseEvidenceRetentionBuilder;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
+import kkagong.be.domain.admin.repository.AdminInquiryQueryRepository;
+import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
+import kkagong.be.domain.admin.service.AdminDailyFocusService;
+import kkagong.be.domain.admin.service.AdminInquiryService;
+import kkagong.be.domain.admin.service.AdminReportService;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates.Material;
+import kkagong.be.domain.admin.service.CaseEvidencePurgePlanner;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.inquiry.entity.Inquiry;
 import kkagong.be.domain.inquiry.entity.InquiryAttachment;
 import kkagong.be.domain.inquiry.enums.InquiryStatus;
@@ -23,20 +38,27 @@ import kkagong.be.domain.report.entity.Report;
 import kkagong.be.domain.report.enums.ReportResultType;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
+import kkagong.be.global.room.RoomManager;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,6 +70,10 @@ import org.springframework.transaction.support.TransactionTemplate;
     "spring.jpa.hibernate.ddl-auto=validate"
 })
 @AutoConfigureTestDatabase(replace = Replace.NONE)
+@Import({GuestDeletionService.class, CaseEvidencePurgePlanner.class, AdminInquiryService.class, AdminReportService.class,
+    AdminInquiryQueryRepository.class, AdminReportQueryRepository.class})
+@MockitoBean(types = {AdminDailyFocusService.class, RoomManager.class})
+@RecordApplicationEvents
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class CaseEvidenceRetentionPostgresIntegrationTest {
 
@@ -72,6 +98,17 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
 
   @Autowired
   private JdbcTemplate jdbc;
+
+  @Autowired
+  private GuestDeletionService guestDeletion;
+  @Autowired
+  private AdminInquiryService adminInquiries;
+  @Autowired
+  private AdminReportService adminReports;
+  @Autowired
+  private ApplicationEvents applicationEvents;
+  @MockitoBean
+  private Clock clock;
 
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
@@ -413,6 +450,114 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
     });
   }
 
+  @Test
+  @DisplayName("계정 삭제 시 진행 중인 사건은 유지하고 종결 시점에 원문과 첨부의 파기 대상을 판정한다")
+  void classifiesEvidenceWhenCasesCompleteAfterGuestDeletion() {
+    var cases = persistCasesForPurge(Decision.PROPOSED);
+    when(clock.instant()).thenReturn(DECIDED_AT.plusSeconds(60));
+
+    assertThat(guestDeletion.deleteGuest(cases.guestId())).isTrue();
+
+    // 같은 게스트가 문의 작성자이자 신고 대상이다. 게스트 참조만 빠지고 사건과 자료는 그대로 남는다.
+    assertThat(jdbc.queryForMap("SELECT guest_id, status, body FROM inquiry WHERE id = ?", cases.inquiryId()))
+        .containsEntry("guest_id", null).containsEntry("status", "IN_PROGRESS").containsEntry("body", "문의 원문");
+    assertThat(jdbc.queryForMap("SELECT target_guest_id, status, description FROM report WHERE id = ?", cases.reportId()))
+        .containsEntry("target_guest_id", null).containsEntry("status", "UNDER_REVIEW")
+        .containsEntry("description", "신고 원문");
+    assertThat(jdbc.queryForList("SELECT id FROM inquiry_attachment WHERE inquiry_id = ?", Long.class, cases.inquiryId()))
+        .containsExactlyInAnyOrder(cases.approvedFileId(), cases.rejectedFileId(), cases.unreviewedFileId());
+    assertThat(attachmentPurgeAt(cases.approvedFileId())).isNull();
+    assertThat(purgeCandidates()).isEmpty();
+
+    completeCases(cases);
+
+    assertThat(jdbc.queryForObject("SELECT status FROM inquiry WHERE id = ?", String.class, cases.inquiryId()))
+        .isEqualTo("ANSWERED");
+    assertThat(jdbc.queryForObject("SELECT status FROM report WHERE id = ?", String.class, cases.reportId()))
+        .isEqualTo("RESOLVED");
+    assertThat(attachmentPurgeAt(cases.approvedFileId()).toInstant()).isEqualTo(ANSWERED_AT.plus(RETENTION_PERIOD));
+    assertThat(attachmentPurgeAt(cases.rejectedFileId())).isNull();
+    assertThat(purgeCandidates()).containsExactlyInAnyOrder(
+        new Material(INQUIRY_ORIGINAL, cases.inquiryId(), cases.inquiryId()),
+        new Material(INQUIRY_ATTACHMENT, cases.inquiryId(), cases.rejectedFileId()),
+        new Material(INQUIRY_ATTACHMENT, cases.inquiryId(), cases.unreviewedFileId()),
+        new Material(REPORT_ORIGINAL, cases.reportId(), cases.reportId()));
+  }
+
+  @ParameterizedTest(name = "파기 기한 기준 {0} 마이크로초에 계정 삭제")
+  @ValueSource(longs = {-1L, 0L})
+  @DisplayName("이미 종결된 사건은 승인 자료도 정확히 파기 기한부터 파기 대상으로 판정한다")
+  void classifiesCompletedCasesAtRetentionBoundary(long microsFromPurgeAt) {
+    var cases = persistCasesForPurge(Decision.APPROVED);
+    completeCases(cases);
+    assertThat(purgeCandidates()).isEmpty();
+
+    Instant purgeAt = ANSWERED_AT.plus(RETENTION_PERIOD);
+    assertThat(attachmentPurgeAt(cases.approvedFileId()).toInstant()).isEqualTo(purgeAt);
+    when(clock.instant()).thenReturn(purgeAt.plus(microsFromPurgeAt, ChronoUnit.MICROS));
+
+    assertThat(guestDeletion.deleteGuest(cases.guestId())).isTrue();
+
+    // 반려·미승인 파일은 언제나 파기 대상이고, 승인된 원문·파일은 기한 도달 시에만 추가된다.
+    var expected = new ArrayList<>(List.of(
+        new Material(INQUIRY_ATTACHMENT, cases.inquiryId(), cases.rejectedFileId()),
+        new Material(INQUIRY_ATTACHMENT, cases.inquiryId(), cases.unreviewedFileId())));
+    if (microsFromPurgeAt == 0L) {
+      expected.add(new Material(INQUIRY_ORIGINAL, cases.inquiryId(), cases.inquiryId()));
+      expected.add(new Material(INQUIRY_ATTACHMENT, cases.inquiryId(), cases.approvedFileId()));
+      expected.add(new Material(REPORT_ORIGINAL, cases.reportId(), cases.reportId()));
+    }
+    assertThat(purgeCandidates()).containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  private CasesForPurge persistCasesForPurge(Decision originalDecision) {
+    return transaction().execute(ignored -> {
+      var guest = persistGuest("삭제할 게스트");
+      var manager = persistManager();
+      var admin = persistAdmin();
+      var inquiry = persistAssignedInquiry(manager, guest);
+      var report = persistAssignedReport(manager, guest);
+      inquiry.saveAnswerDraft(manager, "문의에 대한 답변");
+
+      var approvedFile = persistAttachment(inquiry, 1);
+      var rejectedFile = persistAttachment(inquiry, 2);
+      var unreviewedFile = persistAttachment(inquiry, 3);
+      persistDecision(proposalBy(manager).inquiry(inquiry).build(), admin, originalDecision);
+      persistDecision(proposalBy(manager).report(report).build(), admin, originalDecision);
+      persistDecision(proposalBy(manager).inquiryAttachment(approvedFile).build(), admin, Decision.APPROVED);
+      persistDecision(proposalBy(manager).inquiryAttachment(rejectedFile).build(), admin, Decision.REJECTED);
+
+      return new CasesForPurge(guest.getGuestId(), manager.getOperatorId(), manager.getSessionVersion(),
+          inquiry.getInquiryId(), report.getReportId(), approvedFile.getAttachmentId(), rejectedFile.getAttachmentId(),
+          unreviewedFile.getAttachmentId());
+    });
+  }
+
+  private void persistDecision(CaseEvidenceRetention retention, OperatorAccount admin, Decision decision) {
+    if (decision != Decision.PROPOSED) {
+      boolean approve = decision == Decision.APPROVED;
+      retention.decide(admin, approve, approve ? APPROVAL_REASON : REJECTION_REASON, DECIDED_AT);
+    }
+    persistProposal(retention);
+  }
+
+  private void completeCases(CasesForPurge cases) {
+    // 두 사건의 보관 만료 시각을 같은 경계에서 검증할 수 있게 완료 시각을 맞춘다.
+    when(clock.instant()).thenReturn(ANSWERED_AT);
+    adminInquiries.confirmAnswer(cases.inquiryId(), cases.managerId(), cases.sessionVersion());
+    adminReports.resolve(cases.reportId(), cases.managerId(), cases.sessionVersion(), ReportResultType.NO_ACTION);
+  }
+
+  private OffsetDateTime attachmentPurgeAt(long attachmentId) {
+    return jdbc.queryForObject("SELECT purge_at FROM case_evidence_retention WHERE inquiry_attachment_id = ?",
+        OffsetDateTime.class, attachmentId);
+  }
+
+  private List<Material> purgeCandidates() {
+    return applicationEvents.stream(CaseEvidencePurgeCandidates.class).flatMap(event -> event.materials().stream())
+        .toList();
+  }
+
   private void assertDecision(CaseEvidenceRetention retention, long adminId, Decision decision, String reason) {
     assertThat(retention.getDecision()).isEqualTo(decision);
     assertThat(retention.getDecidedByOperatorId()).isEqualTo(adminId);
@@ -421,14 +566,21 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
   }
 
   private Inquiry persistAssignedInquiry(OperatorAccount manager) {
-    var inquiry = Inquiry.builder().guest(persistGuest("문의 작성자")).title("이용 문의").body("문의 원문").build();
+    return persistAssignedInquiry(manager, persistGuest("문의 작성자"));
+  }
+
+  private Inquiry persistAssignedInquiry(OperatorAccount manager, Guest author) {
+    var inquiry = Inquiry.builder().guest(author).title("이용 문의").body("문의 원문").build();
     inquiry.assignTo(manager, PROPOSED_AT.minusSeconds(60));
     entityManager.persist(inquiry);
     return inquiry;
   }
 
   private Report persistAssignedReport(OperatorAccount manager) {
-    var target = persistGuest("신고 대상");
+    return persistAssignedReport(manager, persistGuest("신고 대상"));
+  }
+
+  private Report persistAssignedReport(OperatorAccount manager, Guest target) {
     var report = Report.builder()
         .reporter(persistGuest("신고자"))
         .target(target)
@@ -565,5 +717,9 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
   }
 
   private record PurgeFixture(CompletedCases cases, long attachmentId, long retentionId, long auditId) {
+  }
+
+  private record CasesForPurge(long guestId, long managerId, long sessionVersion, long inquiryId, long reportId,
+                               long approvedFileId, long rejectedFileId, long unreviewedFileId) {
   }
 }

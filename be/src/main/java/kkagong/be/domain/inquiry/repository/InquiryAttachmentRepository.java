@@ -11,6 +11,10 @@ import org.springframework.data.repository.query.Param;
 
 public interface InquiryAttachmentRepository extends JpaRepository<InquiryAttachment, Long> {
 
+  // 승인 정보가 없는 파일도 파기 대상으로 판정할 수 있도록 전체 첨부 번호를 조회한다.
+  @Query("SELECT a.attachmentId FROM InquiryAttachment a WHERE a.inquiry.inquiryId = :inquiryId ORDER BY a.attachmentOrder")
+  List<Long> findIdsByInquiryId(@Param("inquiryId") Long inquiryId);
+
   // 본인 문의에 연결된 첨부를 접수할 때 지정한 순서로 조회한다.
   List<InquiryAttachment> findAllByInquiry_InquiryIdAndInquiry_Guest_GuestIdOrderByAttachmentOrder(
       Long inquiryId, Long guestId);

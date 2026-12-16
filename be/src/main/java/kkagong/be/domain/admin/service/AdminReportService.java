@@ -45,6 +45,7 @@ public class AdminReportService {
   private final GuestSanctionRepository sanctions;
   private final OperatorAccountRepository operatorAccounts;
   private final CaseEvidenceRetentionRepository retentions;
+  private final CaseEvidencePurgePlanner evidencePurgePlanner;
   private final RoomStateRepository roomStateRepository;
   private final RoomManager roomManager;
   private final Clock clock;
@@ -110,6 +111,7 @@ public class AdminReportService {
     var report = lockReport(reportId);
     var operator = requireSessionOperator(operatorId, sessionVersion);
 
+    boolean alreadyResolved = report.getResolvedAt() != null;
     // 새 조치 적용을 확정할 때만, 신고 행 잠금 안에서 신고와 대상이 모두 일치하는 제재를 확인한다.
     report.resolve(operator, resultType, clock.instant().truncatedTo(ChronoUnit.MICROS), () -> {
       var target = report.getTarget();
@@ -119,11 +121,17 @@ public class AdminReportService {
     var approval = retentions.findByReport_ReportIdAndDecision(reportId, Decision.APPROVED);
     approval.ifPresent(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
 
-    // 확정 요청을 다시 보내도 열람 기한이 지난 결과 문구가 노출되지 않도록 한다.
     boolean accountDeleted = report.getReporter() == null || report.getTarget() == null;
     Instant approvedPurgeAt = approval.map(CaseEvidenceRetention::getPurgeAt).orElse(null);
+    Instant now = clock.instant();
+    // 신고자나 대상이 삭제된 상태에서 처음 완료하면 원문의 보관 여부를 판정한다.
+    if (!alreadyResolved && accountDeleted) {
+      evidencePurgePlanner.classifyCompletedReport(report, approvedPurgeAt, now);
+    }
+
+    // 확정 요청을 다시 보내도 열람 기한이 지난 결과 문구가 노출되지 않도록 한다.
     boolean resultReadable = report.getOriginalPurgedAt() == null
-        && CaseEvidenceRetention.allowsReadAt(accountDeleted, report.getResolvedAt(), approvedPurgeAt, clock.instant());
+        && CaseEvidenceRetention.allowsReadAt(accountDeleted, report.getResolvedAt(), approvedPurgeAt, now);
     return new AdminReportResolutionResponse(report.getReportId(), report.getStatus(), report.getResultType(),
         resultReadable ? report.getPublicResult() : null, report.getResolvedAt());
   }
