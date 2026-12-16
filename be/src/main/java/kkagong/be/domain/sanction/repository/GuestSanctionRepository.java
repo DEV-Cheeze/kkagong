@@ -11,6 +11,9 @@ import org.springframework.data.repository.query.Param;
 
 public interface GuestSanctionRepository extends JpaRepository<GuestSanction, Long> {
 
+  // 조치 이력이 같은 신고와 그 신고의 대상 게스트에 모두 연결되어 있는지 확인한다.
+  boolean existsByReport_ReportIdAndGuest_GuestId(long reportId, long guestId);
+
   // 대상 게스트에 속한 조치 행을 잠가 같은 제한의 해제 요청을 직렬화한다.
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT s FROM GuestSanction s WHERE s.sanctionId = :sanctionId AND s.guest.guestId = :guestId")

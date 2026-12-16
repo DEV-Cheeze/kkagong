@@ -19,6 +19,7 @@ import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.domain.report.repository.ReportRepository;
 import kkagong.be.domain.room.repository.RoomStateRepository;
+import kkagong.be.domain.sanction.repository.GuestSanctionRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.RoomManager;
@@ -37,6 +38,7 @@ public class AdminReportService {
 
   private final AdminReportQueryRepository reportQueries;
   private final ReportRepository reports;
+  private final GuestSanctionRepository sanctions;
   private final OperatorAccountRepository operatorAccounts;
   private final RoomStateRepository roomStateRepository;
   private final RoomManager roomManager;
@@ -103,8 +105,12 @@ public class AdminReportService {
     var report = lockReport(reportId);
     var operator = requireSessionOperator(operatorId, sessionVersion);
 
-    // 최초 응답과 재요청의 시각을 일치시키기 위해 PostgreSQL과 같은 정밀도로 저장한다.
-    report.resolve(operator, resultType, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    // 새 조치 적용을 확정할 때만, 신고 행 잠금 안에서 신고와 대상이 모두 일치하는 제재를 확인한다.
+    report.resolve(operator, resultType, clock.instant().truncatedTo(ChronoUnit.MICROS), () -> {
+      var target = report.getTarget();
+      return target != null && sanctions.existsByReport_ReportIdAndGuest_GuestId(reportId, target.getGuestId());
+    });
+    // 시각은 PostgreSQL과 같은 정밀도로 저장하고 재요청에도 이미 확정된 값을 반환한다.
     return new AdminReportResolutionResponse(report.getReportId(), report.getStatus(), report.getResultType(),
         report.getPublicResult(), report.getResolvedAt());
   }

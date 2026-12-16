@@ -13,6 +13,7 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.report.enums.ReportResultType;
@@ -138,17 +139,20 @@ public class Report extends BaseEntity {
     this.publicResult = publicResult;
   }
 
-  public void resolve(OperatorAccount operator, ReportResultType requestedResult, Instant resolvedAt) {
+  public void resolve(OperatorAccount operator, ReportResultType requestedResult, Instant resolvedAt,
+      BooleanSupplier hasLinkedSanction) {
+    // 최초 확정과 재요청 모두 현재 담당자만 처리할 수 있다.
     requireAssignee(operator);
+    Objects.requireNonNull(requestedResult);
 
-    // 조치 적용은 UC-22에서 확정된 조치를 신고에 연결할 수 있을 때 허용한다.
-    if (requestedResult != ReportResultType.NO_ACTION) {
-      throw new ErrorException(ErrorCode.REPORT_RESOLUTION_ACTION_REQUIRED);
-    }
-
-    // 같은 결과의 재요청은 이미 확정된 결과와 시각을 그대로 사용한다.
+    // 같은 결과의 재요청은 대상 참조가 이후 해제됐어도 기존 결과와 완료 시각을 반환한다.
     if (status == ReportStatus.RESOLVED && resultType == requestedResult) {
       return;
+    }
+
+    // 조치 적용은 해당 신고와 대상에 연결된 제재 이력이 있어야 확정할 수 있다.
+    if (requestedResult == ReportResultType.ACTION_APPLIED && !hasLinkedSanction.getAsBoolean()) {
+      throw new ErrorException(ErrorCode.REPORT_RESOLUTION_ACTION_REQUIRED);
     }
     if (status != ReportStatus.UNDER_REVIEW) {
       throw new ErrorException(ErrorCode.REPORT_RESOLUTION_CONFLICT);

@@ -81,6 +81,7 @@ class AdminReportPostgresIntegrationTest {
   private static final String ASSIGNMENT_PATH = DETAIL_PATH + "/assignee";
   private static final String REVIEW_PATH = DETAIL_PATH + "/review";
   private static final String RESOLUTION_PATH = DETAIL_PATH + "/resolve";
+  private static final String SANCTIONS_PATH = "/api/v1/admin/guests/{guestId}/sanctions";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "report-initial-admin";
   private static final String OPERATOR_PASSWORD = "report-test-password";
@@ -138,7 +139,11 @@ class AdminReportPostgresIntegrationTest {
 
   @BeforeEach
   void setUp() {
-    transaction().executeWithoutResult(ignored -> jdbc.update("DELETE FROM report"));
+    transaction().executeWithoutResult(ignored -> {
+      jdbc.update("DELETE FROM guest_sanction_audit");
+      jdbc.update("DELETE FROM guest_sanction");
+      jdbc.update("DELETE FROM report");
+    });
     reporterId = signUp("신고자");
   }
 
@@ -525,33 +530,74 @@ class AdminReportPostgresIntegrationTest {
     seedReviewText(reportId);
 
     var first = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION)).andReturn();
-    Instant resolvedAt = assertNoActionResolutionResponse(first, reportId);
+    Instant resolvedAt = assertResolutionResponse(first, reportId, ReportResultType.NO_ACTION);
     var expected = new StoredResolution(ReportStatus.RESOLVED, ReportResultType.NO_ACTION, resolvedAt);
     assertThat(readResolution(reportId)).isEqualTo(expected);
 
     var retry = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION)).andReturn();
-    assertThat(assertNoActionResolutionResponse(retry, reportId)).isEqualTo(resolvedAt);
+    assertThat(assertResolutionResponse(retry, reportId, ReportResultType.NO_ACTION)).isEqualTo(resolvedAt);
     assertThat(readResolution(reportId)).isEqualTo(expected);
     assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
   }
 
-  @Test
-  @DisplayName("같은 담당자의 동시 확정 요청 두 건은 같은 결과와 완료 시각을 반환한다")
-  void keepsOneResolutionForConcurrentRequests() throws Exception {
-    long reportId = insertReport(signUp("동시 확정 대상"), INCIDENT_NICKNAME,
+  @ParameterizedTest
+  @EnumSource(OperatorRole.class)
+  @DisplayName("담당 운영자가 연결된 제재로 조치 적용을 확정하고 재요청하면 최초 결과를 유지한다")
+  void resolvesWithLinkedSanctionAndKeepsTheSameResultOnRetry(OperatorRole role) throws Exception {
+    long targetId = signUp("조치 적용 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "report-action-assignee";
+    if (role == OperatorRole.MANAGER) {
+      registerManager(loginId);
+    }
+    var session = login(loginId);
+    var csrf = readCsrf(session);
+    mvc.perform(assignToSelf(session, csrf, reportId)).andExpect(status().isOk());
+    seedReviewText(reportId);
+    long sanctionId = applyLinkedWarning(session, csrf, reportId, targetId);
+
+    var first = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED)).andReturn();
+    Instant resolvedAt = assertResolutionResponse(first, reportId, ReportResultType.ACTION_APPLIED);
+    var expected = new StoredResolution(ReportStatus.RESOLVED, ReportResultType.ACTION_APPLIED, resolvedAt);
+    assertThat(readResolution(reportId)).isEqualTo(expected);
+
+    // 대상 계정이 사라져 제재의 게스트 참조가 해제돼도 이미 확정한 처리 결과는 남는다.
+    assertThat(guestDeletionService.deleteGuest(targetId)).isTrue();
+    assertThat(jdbc.queryForObject("SELECT guest_id FROM guest_sanction WHERE id = ?", Long.class, sanctionId))
+        .isNull();
+    var retry = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED)).andReturn();
+    assertThat(assertResolutionResponse(retry, reportId, ReportResultType.ACTION_APPLIED)).isEqualTo(resolvedAt);
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION))
+        .andExpect(status().isConflict());
+    assertThat(readResolution(reportId)).isEqualTo(expected);
+    assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
+    assertThat(jdbc.queryForList("SELECT id FROM guest_sanction WHERE report_id = ?", Long.class, reportId))
+        .containsExactly(sanctionId);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ReportResultType.class)
+  @DisplayName("같은 담당자의 동시 확정 요청 두 건은 최초 결과와 완료 시각을 반환한다")
+  void keepsOneResolutionForConcurrentRequests(ReportResultType resultType) throws Exception {
+    long targetId = signUp("동시 확정 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
         ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
     seedReviewText(reportId);
     var session = login(ADMIN_LOGIN_ID);
     var csrf = readCsrf(session);
+    if (resultType == ReportResultType.ACTION_APPLIED) {
+      applyLinkedWarning(session, csrf, reportId, targetId);
+    }
 
     var responses = performConcurrentReportRequests(reportId,
-        resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION),
-        resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION));
+        resolveReport(session, csrf, reportId, resultType),
+        resolveReport(session, csrf, reportId, resultType));
 
-    Instant resolvedAt = assertNoActionResolutionResponse(responses.getFirst(), reportId);
-    assertThat(assertNoActionResolutionResponse(responses.getLast(), reportId)).isEqualTo(resolvedAt);
+    Instant resolvedAt = assertResolutionResponse(responses.getFirst(), reportId, resultType);
+    assertThat(assertResolutionResponse(responses.getLast(), reportId, resultType)).isEqualTo(resolvedAt);
     assertThat(readResolution(reportId))
-        .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, ReportResultType.NO_ACTION, resolvedAt));
+        .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, resultType, resolvedAt));
   }
 
   @ParameterizedTest
@@ -570,22 +616,56 @@ class AdminReportPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("제재의 신고 번호나 대상 게스트가 다르면 조치 적용을 409로 거부한다")
+  void rejectsActionAppliedWhenSanctionReportOrTargetDiffers() throws Exception {
+    long targetId = signUp("조치 확인 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    long otherReportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    var session = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(session);
+    long sanctionId = applyLinkedWarning(session, csrf, otherReportId, targetId);
+    var before = readResolution(reportId);
+
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_RESOLUTION_ACTION_REQUIRED.getMessage()));
+    assertThat(readResolution(reportId)).isEqualTo(before);
+
+    // 정상 제재 API가 막는 대상 불일치 자료를 DB에 만들어 확정 경로에서도 거부되는지 확인한다.
+    long otherTargetId = signUp("다른 조치 대상");
+    assertThat(jdbc.update("UPDATE guest_sanction SET report_id = ?, guest_id = ? WHERE id = ?",
+        reportId, otherTargetId, sanctionId)).isOne();
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_RESOLUTION_ACTION_REQUIRED.getMessage()));
+    assertThat(readResolution(reportId)).isEqualTo(before);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ReportResultType.class)
   @DisplayName("비담당 관리자와 매니저의 확정 요청은 403이고 검토 중 상태를 유지한다")
-  void rejectsResolutionFromNonAssignees() throws Exception {
-    long reportId = insertReport(signUp("처리 대상"), INCIDENT_NICKNAME,
+  void rejectsResolutionFromNonAssignees(ReportResultType resultType) throws Exception {
+    long targetId = signUp("처리 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
         ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
-    String ownerLogin = "report-resolve-owner";
-    String otherLogin = "report-resolve-other";
+    String ownerLogin = "report-resolve-owner-" + resultType.name();
+    String otherLogin = "report-resolve-other-" + resultType.name();
     registerManager(ownerLogin);
     registerManager(otherLogin);
     var owner = login(ownerLogin);
-    mvc.perform(assignToSelf(owner, readCsrf(owner), reportId)).andExpect(status().isOk());
+    var ownerCsrf = readCsrf(owner);
+    mvc.perform(assignToSelf(owner, ownerCsrf, reportId)).andExpect(status().isOk());
+    if (resultType == ReportResultType.ACTION_APPLIED) {
+      applyLinkedWarning(owner, ownerCsrf, reportId, targetId);
+    }
     var admin = login(ADMIN_LOGIN_ID);
     var otherManager = login(otherLogin);
 
-    mvc.perform(resolveReport(admin, readCsrf(admin), reportId, ReportResultType.NO_ACTION))
+    mvc.perform(resolveReport(admin, readCsrf(admin), reportId, resultType))
         .andExpect(status().isForbidden());
-    mvc.perform(resolveReport(otherManager, readCsrf(otherManager), reportId, ReportResultType.NO_ACTION))
+    mvc.perform(resolveReport(otherManager, readCsrf(otherManager), reportId, resultType))
         .andExpect(status().isForbidden());
     assertThat(readResolution(reportId)).isEqualTo(new StoredResolution(ReportStatus.UNDER_REVIEW, null, null));
   }
@@ -695,6 +775,16 @@ class AdminReportPostgresIntegrationTest {
     return resolveReport(session, reportId, resultType).header(csrf.name(), csrf.token());
   }
 
+  private long applyLinkedWarning(MockHttpSession session, CsrfHeader csrf, long reportId, long targetId)
+      throws Exception {
+    var response = mvc.perform(post(SANCTIONS_PATH, targetId).secure(true).session(session)
+            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(
+                Map.of("type", "WARNING", "reason", "신고 검토 결과 경고", "reportId", reportId))))
+        .andExpect(status().isCreated()).andReturn().getResponse();
+    return objectMapper.readTree(response.getContentAsByteArray()).path("data").path("sanctionId").asLong();
+  }
+
   private void seedReviewText(long reportId) {
     transaction().executeWithoutResult(ignored -> jdbc.update("""
         UPDATE report SET internal_review = ?, public_result = ? WHERE id = ?
@@ -727,11 +817,11 @@ class AdminReportPostgresIntegrationTest {
     }, reportId);
   }
 
-  private Instant assertNoActionResolutionResponse(MvcResult result, long reportId) throws Exception {
+  private Instant assertResolutionResponse(MvcResult result, long reportId, ReportResultType resultType) throws Exception {
     status().isOk().match(result);
     jsonPath("$.data.reportId").value(reportId).match(result);
     jsonPath("$.data.status").value(ReportStatus.RESOLVED.name()).match(result);
-    jsonPath("$.data.resultType").value(ReportResultType.NO_ACTION.name()).match(result);
+    jsonPath("$.data.resultType").value(resultType.name()).match(result);
     jsonPath("$.data.publicResult").value(PUBLIC_RESULT).match(result);
     return Instant.parse(objectMapper.readTree(result.getResponse().getContentAsByteArray())
         .path("data").path("resolvedAt").asString());
