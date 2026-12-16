@@ -51,6 +51,18 @@ public class Notice extends BaseEntity {
     this.status = NoticeStatus.DRAFT;
   }
 
+  public void updateContent(String title, String body) {
+    if (title == null && body == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    // 두 값을 먼저 검증한 뒤 교체해 생략한 필드와 게시 정보는 유지한다.
+    String updatedTitle = title == null ? this.title : requireText(title);
+    String updatedBody = body == null ? this.body : requireText(body);
+    this.title = updatedTitle;
+    this.body = updatedBody;
+  }
+
   public void publish(Instant now) {
     // 최초 게시 요청만 공개 순서의 기준 시각을 설정한다.
     if (firstPublishedAt == null) {
