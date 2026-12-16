@@ -16,6 +16,7 @@ import kkagong.be.domain.report.repository.ReportRepository;
 import kkagong.be.domain.sanction.entity.GuestSanction;
 import kkagong.be.domain.sanction.entity.GuestSanctionAudit;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
+import kkagong.be.domain.sanction.event.RoomKickApplied;
 import kkagong.be.domain.sanction.repository.GuestSanctionAuditRepository;
 import kkagong.be.domain.sanction.repository.GuestSanctionRepository;
 import kkagong.be.global.exception.ErrorCode;
@@ -23,6 +24,7 @@ import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,6 +42,7 @@ public class AdminGuestSanctionService {
   private final GuestSanctionAuditRepository sanctionAudits;
   private final RoomManager roomManager;
   private final Clock clock;
+  private final ApplicationEventPublisher events;
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public AdminGuestSanctionResponse apply(long guestId, long operatorId, OperatorRole operatorRole,
@@ -85,6 +88,11 @@ public class AdminGuestSanctionService {
     // 조치와 적용 감사 이력을 함께 커밋해 감사 저장 실패 시 조치도 롤백한다.
     sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
         GuestSanctionAudit.Action.APPLY, request.reason(), appliedAt));
+
+    // 적용 감사까지 커밋되면 저장한 참여 ID로 해당 좌석을 반납한다.
+    if (sanction.getType() == GuestSanctionType.ROOM_KICK) {
+      events.publishEvent(new RoomKickApplied(guestId, sanction.getTargetParticipationId()));
+    }
     return new AdminGuestSanctionResponse(sanction.getSanctionId(), guestId, request.reportId(),
         sanction.getType(), sanction.getAppliedAt(), sanction.getExpiresAt(), sanction.getTargetParticipationId());
   }

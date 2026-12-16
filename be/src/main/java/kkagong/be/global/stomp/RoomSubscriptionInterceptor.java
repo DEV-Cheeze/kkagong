@@ -1,17 +1,22 @@
 package kkagong.be.global.stomp;
 
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.event.EventListener;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.MessageHandler;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
-import org.springframework.messaging.support.ChannelInterceptor;
+import org.springframework.messaging.simp.broker.SimpleBrokerMessageHandler;
+import org.springframework.messaging.support.ExecutorChannelInterceptor;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
@@ -19,10 +24,11 @@ import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 
 @Component
 @RequiredArgsConstructor
-public class RoomSubscriptionInterceptor implements ChannelInterceptor {
+public class RoomSubscriptionInterceptor implements ExecutorChannelInterceptor {
 
   private static final String ROOM_TOPIC_PREFIX = "/topic/rooms/";
   private final RoomManager roomManager;
+  private final ObjectProvider<SimpleBrokerMessageHandler> simpleBroker;
   private final Map<String, Map<String, RoomParticipant>> subscriptionsBySession =
       new ConcurrentHashMap<>();
 
@@ -65,17 +71,67 @@ public class RoomSubscriptionInterceptor implements ChannelInterceptor {
         || !(authentication.getPrincipal() instanceof Long guestId)) {
       throw new AccessDeniedException("방 구독에는 게스트 인증이 필요합니다.");
     }
-    RoomParticipant participant = roomManager.findParticipation(guestId)
-        .filter(current -> destination.equals(ROOM_TOPIC_PREFIX + current.roomId()))
-        .orElseThrow(() -> new AccessDeniedException("현재 배정된 방만 구독할 수 있습니다."));
+    // 배정 확인과 구독 등록을 같은 락으로 묶어 강제 퇴장과 순서를 맞춘다.
+    synchronized (roomManager) {
+      RoomParticipant participant = roomManager.findParticipation(guestId)
+          .filter(current -> destination.equals(ROOM_TOPIC_PREFIX + current.roomId()))
+          .orElseThrow(() -> new AccessDeniedException("현재 배정된 방만 구독할 수 있습니다."));
 
-    // 발송 시 수신 세션과 구독 ID로 이 참여를 찾는다. 구독 ID 재사용으로 기존 참여를 덮지 않는다.
-    Map<String, RoomParticipant> subscriptions = subscriptionsBySession.get(sessionId);
-    String subscriptionId = SimpMessageHeaderAccessor.getSubscriptionId(headers);
-    if (subscriptions == null || subscriptionId == null || subscriptionId.isBlank()
-        || subscriptions.putIfAbsent(subscriptionId, participant) != null) {
-      throw new AccessDeniedException("유효한 방 구독을 등록할 수 없습니다.");
+      // 발송 시 수신 세션과 구독 ID로 이 참여를 찾는다. 구독 ID 재사용으로 기존 참여를 덮지 않는다.
+      Map<String, RoomParticipant> subscriptions = subscriptionsBySession.get(sessionId);
+      String subscriptionId = SimpMessageHeaderAccessor.getSubscriptionId(headers);
+      if (subscriptions == null || subscriptionId == null || subscriptionId.isBlank()
+          || subscriptions.putIfAbsent(subscriptionId, participant) != null) {
+        throw new AccessDeniedException("유효한 방 구독을 등록할 수 없습니다.");
+      }
     }
+  }
+
+  public void removeParticipationSubscriptions(RoomParticipant participant) {
+    // 연결된 탭의 방 구독 중 반납 대상 참여의 기록만 제거한다.
+    long guestId = participant.guestId();
+    UUID participationId = participant.participationId();
+    subscriptionsBySession.forEach((sessionId, subscriptions) -> subscriptions.forEach((subscriptionId, subscribed) -> {
+      if (subscribed.guestId() == guestId && participationId.equals(subscribed.participationId())
+          && subscriptions.remove(subscriptionId, subscribed)) {
+        unregisterBrokerSubscription(simpleBroker.getObject(), sessionId, subscriptionId);
+      }
+    }));
+  }
+
+  @Override
+  public void afterMessageHandled(Message<?> message, MessageChannel channel, MessageHandler handler,
+      Exception exception) {
+    var headers = message.getHeaders();
+    var destination = SimpMessageHeaderAccessor.getDestination(headers);
+    if (!(handler instanceof SimpleBrokerMessageHandler broker)
+        || SimpMessageHeaderAccessor.getMessageType(headers) != SimpMessageType.SUBSCRIBE
+        || !isRoomTopic(destination)) {
+      return;
+    }
+
+    String sessionId = SimpMessageHeaderAccessor.getSessionId(headers);
+    String subscriptionId = SimpMessageHeaderAccessor.getSubscriptionId(headers);
+    if (sessionId == null || subscriptionId == null) {
+      return;
+    }
+
+    // 퇴장 직전에 수신 큐에 들어간 구독도 브로커 등록을 마친 시점에 자격을 다시 확인한다.
+    synchronized (roomManager) {
+      Map<String, RoomParticipant> subscriptions = subscriptionsBySession.get(sessionId);
+      if (subscriptions == null || !subscriptions.containsKey(subscriptionId)) {
+        unregisterBrokerSubscription(broker, sessionId, subscriptionId);
+      }
+    }
+  }
+
+  private void unregisterBrokerSubscription(SimpleBrokerMessageHandler broker, String sessionId, String subscriptionId) {
+    // 브로커에서 지정된 세션의 방 구독 한 건을 해제한다. 같은 연결의 개인 구독은 유지한다.
+    var headers = SimpMessageHeaderAccessor.create(SimpMessageType.UNSUBSCRIBE);
+    headers.setSessionId(sessionId);
+    headers.setSubscriptionId(subscriptionId);
+    broker.getSubscriptionRegistry().unregisterSubscription(
+        MessageBuilder.createMessage(new byte[0], headers.getMessageHeaders()));
   }
 
   private boolean hasCurrentRoomSubscription(MessageHeaders headers, String sessionId,

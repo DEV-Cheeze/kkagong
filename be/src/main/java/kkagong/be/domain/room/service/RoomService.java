@@ -18,6 +18,7 @@ import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
 import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
 import kkagong.be.domain.room.event.GuestProfileChanged;
 import kkagong.be.domain.room.repository.RoomStateRepository;
+import kkagong.be.domain.sanction.event.RoomKickApplied;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -26,6 +27,7 @@ import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import kkagong.be.global.stomp.GuestStompMessageSender;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
+import kkagong.be.global.stomp.RoomSubscriptionInterceptor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -45,6 +47,7 @@ public class RoomService {
   private final GuestStompMessageSender messageSender;
   private final SimpMessagingTemplate messagingTemplate;
   private final GuestStompSessionRegistry sessions;
+  private final RoomSubscriptionInterceptor roomSubscriptions;
   private final Clock clock;
 
   public RoomInfoResponse joinRoom(long guestId) {
@@ -87,6 +90,20 @@ public class RoomService {
       roomManager.findParticipation(guestId)
           .filter(participant -> participationId.equals(participant.participationId()))
           .ifPresent(participant -> leaveRoom(guestId));
+    }
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  public void onRoomKickApplied(RoomKickApplied event) {
+    synchronized (roomManager) {
+      // 방 락 안에서 참여 ID를 비교해 조치 시점과 동일한 좌석만 반납한다.
+      roomManager.findParticipation(event.guestId())
+          .filter(participant -> event.participationId().equals(participant.participationId()))
+          .ifPresent(participant -> {
+            // 기존 좌석 반납과 개인 모드 통지를 호출하고, 해당 참여의 방 구독을 정리한다.
+            leaveRoom(participant.guestId());
+            roomSubscriptions.removeParticipationSubscriptions(participant);
+          });
     }
   }
 
