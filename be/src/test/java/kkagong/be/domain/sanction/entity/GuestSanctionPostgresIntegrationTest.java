@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.UUID;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.service.CaseEvidencePurgePlanner;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.report.entity.Report;
@@ -34,6 +35,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -64,6 +66,10 @@ class GuestSanctionPostgresIntegrationTest {
 
   @Autowired
   private GuestDeletionService guestDeletionService;
+
+  // 제재 행의 외래 키를 확인하는 JPA 테스트에서 사건 자료 파기 계획은 대역으로 둔다.
+  @MockitoBean
+  private CaseEvidencePurgePlanner evidencePurgePlanner;
 
   @Autowired
   private JdbcTemplate jdbc;

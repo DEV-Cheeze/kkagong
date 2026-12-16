@@ -4,7 +4,9 @@ import java.util.concurrent.ThreadPoolExecutor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("postgresql")
@@ -20,5 +22,13 @@ public class GuestNotificationConfig {
     executor.setThreadNamePrefix("guest-notification-");
     executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
     return executor;
+  }
+
+  @Bean
+  public TaskScheduler guestSanctionExpirationTaskScheduler() {
+    var scheduler = new ThreadPoolTaskScheduler();
+    scheduler.setPoolSize(1);
+    scheduler.setThreadNamePrefix("guest-sanction-expiration-");
+    return scheduler;
   }
 }

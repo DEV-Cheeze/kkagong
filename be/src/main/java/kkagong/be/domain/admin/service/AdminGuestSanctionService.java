@@ -14,6 +14,8 @@ import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.notification.enums.GuestNotificationType;
+import kkagong.be.domain.notification.event.GuestNotificationRequested;
 import kkagong.be.domain.report.entity.Report;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.repository.ReportRepository;
@@ -25,6 +27,7 @@ import kkagong.be.domain.sanction.event.RoomKickApplied;
 import kkagong.be.domain.sanction.event.SharedRoomRestrictionApplied;
 import kkagong.be.domain.sanction.repository.GuestSanctionAuditRepository;
 import kkagong.be.domain.sanction.repository.GuestSanctionRepository;
+import kkagong.be.domain.sanction.service.GuestSanctionReleaseNotifier;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.RoomManager;
@@ -48,6 +51,7 @@ public class AdminGuestSanctionService {
   private final OperatorAccountRepository operatorAccounts;
   private final GuestSanctionRepository sanctions;
   private final GuestSanctionAuditRepository sanctionAudits;
+  private final GuestSanctionReleaseNotifier releaseNotifier;
   private final RoomManager roomManager;
   private final Clock clock;
   private final ApplicationEventPublisher events;
@@ -112,6 +116,8 @@ public class AdminGuestSanctionService {
     // 조치와 적용 감사 이력을 함께 커밋해 감사 저장 실패 시 조치도 롤백한다.
     sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
         GuestSanctionAudit.Action.APPLY, request.reason(), appliedAt));
+    events.publishEvent(new GuestNotificationRequested(guestId, GuestNotificationType.SANCTION_APPLIED,
+        sanction.getSanctionId(), appliedAt));
 
     // 좌석 반납과 타이머 일시정지는 적용 감사까지 커밋된 뒤 수행한다.
     switch (sanction.getType()) {
@@ -120,7 +126,7 @@ public class AdminGuestSanctionService {
       case FULL_SERVICE_RESTRICTION ->
           events.publishEvent(new FullServiceRestrictionApplied(guestId, sanction.getExpiresAt()));
       case WARNING -> {
-        // 경고의 전달은 알림 처리에 연결한다.
+        // 경고는 위에서 발행한 적용 알림으로 전달한다.
       }
     }
     return new AdminGuestSanctionResponse(sanction.getSanctionId(), guestId, request.reportId(),
@@ -134,6 +140,9 @@ public class AdminGuestSanctionService {
     if (operatorRole != OperatorRole.ADMIN) {
       throw new ErrorException(ErrorCode.FORBIDDEN);
     }
+    // 적용과 만료 판정도 같은 게스트 행부터 잠가 남은 제한이 동시에 바뀌지 않게 한다.
+    guests.lockGuestForUpdate(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_SANCTION_NOT_FOUND));
     var sanction = sanctions.findByGuestIdAndSanctionIdForUpdate(guestId, sanctionId)
         .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_SANCTION_NOT_FOUND));
     var operator = requireCurrentOperator(operatorId, operatorRole, sessionVersion);
@@ -147,6 +156,7 @@ public class AdminGuestSanctionService {
     // 변경 감지로 저장하는 해제 시각과 해제 감사 이력은 함께 커밋된다.
     sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
         GuestSanctionAudit.Action.RELEASE, request.reason(), releasedAt));
+    releaseNotifier.recordManualRelease(guestId, sanction);
 
     // 이후 접근은 남은 유효한 제한으로 판단한다. 일시정지된 타이머는 사용자의 재개 요청을 기다린다.
     return new AdminGuestSanctionReleaseResponse(sanctionId, guestId, sanction.getType(), releasedAt);

@@ -1,6 +1,10 @@
 package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static kkagong.be.domain.notification.enums.GuestNotificationType.SANCTION_APPLIED;
+import static kkagong.be.domain.notification.enums.GuestNotificationType.SANCTION_RELEASED;
+import static kkagong.be.domain.sanction.enums.GuestAccessScope.FULL_ACCESS;
+import static kkagong.be.domain.sanction.enums.GuestAccessScope.PRIVATE_STUDY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.doReturn;
@@ -38,8 +42,11 @@ import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.notification.GuestNotificationTestSupport;
 import kkagong.be.domain.sanction.entity.GuestSanctionAudit.Action;
+import kkagong.be.domain.sanction.enums.GuestAccessScope;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
+import kkagong.be.domain.sanction.service.GuestSanctionExpirationScheduler;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
@@ -92,11 +99,12 @@ import tools.jackson.databind.ObjectMapper;
     "spring.jpa.show-sql=false",
     "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.guest.access-ip-cleanup-cron=-",
-    "kkagong.admin.moderation-audit-cleanup-cron=-"
+    "kkagong.admin.moderation-audit-cleanup-cron=-",
+    "kkagong.sanction.expiration-notification-interval-ms=3600000"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
-@Import(AdminGuestSanctionPostgresIntegrationTest.SanctionClockConfiguration.class)
+@Import({AdminGuestSanctionPostgresIntegrationTest.SanctionClockConfiguration.class, GuestNotificationTestSupport.class})
 class AdminGuestSanctionPostgresIntegrationTest {
 
   private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
@@ -149,6 +157,12 @@ class AdminGuestSanctionPostgresIntegrationTest {
   @Autowired
   private ObjectMapper objectMapper;
 
+  @Autowired
+  private GuestNotificationTestSupport notifications;
+
+  @Autowired
+  private GuestSanctionExpirationScheduler expirationScheduler;
+
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
     registry.add("spring.datasource.url", AdminGuestSanctionPostgresIntegrationTest::jdbcUrl);
@@ -186,6 +200,7 @@ class AdminGuestSanctionPostgresIntegrationTest {
         GuestSanctionType.FULL_SERVICE_RESTRICTION, APPLIED_AT, null, null));
     assertThat(readSanction(response.sanctionId())).isEqualTo(response);
     assertApplyAudit(response.sanctionId(), adminOperatorId(), OperatorRole.ADMIN);
+    notifications.assertOnlyRecipient(SANCTION_APPLIED, response.sanctionId(), guestId);
   }
 
   @ParameterizedTest
@@ -212,6 +227,7 @@ class AdminGuestSanctionPostgresIntegrationTest {
           type, APPLIED_AT, expiresAt, participationId));
       assertThat(readSanction(response.sanctionId())).isEqualTo(response);
       assertApplyAudit(response.sanctionId(), managerId, OperatorRole.MANAGER);
+      notifications.assertOnlyRecipient(SANCTION_APPLIED, response.sanctionId(), guestId);
     } finally {
       roomManager.removeParticipation(guestId);
     }
@@ -325,6 +341,7 @@ class AdminGuestSanctionPostgresIntegrationTest {
         assertThat(failure.getMessage()).contains("reject_test_guest_sanction_audit");
       });
       assertNoSanctionsOrAudits();
+      notifications.assertNoNotification(SANCTION_APPLIED, guestId);
     } finally {
       transaction().executeWithoutResult(ignored -> {
         jdbc.execute("ALTER TABLE guest_sanction_audit DROP CONSTRAINT reject_test_guest_sanction_audit");
@@ -369,6 +386,62 @@ class AdminGuestSanctionPostgresIntegrationTest {
     assertThat(released).isEqualTo(new AdminGuestSanctionReleaseResponse(
         sanctionId, guestId, GuestSanctionType.SHARED_ROOM_RESTRICTION, RELEASED_AT));
     assertReleasedSanction(sanctionId, RELEASED_AT);
+  }
+
+  @Test
+  @DisplayName("수동 해제로 실제 이용 범위가 넓어질 때만 해제 알림을 저장한다")
+  void notifiesManualReleaseOnlyWhenEffectiveAccessImproves() throws Exception {
+    long guestId = signUp("수동 해제 알림");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    var full = sanctionBody(GuestSanctionType.FULL_SERVICE_RESTRICTION, null, null);
+    long firstFull = createSanction(admin, csrf, guestId, full).sanctionId();
+    long secondFull = createSanction(admin, csrf, guestId, full).sanctionId();
+    long shared = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, EXPIRES_AT, null)).sanctionId();
+
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+    releaseSanction(admin, csrf, guestId, firstFull);
+    notifications.assertNoNotification(SANCTION_RELEASED, guestId);
+
+    releaseSanction(admin, csrf, guestId, secondFull);
+    assertReleaseNotification(guestId, secondFull, PRIVATE_STUDY, RELEASED_AT);
+
+    releaseSanction(admin, csrf, guestId, shared);
+    assertReleaseNotification(guestId, shared, FULL_ACCESS, RELEASED_AT);
+    assertThat(releaseNotificationSources(guestId)).containsExactly(secondFull, shared);
+  }
+
+  @Test
+  @DisplayName("같은 시각에 여러 제한이 만료돼도 실제 범위가 바뀔 때 알림은 한 건만 저장된다")
+  void notifiesAutomaticExpirationOncePerEffectiveChange() throws Exception {
+    long guestId = signUp("만료 알림 대상");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    var full = sanctionBody(GuestSanctionType.FULL_SERVICE_RESTRICTION, EXPIRES_AT, null);
+    long firstFull = createSanction(admin, csrf, guestId, full).sanctionId();
+    createSanction(admin, csrf, guestId, full);
+    Instant earlyExpiration = EXPIRES_AT.minusSeconds(60);
+    createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, earlyExpiration, null));
+    Instant finalExpiration = EXPIRES_AT.plusSeconds(60);
+    long shared = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, finalExpiration, null)).sanctionId();
+
+    doReturn(EXPIRES_AT.minusNanos(1)).when(sanctionTestClock).instant();
+    expirationScheduler.notifyExpiredRestrictions();
+    notifications.assertNoNotification(SANCTION_RELEASED, guestId);
+
+    doReturn(EXPIRES_AT).when(sanctionTestClock).instant();
+    expirationScheduler.notifyExpiredRestrictions();
+    expirationScheduler.notifyExpiredRestrictions();
+    assertReleaseNotification(guestId, firstFull, PRIVATE_STUDY, EXPIRES_AT);
+    assertThat(releaseNotificationSources(guestId)).containsExactly(firstFull);
+
+    doReturn(finalExpiration.plusSeconds(10)).when(sanctionTestClock).instant();
+    expirationScheduler.notifyExpiredRestrictions();
+    assertReleaseNotification(guestId, shared, FULL_ACCESS, finalExpiration);
+    assertThat(releaseNotificationSources(guestId)).containsExactly(firstFull, shared);
   }
 
   @Test
@@ -435,6 +508,7 @@ class AdminGuestSanctionPostgresIntegrationTest {
       });
       assertThat(readReleasedAt(sanction.sanctionId())).isNull();
       assertApplyAudit(sanction.sanctionId(), adminOperatorId(), OperatorRole.ADMIN);
+      notifications.assertNoNotification(SANCTION_RELEASED, guestId);
     } finally {
       transaction().executeWithoutResult(ignored -> {
         jdbc.execute("ALTER TABLE guest_sanction_audit DROP CONSTRAINT reject_test_release_audit");
@@ -773,6 +847,21 @@ class AdminGuestSanctionPostgresIntegrationTest {
   private MockHttpServletRequestBuilder releaseRequest(MockHttpSession session, CsrfHeader csrf, long guestId,
       long sanctionId, Map<String, ?> body) {
     return releaseRequest(session, guestId, sanctionId, body).header(csrf.name(), csrf.token());
+  }
+
+  private void assertReleaseNotification(long guestId, long sanctionId, GuestAccessScope scope, Instant notifiedAt) {
+    notifications.assertOnlyRecipient(SANCTION_RELEASED, sanctionId, guestId);
+    assertThat(jdbc.queryForObject("SELECT access_scope_after_release FROM guest_sanction WHERE id = ?",
+        String.class, sanctionId)).isEqualTo(scope.name());
+    assertThat(jdbc.queryForObject("""
+        SELECT created_at FROM guest_notification WHERE guest_id = ? AND type = 'SANCTION_RELEASED' AND source_id = ?
+        """, OffsetDateTime.class, guestId, sanctionId).toInstant()).isEqualTo(notifiedAt);
+  }
+
+  private List<Long> releaseNotificationSources(long guestId) {
+    return jdbc.queryForList("""
+        SELECT source_id FROM guest_notification WHERE guest_id = ? AND type = 'SANCTION_RELEASED' ORDER BY id
+        """, Long.class, guestId);
   }
 
   private Instant readReleasedAt(long sanctionId) {
