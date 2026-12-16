@@ -32,6 +32,7 @@ import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.repository.AdminInquiryQueryRepository;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
 import kkagong.be.domain.admin.repository.CaseEvidencePurgeRepository;
+import kkagong.be.domain.admin.repository.ModerationAuditCleanupRepository;
 import kkagong.be.domain.admin.service.AdminDailyFocusService;
 import kkagong.be.domain.admin.service.AdminInquiryService;
 import kkagong.be.domain.admin.service.AdminReportService;
@@ -40,6 +41,7 @@ import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates.Material;
 import kkagong.be.domain.admin.service.CaseEvidencePurgePlanner;
 import kkagong.be.domain.admin.service.CaseEvidencePurgeScheduler;
 import kkagong.be.domain.admin.service.CaseEvidencePurgeWriter;
+import kkagong.be.domain.admin.service.ModerationAuditCleanupScheduler;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.inquiry.entity.Inquiry;
@@ -95,7 +97,7 @@ import software.amazon.awssdk.services.s3.paginators.ListObjectVersionsIterable;
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 @Import({GuestDeletionService.class, CaseEvidencePurgePlanner.class, AdminInquiryService.class, AdminReportService.class,
     AdminInquiryQueryRepository.class, AdminReportQueryRepository.class, CaseEvidencePurgeRepository.class,
-    CaseEvidencePurgeWriter.class, S3InquiryAttachmentStorage.class})
+    CaseEvidencePurgeWriter.class, S3InquiryAttachmentStorage.class, ModerationAuditCleanupRepository.class})
 @MockitoBean(types = {AdminDailyFocusService.class, RoomManager.class})
 @RecordApplicationEvents
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -137,6 +139,8 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
   private CaseEvidencePurgeWriter purgeWriter;
   @Autowired
   private S3InquiryAttachmentStorage attachmentStorage;
+  @Autowired
+  private ModerationAuditCleanupRepository auditCleanup;
   @MockitoBean(name = "inquiryS3Client")
   private S3Client s3;
   @MockitoBean
@@ -371,6 +375,75 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
           """, OffsetDateTime.class, createdAt);
       assertThat(expiresAt.toInstant()).isEqualTo(Instant.parse("2025-02-28T23:30:00.123456Z"));
     });
+  }
+
+  @Test
+  @DisplayName("V30 운영 감사 정리는 UTC 1년 경계에서 만료된 감사 행만 삭제한다")
+  void deletesModerationAuditsAtTheirOwnCalendarYearBoundary() {
+    assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '30'", Boolean.class))
+        .isTrue();
+    Instant createdAt = Instant.parse("2024-02-29T02:15:00.123456Z");
+    Instant expiresAt = Instant.parse("2025-02-28T02:15:00.123456Z");
+    var records = transaction().execute(ignored -> {
+      jdbc.execute("SET LOCAL TIME ZONE 'Asia/Seoul'");
+      return List.of(
+          insertModerationAudits(createdAt.minus(1, ChronoUnit.MICROS)),
+          insertModerationAudits(createdAt),
+          insertModerationAudits(createdAt.plus(1, ChronoUnit.MICROS)));
+    });
+    var scheduler = new ModerationAuditCleanupScheduler(auditCleanup, clock);
+
+    // JDBC가 나노초를 반올림하더라도 정확한 만료 시각보다 앞서 지우지 않는다.
+    when(clock.instant()).thenReturn(expiresAt.minusNanos(1));
+    scheduler.deleteExpiredAudits();
+
+    assertModerationAuditsExist(records.get(0), false);
+    assertModerationAuditsExist(records.get(1), true);
+    assertModerationAuditsExist(records.get(2), true);
+
+    when(clock.instant()).thenReturn(expiresAt);
+    scheduler.deleteExpiredAudits();
+    scheduler.deleteExpiredAudits();
+
+    assertModerationAuditsExist(records.get(1), false);
+    assertModerationAuditsExist(records.get(2), true);
+    for (var record : records) {
+      assertThat(jdbc.queryForObject("SELECT type FROM guest_sanction WHERE id = ?", String.class, record.sanctionId()))
+          .isEqualTo("SHARED_ROOM_RESTRICTION");
+    }
+  }
+
+  private ModerationAuditRows insertModerationAudits(Instant createdAt) {
+    var timestamp = createdAt.atOffset(ZoneOffset.UTC);
+    long sanctionId = jdbc.queryForObject("""
+        INSERT INTO guest_sanction (type, applied_at, released_at)
+        VALUES ('SHARED_ROOM_RESTRICTION', ?, ?) RETURNING id
+        """, Long.class, timestamp, timestamp);
+    var sanctionAudits = jdbc.queryForList("""
+        INSERT INTO guest_sanction_audit (sanction_id, actor_operator_id, actor_role, action, reason, created_at)
+        VALUES (?, 1, 'ADMIN', 'APPLY', '조치 사유', ?), (?, 1, 'ADMIN', 'RELEASE', '해제 사유', ?) RETURNING id
+        """, Long.class, sanctionId, timestamp, sanctionId, timestamp);
+    long deletionAudit = jdbc.queryForObject("""
+        INSERT INTO guest_deletion_audit (actor_operator_id, actor_role, guest_id, reason, created_at)
+        VALUES (1, 'ADMIN', 1, '삭제 사유', ?) RETURNING id
+        """, Long.class, timestamp);
+    long evidenceId = 200_000L + sanctionId;
+    var evidenceAudits = jdbc.queryForList("""
+        INSERT INTO case_evidence_audit (evidence_type, case_id, evidence_id, action, actor_operator_id, actor_role,
+            reason, created_at)
+        VALUES ('INQUIRY_ORIGINAL', ?, ?, 'APPROVE', 1, 'ADMIN', '승인 사유', ?),
+            ('INQUIRY_ORIGINAL', ?, ?, 'PURGE', NULL, NULL, '파기 사유', ?) RETURNING id
+        """, Long.class, evidenceId, evidenceId, timestamp, evidenceId, evidenceId, timestamp);
+    return new ModerationAuditRows(sanctionId, sanctionAudits, deletionAudit, evidenceAudits);
+  }
+
+  private void assertModerationAuditsExist(ModerationAuditRows audit, boolean expected) {
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_sanction_audit WHERE id IN (?, ?)", Long.class,
+        audit.sanctionAudits().getFirst(), audit.sanctionAudits().getLast())).isEqualTo(expected ? 2L : 0L);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_deletion_audit WHERE id = ?", Long.class,
+        audit.deletionAudit())).isEqualTo(expected ? 1L : 0L);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_audit WHERE id IN (?, ?)", Long.class,
+        audit.evidenceAudits().getFirst(), audit.evidenceAudits().getLast())).isEqualTo(expected ? 2L : 0L);
   }
 
   @Test
@@ -888,5 +961,9 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
 
   private record CasesForPurge(long guestId, long managerId, long sessionVersion, long inquiryId, long reportId,
                                long approvedFileId, long rejectedFileId, long unreviewedFileId) {
+  }
+
+  private record ModerationAuditRows(long sanctionId, List<Long> sanctionAudits, long deletionAudit,
+                                     List<Long> evidenceAudits) {
   }
 }
