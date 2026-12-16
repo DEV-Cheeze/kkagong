@@ -87,14 +87,21 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}",
                 INQUIRY_ATTACHMENT_PATH)
                 .hasAnyRole("ADMIN", "MANAGER")
-            // 문의 본인 배정에는 관리자·매니저 세션과 운영 CSRF 검증을 적용한다.
-            .requestMatchers(HttpMethod.PUT, INQUIRY_ASSIGNEE_PATH)
+            // 신고 조회에는 운영 세션을 적용하고, 상세에서는 서비스가 현재 담당자 여부를 확인한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/reports", "/api/v1/admin/reports/{reportId}")
                 .hasAnyRole("ADMIN", "MANAGER")
-            // 초안과 메모 저장은 운영 세션·CSRF 검증을 거치고, 서비스가 현재 담당자를 확인한다.
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/reports", "/api/v1/admin/reports/{reportId}")
+                .hasAnyRole("ADMIN", "MANAGER")
+            // 문의·신고 본인 배정에는 관리자·매니저 세션과 운영 CSRF 검증을 적용한다.
+            .requestMatchers(HttpMethod.PUT, INQUIRY_ASSIGNEE_PATH, "/api/v1/admin/reports/{reportId}/assignee")
+                .hasAnyRole("ADMIN", "MANAGER")
+            // 문의 초안·메모와 신고 검토 저장은 운영 세션·CSRF 검증을 거치고 담당자를 확인한다.
             .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/inquiries/{inquiryId}/answer-draft",
-                "/api/v1/admin/inquiries/{inquiryId}/internal-memo").hasAnyRole("ADMIN", "MANAGER")
-            // 답변 확정에도 운영 세션과 CSRF 검증을 적용하고 문의의 현재 담당자를 검사한다.
-            .requestMatchers(HttpMethod.POST, "/api/v1/admin/inquiries/{inquiryId}/answer/confirm")
+                "/api/v1/admin/inquiries/{inquiryId}/internal-memo", "/api/v1/admin/reports/{reportId}/review")
+                .hasAnyRole("ADMIN", "MANAGER")
+            // 문의 답변과 신고 결과 확정에는 운영 세션과 CSRF 검증을 적용하고 현재 담당자를 확인한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/inquiries/{inquiryId}/answer/confirm",
+                "/api/v1/admin/reports/{reportId}/resolve")
                 .hasAnyRole("ADMIN", "MANAGER")
             // 문의 재배정과 게스트 변경 요청에는 운영 CSRF 검증과 관리자 역할을 적용한다.
             .requestMatchers(HttpMethod.PATCH, INQUIRY_ASSIGNEE_PATH, "/api/v1/admin/guests/{guestId}/role",
