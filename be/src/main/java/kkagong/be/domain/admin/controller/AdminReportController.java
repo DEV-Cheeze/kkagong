@@ -1,5 +1,6 @@
 package kkagong.be.domain.admin.controller;
 
+import kkagong.be.domain.admin.dto.response.AdminReportAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
 import kkagong.be.domain.admin.service.AdminReportService;
@@ -11,6 +12,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -40,5 +42,12 @@ public class AdminReportController {
       @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("reportId") long reportId) {
     // 운영 세션에서 확인한 운영자 ID와 역할로 신고 상세의 열람 권한을 확인한다.
     return ApiResponse.ok(adminReports.getReport(reportId, operator.getOperatorId(), operator.getRole()));
+  }
+
+  @PutMapping("/{reportId}/assignee")
+  public ApiResponse<AdminReportAssignmentResponse> assignToSelf(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("reportId") long reportId) {
+    // 운영 세션으로 인증된 본인을 담당자로 배정한다.
+    return ApiResponse.ok(adminReports.assignToSelf(reportId, operator.getOperatorId(), operator.getSessionVersion()));
   }
 }

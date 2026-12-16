@@ -1,11 +1,15 @@
 package kkagong.be.domain.admin.service;
 
+import java.time.Clock;
+import java.time.temporal.ChronoUnit;
 import java.util.Set;
+import kkagong.be.domain.admin.dto.response.AdminReportAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse.CurrentTarget;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
+import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.domain.report.repository.ReportRepository;
@@ -28,8 +32,10 @@ public class AdminReportService {
 
   private final AdminReportQueryRepository reportQueries;
   private final ReportRepository reports;
+  private final OperatorAccountRepository operatorAccounts;
   private final RoomStateRepository roomStateRepository;
   private final RoomManager roomManager;
+  private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public AdminReportListResponse getReports(Long reportId, Long targetGuestId, String targetNickname,
@@ -61,6 +67,23 @@ public class AdminReportService {
     return new AdminReportDetailResponse(summary.reportId(), summary.type(), summary.status(), summary.createdAt(),
         summary.assigneeOperatorId(), report.assignedAt(), report.description(), report.incident(), currentTarget,
         report.internalReview(), report.resultType(), report.publicResult(), report.resolvedAt());
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public AdminReportAssignmentResponse assignToSelf(long reportId, long operatorId, long sessionVersion) {
+    // 신고 행을 커밋까지 잠가 다음 배정 요청이 앞선 요청의 처리 결과를 읽도록 한다.
+    var report = reports.findByIdForUpdate(reportId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
+
+    // 행 잠금을 기다리는 사이 운영자 계정이나 세션 버전이 무효화됐는지 확인한다.
+    var operator = operatorAccounts.findById(operatorId)
+        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion)
+        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+
+    // 최초 응답과 재조회한 배정 시각이 일치하도록 DB와 같은 마이크로초 정밀도를 사용한다.
+    report.assignTo(operator, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    return new AdminReportAssignmentResponse(report.getReportId(), report.getStatus(),
+        report.getAssignee().getOperatorId(), report.getAssignedAt());
   }
 
   private CurrentTarget findCurrentTarget(Long guestId) {

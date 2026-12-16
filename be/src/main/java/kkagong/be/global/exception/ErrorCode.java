@@ -31,6 +31,7 @@ public enum ErrorCode {
   INQUIRY_ANSWER_CONFIRMATION_CONFLICT(HttpStatus.CONFLICT, "처리 중인 문의만 답변을 확정할 수 있습니다."),
   INQUIRY_ANSWER_DRAFT_REQUIRED(HttpStatus.CONFLICT, "답변 초안을 저장한 뒤 확정해 주세요."),
   REPORT_NOT_FOUND(HttpStatus.NOT_FOUND, "신고를 찾을 수 없습니다."),
+  REPORT_ASSIGNMENT_CONFLICT(HttpStatus.CONFLICT, "현재 상태에서는 신고를 본인에게 배정할 수 없습니다."),
   ADMIN_TARGET_GUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 게스트를 찾을 수 없습니다."),
   ADMIN_GUEST_ACCESS_IP_NOT_FOUND(HttpStatus.NOT_FOUND, "열람할 수 있는 접속 IP가 없습니다."),
   ADMIN_IP_BLOCK_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 IP 차단 규칙을 찾을 수 없습니다."),

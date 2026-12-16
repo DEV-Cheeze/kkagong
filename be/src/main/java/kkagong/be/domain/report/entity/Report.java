@@ -109,4 +109,22 @@ public class Report extends BaseEntity {
     this.targetNickname = Objects.requireNonNull(targetNickname);
     this.publicTaskTitle = publicTaskTitle;
   }
+
+  public void assignTo(OperatorAccount operator, Instant assignedAt) {
+    // 현재 담당자가 다시 요청하면 저장된 배정 시각과 상태를 유지한다.
+    Long operatorId = Objects.requireNonNull(operator.getOperatorId());
+    if (assignee != null && operatorId.equals(assignee.getOperatorId())) {
+      return;
+    }
+
+    // 접수 상태인 신고만 처음 배정할 수 있다.
+    if (status != ReportStatus.RECEIVED) {
+      throw new ErrorException(ErrorCode.REPORT_ASSIGNMENT_CONFLICT);
+    }
+
+    // 담당자와 배정 시각을 기록하고 같은 변경에서 검토 중으로 전환한다.
+    this.assignedAt = Objects.requireNonNull(assignedAt);
+    this.assignee = operator;
+    this.status = ReportStatus.UNDER_REVIEW;
+  }
 }

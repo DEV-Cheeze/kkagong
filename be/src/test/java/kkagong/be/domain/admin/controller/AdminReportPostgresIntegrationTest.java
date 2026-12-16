@@ -1,18 +1,25 @@
 package kkagong.be.domain.admin.controller;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
 import kkagong.be.domain.admin.entity.OperatorAccount;
+import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
@@ -24,6 +31,7 @@ import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.service.TodoCommandService;
+import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import org.junit.jupiter.api.AfterAll;
@@ -31,9 +39,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -43,6 +54,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -65,6 +77,7 @@ class AdminReportPostgresIntegrationTest {
   private static final String SCHEMA = "admin_report_test_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/admin/reports";
   private static final String DETAIL_PATH = PATH + "/{reportId}";
+  private static final String ASSIGNMENT_PATH = DETAIL_PATH + "/assignee";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "report-initial-admin";
   private static final String OPERATOR_PASSWORD = "report-test-password";
@@ -307,6 +320,93 @@ class AdminReportPostgresIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @EnumSource(OperatorRole.class)
+  @DisplayName("관리자와 매니저가 접수 신고를 본인에게 배정하고 재요청하면 최초 배정 시각을 유지한다")
+  void assignsReceivedReportToSelfAndPreservesAssignedAtOnRetry(OperatorRole role) throws Exception {
+    long reportId = insertReport(signUp("신고 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "report-self-assign-manager";
+    long operatorId = role == OperatorRole.ADMIN ? adminOperatorId() : registerManager(loginId);
+    var session = login(loginId);
+    var csrf = readCsrf(session);
+
+    var first = mvc.perform(assignToSelf(session, csrf, reportId)).andReturn();
+    Instant assignedAt = assertAssignmentResponse(first, reportId, operatorId);
+    var expected = new StoredAssignment(ReportStatus.UNDER_REVIEW, operatorId, assignedAt);
+    assertThat(readAssignment(reportId)).isEqualTo(expected);
+
+    var retry = mvc.perform(assignToSelf(session, csrf, reportId)).andReturn();
+    assertThat(assertAssignmentResponse(retry, reportId, operatorId)).isEqualTo(assignedAt);
+    assertThat(readAssignment(reportId)).isEqualTo(expected);
+  }
+
+  @Test
+  @DisplayName("두 운영자가 같은 신고를 동시에 배정하면 한 명만 성공하고 DB에 성공한 담당자만 남는다")
+  void persistsOnlyTheWinnerOfConcurrentSelfAssignments() throws Exception {
+    long reportId = insertReport(signUp("동시 배정 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    long adminId = adminOperatorId();
+    String managerLogin = "report-concurrent-assign-manager";
+    long managerId = registerManager(managerLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var manager = login(managerLogin);
+    var adminRequest = assignToSelf(admin, readCsrf(admin), reportId);
+    var managerRequest = assignToSelf(manager, readCsrf(manager), reportId);
+
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var requests = transaction().execute(ignored -> {
+        // 먼저 신고 행을 잠근 뒤 두 요청이 모두 PostgreSQL에서 잠금을 기다리는 상태를 만든다.
+        jdbc.queryForObject("SELECT id FROM report WHERE id = ? FOR UPDATE", Long.class, reportId);
+        var adminFuture = executor.submit(() -> mvc.perform(adminRequest).andReturn());
+        var managerFuture = executor.submit(() -> mvc.perform(managerRequest).andReturn());
+        await("두 신고 배정 요청의 행 잠금 대기").pollInSameThread().atMost(10, SECONDS)
+            .until(() -> countRequestsWaitingForReportLock() == 2L);
+        return List.of(adminFuture, managerFuture);
+      });
+
+      var adminResult = requests.get(0).get(10, SECONDS);
+      var managerResult = requests.get(1).get(10, SECONDS);
+      int adminStatus = adminResult.getResponse().getStatus();
+      int managerStatus = managerResult.getResponse().getStatus();
+      assertThat(new int[]{adminStatus, managerStatus}).containsExactlyInAnyOrder(200, 409);
+
+      boolean adminWon = adminStatus == HttpStatus.OK.value();
+      long winnerId = adminWon ? adminId : managerId;
+      Instant assignedAt = assertAssignmentResponse(adminWon ? adminResult : managerResult, reportId, winnerId);
+      jsonPath("$.message").value(ErrorCode.REPORT_ASSIGNMENT_CONFLICT.getMessage())
+          .match(adminWon ? managerResult : adminResult);
+      assertThat(readAssignment(reportId))
+          .isEqualTo(new StoredAssignment(ReportStatus.UNDER_REVIEW, winnerId, assignedAt));
+    }
+  }
+
+  @Test
+  @DisplayName("CSRF 토큰이 없거나 다른 세션의 토큰이면 403을 반환하고 신고를 변경하지 않는다")
+  void rejectsSelfAssignmentWithoutMatchingCsrf() throws Exception {
+    long reportId = insertReport(signUp("CSRF 검증 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    var admin = login(ADMIN_LOGIN_ID);
+    readCsrf(admin);
+    var otherSessionCsrf = readCsrf(new MockHttpSession());
+
+    mvc.perform(put(ASSIGNMENT_PATH, reportId).secure(true).session(admin))
+        .andExpect(status().isForbidden());
+    mvc.perform(assignToSelf(admin, otherSessionCsrf, reportId))
+        .andExpect(status().isForbidden());
+    assertThat(readAssignment(reportId)).isEqualTo(new StoredAssignment(ReportStatus.RECEIVED, null, null));
+  }
+
+  @Test
+  @DisplayName("없는 신고를 본인에게 배정하면 404를 반환한다")
+  void rejectsSelfAssignmentForMissingReport() throws Exception {
+    var admin = login(ADMIN_LOGIN_ID);
+
+    mvc.perform(assignToSelf(admin, readCsrf(admin), Long.MAX_VALUE))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_NOT_FOUND.getMessage()));
+  }
+
   private long signUp(String nickname) {
     String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
     return authService.validateToken(token);
@@ -318,10 +418,13 @@ class AdminReportPostgresIntegrationTest {
     return operatorAccounts.saveAndFlush(manager).getOperatorId();
   }
 
+  private long adminOperatorId() {
+    return operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow().getOperatorId();
+  }
+
   private long insertReport(long targetGuestId, String targetNickname, ReportType type, ReportStatus status,
       OffsetDateTime createdAt) {
-    Long assigneeId = status == ReportStatus.RECEIVED ? null
-        : operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow().getOperatorId();
+    Long assigneeId = status == ReportStatus.RECEIVED ? null : adminOperatorId();
     OffsetDateTime assignedAt = assigneeId == null ? null : createdAt.plusMinutes(1);
     OffsetDateTime resolvedAt = status == ReportStatus.RESOLVED ? createdAt.plusMinutes(2) : null;
     String resultType = status == ReportStatus.RESOLVED ? ReportResultType.NO_ACTION.name() : null;
@@ -336,17 +439,21 @@ class AdminReportPostgresIntegrationTest {
 
   private MockHttpSession login(String loginId) throws Exception {
     var session = new MockHttpSession();
-    var csrfResponse = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true).session(session))
-        .andExpect(status().isOk())
-        .andReturn().getResponse();
-    var csrf = objectMapper.readTree(csrfResponse.getContentAsByteArray()).path("data");
+    var csrf = readCsrf(session);
     var result = mvc.perform(post(ADMIN_AUTH_PATH + "/login").secure(true).session(session)
-            .header(csrf.path("headerName").asString(), csrf.path("token").asString())
+            .header(csrf.name(), csrf.token())
             .contentType(MediaType.APPLICATION_JSON)
             .content(objectMapper.writeValueAsString(Map.of("loginId", loginId, "password", OPERATOR_PASSWORD))))
         .andExpect(status().isNoContent())
         .andReturn();
     return (MockHttpSession) result.getRequest().getSession(false);
+  }
+
+  private CsrfHeader readCsrf(MockHttpSession session) throws Exception {
+    var response = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true).session(session))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    var data = objectMapper.readTree(response.getContentAsByteArray()).path("data");
+    return new CsrfHeader(data.path("headerName").asString(), data.path("token").asString());
   }
 
   private MockHttpServletRequestBuilder list(MockHttpSession session) {
@@ -355,6 +462,44 @@ class AdminReportPostgresIntegrationTest {
 
   private MockHttpServletRequestBuilder detail(MockHttpSession session, long reportId) {
     return get(DETAIL_PATH, reportId).secure(true).session(session);
+  }
+
+  private MockHttpServletRequestBuilder assignToSelf(MockHttpSession session, CsrfHeader csrf, long reportId) {
+    return put(ASSIGNMENT_PATH, reportId).secure(true).session(session).header(csrf.name(), csrf.token());
+  }
+
+  private Instant assertAssignmentResponse(MvcResult result, long reportId, long operatorId) throws Exception {
+    status().isOk().match(result);
+    jsonPath("$.data.reportId").value(reportId).match(result);
+    jsonPath("$.data.status").value(ReportStatus.UNDER_REVIEW.name()).match(result);
+    jsonPath("$.data.assigneeOperatorId").value(operatorId).match(result);
+    return Instant.parse(objectMapper.readTree(result.getResponse().getContentAsByteArray())
+        .path("data").path("assignedAt").asString());
+  }
+
+  private StoredAssignment readAssignment(long reportId) {
+    return jdbc.queryForObject("""
+        SELECT status, assignee_operator_id, assigned_at FROM report WHERE id = ?
+        """, (row, index) -> {
+      var assignedAt = row.getObject("assigned_at", OffsetDateTime.class);
+      return new StoredAssignment(ReportStatus.valueOf(row.getString("status")),
+          row.getObject("assignee_operator_id", Long.class), assignedAt == null ? null : assignedAt.toInstant());
+    }, reportId);
+  }
+
+  private long countRequestsWaitingForReportLock() {
+    // 첫 번째 요청 뒤에 줄을 선 두 번째 요청까지 같은 잠금의 대기자로 센다.
+    return jdbc.queryForObject("""
+        WITH RECURSIVE waiting(pid) AS (
+          SELECT pg_backend_pid()
+          UNION
+          SELECT locks.pid
+          FROM pg_locks locks
+          JOIN waiting ON waiting.pid = ANY (pg_blocking_pids(locks.pid))
+          WHERE NOT locks.granted AND locks.pid IS NOT NULL
+        )
+        SELECT count(*) - 1 FROM waiting
+        """, Long.class);
   }
 
   private ResultActions assertResolvedReportDetail(MockHttpSession session, long reportId, long incidentRoomId)
@@ -390,5 +535,11 @@ class AdminReportPostgresIntegrationTest {
 
   private static String jdbcUrl() {
     return POSTGRES_URL + (POSTGRES_URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA;
+  }
+
+  private record CsrfHeader(String name, String token) {
+  }
+
+  private record StoredAssignment(ReportStatus status, Long assigneeOperatorId, Instant assignedAt) {
   }
 }
