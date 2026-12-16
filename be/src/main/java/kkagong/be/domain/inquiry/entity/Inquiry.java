@@ -51,11 +51,15 @@ public class Inquiry extends BaseEntity {
   @Column(name = "status", nullable = false, length = 16)
   private InquiryStatus status;
 
-  @Column(name = "title", nullable = false, length = MAX_TITLE_LENGTH)
+  @Column(name = "title", length = MAX_TITLE_LENGTH)
   private String title;
 
-  @Column(name = "body", nullable = false, length = MAX_BODY_LENGTH)
+  @Column(name = "body", length = MAX_BODY_LENGTH)
   private String body;
+
+  // 완료된 사건 행을 보존하면서 원문이 파기된 시점을 표시한다.
+  @Column(name = "original_purged_at")
+  private Instant originalPurgedAt;
 
   // 답변 완료 시 공개할 내용과 운영 상세에서 사용할 메모를 별도로 저장한다.
   @Column(name = "public_answer", columnDefinition = "text")

@@ -103,6 +103,21 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/inquiries/{inquiryId}/answer/confirm",
                 "/api/v1/admin/reports/{reportId}/resolve")
                 .hasAnyRole("ADMIN", "MANAGER")
+            // 보관 제안은 운영 세션과 CSRF를 검증한 매니저에게 허용하고 서비스에서 담당자를 확인한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/inquiries/{inquiryId}/retention-proposals",
+                INQUIRY_ATTACHMENT_PATH + "/retention-proposals", "/api/v1/admin/reports/{reportId}/retention-proposals")
+                .hasRole("MANAGER")
+            // 보관 승인·반려는 운영 세션의 CSRF를 검증한 관리자에게만 허용한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/retention-proposals/{retentionId}/decision")
+                .hasRole("ADMIN")
+            // 제재 적용은 운영 세션과 CSRF를 검증하고 서비스에서 역할과 신고 범위를 확인한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/sanctions")
+                .hasAnyRole("ADMIN", "MANAGER")
+            // 제재 해제에는 운영 세션 CSRF 검증과 관리자 권한을 적용한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/sanctions/{sanctionId}/release")
+                .hasRole("ADMIN")
+            // 게스트 자료 삭제는 운영 세션 CSRF 검증을 통과한 관리자에게만 허용한다.
+            .requestMatchers(HttpMethod.DELETE, "/api/v1/admin/guests/{guestId}").hasRole("ADMIN")
             // 문의 재배정과 게스트 변경 요청에는 운영 CSRF 검증과 관리자 역할을 적용한다.
             .requestMatchers(HttpMethod.PATCH, INQUIRY_ASSIGNEE_PATH, "/api/v1/admin/guests/{guestId}/role",
                 "/api/v1/admin/guests/{guestId}/retention",
@@ -114,13 +129,13 @@ public class AdminSecurityConfig {
             // 단일 IP 차단과 해제에도 운영 세션 CSRF 검증과 관리자 권한을 적용한다.
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/ip-blocks",
                 "/api/v1/admin/ip-blocks/{blockId}/release").hasRole("ADMIN")
-            // 이용자 정보·IP 차단 이력·운영 통계 조회는 관리자 세션에 허용한다.
+            // 이용자 정보·IP 차단 및 제재 이력·운영 통계 조회는 관리자 세션에 허용한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/guests", "/api/v1/admin/guests/{guestId}",
-                "/api/v1/admin/ip-blocks/history",
+                "/api/v1/admin/ip-blocks/history", "/api/v1/admin/sanctions/history",
                 "/api/v1/admin/statistics/realtime", "/api/v1/admin/statistics/focus",
                 "/api/v1/admin/statistics/period").hasRole("ADMIN")
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/guests", "/api/v1/admin/guests/{guestId}",
-                "/api/v1/admin/ip-blocks/history",
+                "/api/v1/admin/ip-blocks/history", "/api/v1/admin/sanctions/history",
                 "/api/v1/admin/statistics/realtime", "/api/v1/admin/statistics/focus",
                 "/api/v1/admin/statistics/period").hasRole("ADMIN")
             .anyRequest().denyAll())

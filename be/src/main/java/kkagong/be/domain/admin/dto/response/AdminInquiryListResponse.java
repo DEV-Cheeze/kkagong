@@ -16,11 +16,13 @@ public record AdminInquiryListResponse(
 
   public record InquiryItem(
       long inquiryId,
-      String title,
+      @JsonInclude(JsonInclude.Include.ALWAYS) String title,
       @JsonInclude(JsonInclude.Include.ALWAYS) Author author,
       InquiryStatus status,
       @JsonInclude(JsonInclude.Include.ALWAYS) Assignee assignee,
-      Instant createdAt
+      Instant createdAt,
+      @JsonInclude(JsonInclude.Include.ALWAYS) Instant answeredAt,
+      boolean accountDeleted
   ) {
   }
 

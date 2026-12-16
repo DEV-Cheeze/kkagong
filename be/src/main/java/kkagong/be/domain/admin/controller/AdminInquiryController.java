@@ -3,14 +3,17 @@ package kkagong.be.domain.admin.controller;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
+import kkagong.be.domain.admin.dto.request.AdminEvidenceRetentionProposalRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryAnswerDraftRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryInternalMemoRequest;
 import kkagong.be.domain.admin.dto.request.AdminInquiryReassignmentRequest;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionProposalResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAnswerConfirmationResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse.Assignee;
+import kkagong.be.domain.admin.service.AdminEvidenceRetentionService;
 import kkagong.be.domain.admin.service.AdminInquiryService;
 import kkagong.be.domain.inquiry.controller.InquiryAttachmentDownloadResponse;
 import kkagong.be.domain.inquiry.service.InquiryAttachmentDownloadService;
@@ -18,6 +21,7 @@ import kkagong.be.global.response.ApiResponse;
 import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.InputStreamResource;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,6 +32,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -36,6 +41,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminInquiryController {
 
   private final AdminInquiryService adminInquiries;
+  private final AdminEvidenceRetentionService evidenceRetentions;
   private final InquiryAttachmentDownloadService attachmentDownloads;
   private final InquiryAttachmentDownloadResponse attachmentResponses;
 
@@ -105,6 +111,27 @@ public class AdminInquiryController {
     // 운영 세션의 담당자가 이미 저장한 초안을 확정하고 최종 답변을 반환한다.
     return ApiResponse.ok(adminInquiries.confirmAnswer(inquiryId, operator.getOperatorId(),
         operator.getSessionVersion()));
+  }
+
+  @PostMapping("/{inquiryId}/retention-proposals")
+  @ResponseStatus(HttpStatus.CREATED)
+  public ApiResponse<AdminEvidenceRetentionProposalResponse> proposeRetention(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") long inquiryId,
+      @Valid @RequestBody AdminEvidenceRetentionProposalRequest request) {
+    // 인증된 매니저와 검증한 사유를 넘겨 문의 원문의 보관 제안을 생성한다.
+    return ApiResponse.create(evidenceRetentions.proposeInquiry(inquiryId, operator.getOperatorId(),
+        operator.getSessionVersion(), request.reason()));
+  }
+
+  @PostMapping("/{inquiryId}/attachments/{attachmentId}/retention-proposals")
+  @ResponseStatus(HttpStatus.CREATED)
+  public ApiResponse<AdminEvidenceRetentionProposalResponse> proposeAttachmentRetention(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("inquiryId") long inquiryId,
+      @PathVariable("attachmentId") long attachmentId,
+      @Valid @RequestBody AdminEvidenceRetentionProposalRequest request) {
+    // 문의와 첨부 ID를 함께 전달해 지정한 파일 하나에만 제안을 생성한다.
+    return ApiResponse.create(evidenceRetentions.proposeAttachment(inquiryId, attachmentId,
+        operator.getOperatorId(), operator.getSessionVersion(), request.reason()));
   }
 
   @GetMapping("/{inquiryId}/attachments/{attachmentId}")

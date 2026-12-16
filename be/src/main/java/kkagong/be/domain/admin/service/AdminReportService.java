@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Set;
 import kkagong.be.domain.admin.dto.request.AdminReportReviewRequest;
@@ -9,9 +10,12 @@ import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse.CurrentTarget;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportResolutionResponse;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
+import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.report.entity.Report;
 import kkagong.be.domain.report.enums.ReportResultType;
@@ -19,6 +23,7 @@ import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.domain.report.repository.ReportRepository;
 import kkagong.be.domain.room.repository.RoomStateRepository;
+import kkagong.be.domain.sanction.repository.GuestSanctionRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.RoomManager;
@@ -37,7 +42,10 @@ public class AdminReportService {
 
   private final AdminReportQueryRepository reportQueries;
   private final ReportRepository reports;
+  private final GuestSanctionRepository sanctions;
   private final OperatorAccountRepository operatorAccounts;
+  private final CaseEvidenceRetentionRepository retentions;
+  private final CaseEvidencePurgePlanner evidencePurgePlanner;
   private final RoomStateRepository roomStateRepository;
   private final RoomManager roomManager;
   private final Clock clock;
@@ -67,11 +75,11 @@ public class AdminReportService {
             reports.existsById(reportId) ? ErrorCode.FORBIDDEN : ErrorCode.REPORT_NOT_FOUND));
     var summary = report.summary();
 
-    // 권한 확인을 마친 뒤에만 현재 방 배정과 공개 정보를 읽어 사건 기록과 함께 반환한다.
+    // 원문 열람이 허용되고 대상 계정이 있는 경우에만 현재 방 배정과 공개 정보를 읽는다.
     var currentTarget = findCurrentTarget(summary.target().guestId());
     return new AdminReportDetailResponse(summary.reportId(), summary.type(), summary.status(), summary.createdAt(),
         summary.assigneeOperatorId(), report.assignedAt(), report.description(), report.incident(), currentTarget,
-        report.internalReview(), report.resultType(), report.publicResult(), report.resolvedAt());
+        report.internalReview(), report.resultType(), report.publicResult(), summary.resolvedAt());
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -103,10 +111,29 @@ public class AdminReportService {
     var report = lockReport(reportId);
     var operator = requireSessionOperator(operatorId, sessionVersion);
 
-    // 최초 응답과 재요청의 시각을 일치시키기 위해 PostgreSQL과 같은 정밀도로 저장한다.
-    report.resolve(operator, resultType, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    boolean alreadyResolved = report.getResolvedAt() != null;
+    // 새 조치 적용을 확정할 때만, 신고 행 잠금 안에서 신고와 대상이 모두 일치하는 제재를 확인한다.
+    report.resolve(operator, resultType, clock.instant().truncatedTo(ChronoUnit.MICROS), () -> {
+      var target = report.getTarget();
+      return target != null && sanctions.existsByReport_ReportIdAndGuest_GuestId(reportId, target.getGuestId());
+    });
+    // 신고 행 잠금 안에서 이미 승인된 원문의 파기 기한을 처리 완료 시각으로 채운다.
+    var approval = retentions.findByReport_ReportIdAndDecision(reportId, Decision.APPROVED);
+    approval.ifPresent(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
+
+    boolean accountDeleted = report.getReporter() == null || report.getTarget() == null;
+    Instant approvedPurgeAt = approval.map(CaseEvidenceRetention::getPurgeAt).orElse(null);
+    Instant now = clock.instant();
+    // 신고자나 대상이 삭제된 상태에서 처음 완료하면 원문의 보관 여부를 판정한다.
+    if (!alreadyResolved && accountDeleted) {
+      evidencePurgePlanner.classifyCompletedReport(report, approvedPurgeAt, now);
+    }
+
+    // 확정 요청을 다시 보내도 열람 기한이 지난 결과 문구가 노출되지 않도록 한다.
+    boolean resultReadable = report.getOriginalPurgedAt() == null
+        && CaseEvidenceRetention.allowsReadAt(accountDeleted, report.getResolvedAt(), approvedPurgeAt, now);
     return new AdminReportResolutionResponse(report.getReportId(), report.getStatus(), report.getResultType(),
-        report.getPublicResult(), report.getResolvedAt());
+        resultReadable ? report.getPublicResult() : null, report.getResolvedAt());
   }
 
   private Report lockReport(long reportId) {
@@ -122,7 +149,6 @@ public class AdminReportService {
   }
 
   private CurrentTarget findCurrentTarget(Long guestId) {
-    // 계정이 삭제되면 현재 대상 정보는 null로 반환하고 신고에 기록된 당시 정보는 조회할 수 있다.
     if (guestId == null) {
       return null;
     }

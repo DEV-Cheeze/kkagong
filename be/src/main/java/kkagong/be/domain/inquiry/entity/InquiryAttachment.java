@@ -10,6 +10,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import java.time.Instant;
 import java.util.Objects;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -49,6 +50,10 @@ public class InquiryAttachment {
   @Column(name = "attachment_order", nullable = false, updatable = false)
   private int attachmentOrder;
 
+  // S3 호출 전에 기록해 재시도 중에도 이 첨부가 다시 승인되거나 열리지 않도록 한다.
+  @Column(name = "purge_started_at")
+  private Instant purgeStartedAt;
+
   @Builder
   public InquiryAttachment(Inquiry inquiry, String objectKey, String originalFilename, String contentType,
       long sizeBytes, int attachmentOrder) {
@@ -59,5 +64,11 @@ public class InquiryAttachment {
     this.contentType = contentType;
     this.sizeBytes = sizeBytes;
     this.attachmentOrder = attachmentOrder;
+  }
+
+  public void startPurge(Instant now) {
+    if (purgeStartedAt == null) {
+      purgeStartedAt = now;
+    }
   }
 }

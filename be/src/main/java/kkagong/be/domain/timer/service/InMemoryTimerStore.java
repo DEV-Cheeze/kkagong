@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -32,8 +33,11 @@ public class InMemoryTimerStore {
       return Optional.empty();
     }
     if (recoveryDeadlineByGuestId.containsKey(guestId)) {
-      synchronized (timer) {
+      timer.lock.lock();
+      try {
         discardExpiredRecovery(guestId, timer);
+      } finally {
+        timer.lock.unlock();
       }
     }
     return Optional.ofNullable(timer.state);
@@ -98,30 +102,52 @@ public class InMemoryTimerStore {
   }
 
   public void runWithExistingLock(long guestId, Runnable action) {
-    GuestTimer timer = timers.get(guestId);
-    if (timer == null) {
-      return;
-    }
-    synchronized (timer) {
-      // 이미 정리된 게스트의 늦은 저장 결과가 락 항목을 다시 만들지 않는다.
+    // 이미 정리된 게스트의 늦은 저장 결과가 락 항목을 다시 만들지 않는다.
+    withExistingGuestTimer(guestId, timer -> {
+      action.run();
+      return null;
+    });
+  }
+
+  public Runnable lockForCommit(long guestId) {
+    // 커밋 전후 콜백은 서로 다른 메서드이므로 같은 재진입 락을 획득하고 해제 콜백을 돌려준다.
+    return lockCurrentGuestTimer(guestId).lock::unlock;
+  }
+
+  private GuestTimer lockCurrentGuestTimer(Long guestId) {
+    // 락을 기다리는 동안 삭제가 끝났다면 현재 맵에 남아 있는 락을 찾아 다시 실행한다.
+    while (true) {
+      GuestTimer timer = timers.computeIfAbsent(guestId, id -> new GuestTimer());
+      timer.lock.lock();
       if (timers.get(guestId) == timer) {
-        action.run();
+        return timer;
       }
+      timer.lock.unlock();
     }
   }
 
   private <T> T withGuestTimer(Long guestId, Function<GuestTimer, T> action) {
-    // 락을 기다리는 동안 삭제가 끝났다면 현재 맵에 남아 있는 락을 찾아 다시 실행한다.
-    while (true) {
-      GuestTimer timer = timers.computeIfAbsent(guestId, id -> new GuestTimer());
-      synchronized (timer) {
-        if (timers.get(guestId) == timer) {
-          return action.apply(timer);
-        }
-      }
+    GuestTimer timer = lockCurrentGuestTimer(guestId);
+    try {
+      return action.apply(timer);
+    } finally {
+      timer.lock.unlock();
     }
   }
-  
+
+  private <T> Optional<T> withExistingGuestTimer(Long guestId, Function<GuestTimer, T> action) {
+    GuestTimer timer = timers.get(guestId);
+    if (timer == null) {
+      return Optional.empty();
+    }
+    timer.lock.lock();
+    try {
+      return timers.get(guestId) == timer ? Optional.ofNullable(action.apply(timer)) : Optional.empty();
+    } finally {
+      timer.lock.unlock();
+    }
+  }
+
   public Optional<TimerState> updateIfPresent(Long guestId, UnaryOperator<TimerState> change) {
     return updateIfPresent(guestId, change, state -> {});
   }
@@ -129,18 +155,12 @@ public class InMemoryTimerStore {
   public Optional<TimerState> updateIfPresent(Long guestId, UnaryOperator<TimerState> change,
       Consumer<TimerState> afterSave) {
     // 조회나 종료 예약은 이미 있는 게스트 타이머만 갱신한다.
-    GuestTimer timer = timers.get(guestId);
-    if (timer == null) {
-      return Optional.empty();
-    }
-    synchronized (timer) {
-      if (timers.get(guestId) != timer) {
-        return Optional.empty();
-      }
+    return withExistingGuestTimer(guestId, timer -> {
       discardExpiredRecovery(guestId, timer);
       return Optional.ofNullable(timer.state)
-          .map(current -> saveAndNotify(guestId, timer, change.apply(current), afterSave));
-    }
+          .map(current -> saveAndNotify(guestId, timer, change.apply(current), afterSave))
+          .orElse(null);
+    });
   }
 
   void retainForRecovery(Long guestId, Instant deadline) {
@@ -149,17 +169,12 @@ public class InMemoryTimerStore {
   }
 
   void recoverOnReconnect(Long guestId) {
-    GuestTimer timer = timers.get(guestId);
-    if (timer == null) {
-      return;
-    }
-    synchronized (timer) {
+    withExistingGuestTimer(guestId, timer -> {
       // 마감 전에는 남은 시간을 유지하고, 마감 시각부터는 이전 구간을 삭제한다.
-      if (timers.get(guestId) == timer) {
-        discardExpiredRecovery(guestId, timer);
-        recoveryDeadlineByGuestId.remove(guestId);
-      }
-    }
+      discardExpiredRecovery(guestId, timer);
+      recoveryDeadlineByGuestId.remove(guestId);
+      return null;
+    });
   }
 
   @Scheduled(fixedDelay = 60_000, scheduler = "stompHeartbeatTaskScheduler")
@@ -170,13 +185,11 @@ public class InMemoryTimerStore {
     Instant now = clock.instant();
     recoveryDeadlineByGuestId.forEach((guestId, deadline) -> {
       if (!now.isBefore(deadline)) {
-        GuestTimer timer = timers.get(guestId);
-        if (timer != null) {
-          synchronized (timer) {
-            // 검사 도중 복구되거나 새 보관 기한이 생겼을 수 있으므로 현재 기한을 다시 읽는다.
-            discardExpiredRecovery(guestId, timer);
-          }
-        }
+        withExistingGuestTimer(guestId, timer -> {
+          // 검사 도중 복구되거나 새 보관 기한이 생겼을 수 있으므로 현재 기한을 다시 읽는다.
+          discardExpiredRecovery(guestId, timer);
+          return null;
+        });
       }
     });
   }
@@ -211,6 +224,8 @@ public class InMemoryTimerStore {
   }
 
   private static class GuestTimer {
+    private final ReentrantLock lock = new ReentrantLock();
+
     // 보관 기한이 없으면 find()에서 락 없이 저장된 최신 상태를 읽는다.
     private volatile TimerState state;
   }

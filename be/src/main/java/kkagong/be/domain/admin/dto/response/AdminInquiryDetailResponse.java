@@ -11,8 +11,8 @@ import kkagong.be.domain.inquiry.enums.InquiryStatus;
 
 public record AdminInquiryDetailResponse(
     long inquiryId,
-    String title,
-    String body,
+    @JsonInclude(JsonInclude.Include.ALWAYS) String title,
+    @JsonInclude(JsonInclude.Include.ALWAYS) String body,
     @JsonInclude(JsonInclude.Include.ALWAYS) Author author,
     InquiryStatus status,
     @JsonInclude(JsonInclude.Include.ALWAYS) Assignee assignee,

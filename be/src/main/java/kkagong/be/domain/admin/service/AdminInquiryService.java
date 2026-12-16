@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
@@ -10,10 +11,13 @@ import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse.Assignee;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.InquiryReassignmentAudit;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminInquiryQueryRepository;
+import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
 import kkagong.be.domain.admin.repository.InquiryReassignmentAuditRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.inquiry.entity.Inquiry;
@@ -39,6 +43,8 @@ public class AdminInquiryService {
   private final AdminDailyFocusService dailyFocusService;
   private final OperatorAccountRepository operatorAccounts;
   private final InquiryReassignmentAuditRepository reassignmentAudits;
+  private final CaseEvidenceRetentionRepository retentions;
+  private final CaseEvidencePurgePlanner evidencePurgePlanner;
   private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -82,7 +88,7 @@ public class AdminInquiryService {
 
     return new AdminInquiryDetailResponse(summary.inquiryId(), summary.title(), inquiry.body(), summary.author(),
         summary.status(), summary.assignee(), summary.createdAt(), inquiry.assignedAt(),
-        answered ? inquiry.answeredAt() : null, answerDraft, publicAnswer, inquiry.internalMemo(),
+        answered ? summary.answeredAt() : null, answerDraft, publicAnswer, inquiry.internalMemo(),
         inquiry.attachments(), dailyFocus);
   }
 
@@ -147,10 +153,27 @@ public class AdminInquiryService {
     var inquiry = lockInquiry(inquiryId);
     var operator = requireSessionOperator(operatorId, sessionVersion);
 
+    boolean alreadyAnswered = inquiry.getAnsweredAt() != null;
     // 첫 응답과 재요청의 완료 시각이 일치하도록 DB와 같은 마이크로초 정밀도로 넘긴다.
     inquiry.confirmAnswer(operator, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    // 문의 행 잠금 안에서 이미 승인된 원문·첨부의 파기 기한을 답변 완료 시각으로 채운다.
+    var approvedRetentions = retentions.findInquiryRetentions(inquiry, Decision.APPROVED);
+    approvedRetentions.forEach(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
+
+    boolean accountDeleted = inquiry.getGuest() == null;
+    Instant now = clock.instant();
+    // 삭제된 게스트의 문의가 처음 완료되면 갱신된 승인 기한으로 원문과 첨부를 판정한다.
+    if (!alreadyAnswered && accountDeleted) {
+      evidencePurgePlanner.classifyCompletedInquiry(inquiry, approvedRetentions, now);
+    }
+
+    // 답변 확정과 재요청에서도 상세 조회와 같은 기준으로 답변 텍스트를 공개한다.
+    Instant approvedPurgeAt = approvedRetentions.stream().filter(retention -> retention.getInquiry() != null)
+        .findFirst().map(CaseEvidenceRetention::getPurgeAt).orElse(null);
+    boolean answerReadable = inquiry.getOriginalPurgedAt() == null
+        && CaseEvidenceRetention.allowsReadAt(accountDeleted, inquiry.getAnsweredAt(), approvedPurgeAt, now);
     return new AdminInquiryAnswerConfirmationResponse(inquiry.getInquiryId(), inquiry.getStatus(),
-        inquiry.getPublicAnswer(), inquiry.getAnsweredAt());
+        answerReadable ? inquiry.getPublicAnswer() : null, inquiry.getAnsweredAt());
   }
 
   private Inquiry lockInquiry(Long inquiryId) {

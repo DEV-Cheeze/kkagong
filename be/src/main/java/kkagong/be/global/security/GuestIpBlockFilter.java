@@ -27,13 +27,13 @@ public class GuestIpBlockFilter extends OncePerRequestFilter {
 
   public static final String CLIENT_IP_ATTRIBUTE = GuestIpBlockFilter.class.getName() + ".clientIp";
 
-  private static final RequestMatcher GUEST_API = PathPatternRequestMatcher.withDefaults()
+  static final RequestMatcher GUEST_API = PathPatternRequestMatcher.withDefaults()
       .matcher("/api/v1/**");
-  private static final RequestMatcher STOMP_HANDSHAKE = PathPatternRequestMatcher.withDefaults()
+  static final RequestMatcher STOMP_HANDSHAKE = PathPatternRequestMatcher.withDefaults()
       .matcher("/ws-stomp");
-  private static final RequestMatcher SELF_DELETION = PathPatternRequestMatcher.withDefaults()
+  static final RequestMatcher SELF_DELETION = PathPatternRequestMatcher.withDefaults()
       .matcher(HttpMethod.DELETE, "/api/v1/guests/me");
-  private static final RequestMatcher INQUIRY_SUBMISSION = PathPatternRequestMatcher.withDefaults()
+  static final RequestMatcher INQUIRY_SUBMISSION = PathPatternRequestMatcher.withDefaults()
       .matcher(HttpMethod.POST, "/api/v1/inquiries");
   // 문의 목록과 상세의 조회 경로만 예외로 두어 첨부 경로에는 일반 차단을 적용한다.
   static final RequestMatcher INQUIRY_READ = new OrRequestMatcher(

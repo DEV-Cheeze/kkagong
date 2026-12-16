@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.util.Optional;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
 import kkagong.be.domain.guest.service.AuthService;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
@@ -53,7 +54,8 @@ public class SecurityConfig {
 
   @Bean
   SecurityFilterChain filterChain(HttpSecurity http, ObjectMapper objectMapper, AuthService authService,
-      ClientIpResolver clientIpResolver, Optional<IpBlockRepository> ipBlocks, Clock clock) throws Exception {
+      ClientIpResolver clientIpResolver, Optional<IpBlockRepository> ipBlocks, Clock clock,
+      GuestRestrictionService restrictions) throws Exception {
     RequestMatcher managerActivationRequest = PathPatternRequestMatcher.withDefaults()
         .matcher(HttpMethod.POST, MANAGER_ACTIVATION_PATH);
     http
@@ -66,6 +68,8 @@ public class SecurityConfig {
         .addFilterBefore(new GuestIpBlockFilter(clientIpResolver, ipBlocks, clock, objectMapper), CsrfFilter.class)
         .addFilterBefore(new ExceptionHandlerFilter(objectMapper), GuestIpBlockFilter.class)
         .addFilterBefore(new GuestAuthenticationFilter(authService), UsernamePasswordAuthenticationFilter.class)
+        // 전체 서비스 제한은 쿠키 인증으로 확정한 게스트 ID로 판정한다.
+        .addFilterAfter(new GuestServiceRestrictionFilter(restrictions, objectMapper), GuestAuthenticationFilter.class)
 
         .authorizeHttpRequests(auth -> auth
             .requestMatchers(HttpMethod.POST, "/api/v1/guests/me").authenticated()

@@ -1,24 +1,61 @@
 package kkagong.be.domain.guest.service;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ATTACHMENT;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.INQUIRY_ORIGINAL;
+import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.REPORT_ORIGINAL;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import jakarta.servlet.http.Cookie;
+import java.lang.reflect.Type;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType;
+import kkagong.be.domain.admin.entity.OperatorAccount;
+import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.admin.service.AdminInquiryService;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates.Material;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.inquiry.service.S3InquiryAttachmentStorage;
+import kkagong.be.domain.room.service.RoomService;
+import kkagong.be.domain.timer.entity.TimerState;
+import kkagong.be.domain.timer.service.InMemoryTimerStore;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
+import kkagong.be.global.room.RoomManager;
+import org.assertj.core.groups.Tuple;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,40 +64,122 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.messaging.simp.stomp.StompFrameHandler;
+import org.springframework.messaging.simp.stomp.StompHeaders;
+import org.springframework.messaging.simp.stomp.StompSession;
+import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
+import org.springframework.messaging.simp.user.SimpUserRegistry;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.WebSocketHttpHeaders;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.messaging.WebSocketStompClient;
+import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
-@DataJpaTest(showSql = false, properties = {
-    "spring.flyway.enabled=true",
-    "spring.jpa.hibernate.ddl-auto=validate"
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
+    "server.address=127.0.0.1",
+    "spring.jpa.show-sql=false",
+    "kkagong.guest.expiration-cleanup-cron=-",
+    "kkagong.guest.access-ip-cleanup-cron=-"
 })
-@AutoConfigureTestDatabase(replace = Replace.NONE)
-@Import({GuestDeletionService.class, GuestExpirationScheduler.class, ChunkWriter.class})
-@ImportAutoConfiguration(JacksonAutoConfiguration.class)
-@Transactional(propagation = Propagation.NOT_SUPPORTED)
+@AutoConfigureMockMvc
+@ActiveProfiles("postgresql")
+@Import(GuestDeletionPostgresIntegrationTest.DeletionClockConfiguration.class)
+@RecordApplicationEvents
+@DirtiesContext
 class GuestDeletionPostgresIntegrationTest {
 
   private static final String SCHEMA = "guest_deletion_" + UUID.randomUUID().toString().replace("-", "");
   private static final String IPV4_ADDRESS = "192.0.2.17";
   private static final List<String> GUEST_TABLES = List.of(
       "guest", "guest_setting", "guest_sound_setting", "todo", "daily_focus", "guest_last_access_ip");
+  private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
+  private static final String ADMIN_DELETION_PATH = "/api/v1/admin/guests/{guestId}";
+  private static final String ADMIN_LOGIN_ID = "deletion-initial-admin";
+  private static final String OPERATOR_PASSWORD = "deletion-test-password";
+  private static final String DELETION_REASON = "운영 정책 위반 자료 삭제";
+  private static final String DELETION_BODY = """
+      {"reason":"  %s  "}
+      """.formatted(DELETION_REASON);
+  private static final Instant NOW = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+  @LocalServerPort
+  private int port;
+
+  @Autowired
+  private MockMvc mvc;
+
+  @Autowired
+  private ApplicationEvents applicationEvents;
+
+  @Autowired
+  private AdminInquiryService adminInquiries;
+
+  @MockitoBean(enforceOverride = true)
+  private S3InquiryAttachmentStorage attachmentStorage;
+
+  @Autowired
+  private ObjectMapper objectMapper;
+
+  @Autowired
+  private OperatorAccountRepository operatorAccounts;
+
+  @Autowired
+  private PasswordEncoder passwordEncoder;
+
+  @Autowired
+  private SessionTokenGenerator sessionTokens;
+
+  @Autowired
+  private RoomService roomService;
+
+  @Autowired
+  private RoomManager roomManager;
+
+  @Autowired
+  private SimpUserRegistry stompUsers;
+
+  @Autowired
+  private InMemoryTimerStore timerStore;
+
+  @Autowired
+  private InMemoryVisitStore visitStore;
+
+  @Autowired
+  @Qualifier("taskScheduler")
+  private ThreadPoolTaskScheduler timerScheduler;
 
   @Autowired
   private GuestDeletionService deletionService;
@@ -86,6 +205,8 @@ class GuestDeletionPostgresIntegrationTest {
     registry.add("spring.datasource.username", GuestDeletionPostgresIntegrationTest::username);
     registry.add("spring.datasource.password", GuestDeletionPostgresIntegrationTest::password);
     registry.add("spring.flyway.schemas", () -> SCHEMA);
+    registry.add("kkagong.admin.bootstrap.login-id", () -> ADMIN_LOGIN_ID);
+    registry.add("kkagong.admin.bootstrap.password", () -> OPERATOR_PASSWORD);
   }
 
   @AfterAll
@@ -97,6 +218,306 @@ class GuestDeletionPostgresIntegrationTest {
   void clearGuests() {
     new TransactionTemplate(transactionManager)
         .executeWithoutResult(status -> jdbcTemplate.update("DELETE FROM guest"));
+  }
+
+  @Test
+  @DisplayName("관리자 삭제에서 운영 권한·CSRF·사유·대상 존재 여부를 검사한다")
+  void validatesAdminDeletionRequests() throws Exception {
+    LocalDateTime expiresAt = LocalDateTime.now().plusDays(1);
+    long guestId = createGuestWithOwnedRows(expiresAt);
+    long managerGuestId = createGuestWithOwnedRows(expiresAt);
+    String managerLoginId = "deletion-manager";
+    var managerAccount = OperatorAccount.createManager(managerGuestId);
+    managerAccount.registerManagerCredentials(managerLoginId, passwordEncoder.encode(OPERATOR_PASSWORD));
+    operatorAccounts.saveAndFlush(managerAccount);
+
+    var anonymous = new MockHttpSession();
+    mvc.perform(adminDeletion(anonymous, readCsrf(anonymous), guestId, DELETION_BODY))
+        .andExpect(status().isUnauthorized());
+
+    var manager = login(managerLoginId);
+    mvc.perform(adminDeletion(manager, readCsrf(manager), guestId, DELETION_BODY))
+        .andExpect(status().isForbidden());
+
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    mvc.perform(adminDeletion(admin, guestId, DELETION_BODY)).andExpect(status().isForbidden());
+    mvc.perform(adminDeletion(admin, guestId, DELETION_BODY).header(csrf.name(), "invalid-token"))
+        .andExpect(status().isForbidden());
+
+    for (String body : List.of("{}", "{\"reason\":null}", "{\"reason\":\"  \"}")) {
+      mvc.perform(adminDeletion(admin, csrf, guestId, body)).andExpect(status().isBadRequest());
+    }
+    long missingGuestId = Long.MAX_VALUE;
+    mvc.perform(adminDeletion(admin, csrf, missingGuestId, DELETION_BODY))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.ADMIN_TARGET_GUEST_NOT_FOUND.getMessage()));
+
+    assertGuestRows(guestId, 1);
+    assertThat(readDeletionAudits(guestId)).isEmpty();
+    assertThat(readDeletionAudits(missingGuestId)).isEmpty();
+  }
+
+  @ParameterizedTest(name = "{0} 후 D-015 보관·파기 판정")
+  @EnumSource(DeletionPath.class)
+  @DisplayName("V30에서 본인 삭제·관리자 삭제·30일 미접속 만료는 같은 D-015 규칙을 적용한다")
+  void allDeletionPathsApplyCaseEvidenceRetention(DeletionPath path) throws Exception {
+    assertThat(jdbcTemplate.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '30'",
+        Boolean.class)).isTrue();
+    LocalDateTime now = LocalDateTime.now();
+    long guestId = createGuestWithOwnedRows(path == DeletionPath.INACTIVITY_EXPIRATION
+        ? now.minusMinutes(1) : now.plusDays(1));
+    long reporterId = createGuestWithOwnedRows(now.plusDays(1));
+    var operator = operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow();
+    var cases = prepareDeletionCases(guestId, reporterId, operator.getOperatorId());
+
+    deleteThrough(path, guestId);
+
+    assertGuestRows(guestId, 0);
+    assertThat(applicationEvents.stream(GuestDeleted.class).map(GuestDeleted::guestId).toList())
+        .containsExactly(guestId);
+    var expiredReport = new Material(REPORT_ORIGINAL, cases.reportId(), cases.reportId());
+    var unapprovedFile = new Material(INQUIRY_ATTACHMENT, cases.completedInquiryId(), cases.unapprovedFileId());
+    var pendingOriginal = new Material(INQUIRY_ORIGINAL, cases.pendingInquiryId(), cases.pendingInquiryId());
+    var pendingFile = new Material(INQUIRY_ATTACHMENT, cases.pendingInquiryId(), cases.pendingFileId());
+    assertThat(casePurgeCandidates()).containsExactlyInAnyOrder(expiredReport, unapprovedFile);
+
+    // 삭제 전에 완료된 사건은 승인 상태와 기한을 적용하고 진행 중인 사건은 그대로 처리할 수 있다.
+    await().alias("커밋 이후 완료된 사건 파기").atMost(8, SECONDS).untilAsserted(() -> {
+      assertThat(attachmentIds(cases.completedInquiryId())).containsExactly(cases.approvedFileId());
+      assertThat(jdbcTemplate.queryForMap("SELECT * FROM report WHERE id = ?", cases.reportId()))
+          .containsEntry("target_guest_id", null).containsEntry("reporter_guest_id", reporterId)
+          .containsEntry("status", "RESOLVED").containsEntry("result_type", "NO_ACTION")
+          .containsEntry("resolved_at", Timestamp.from(NOW.minus(91, ChronoUnit.DAYS)))
+          .containsEntry("description", null).containsEntry("target_nickname", null);
+    });
+    assertThat(jdbcTemplate.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.completedInquiryId()))
+        .containsEntry("guest_id", null).containsEntry("status", "ANSWERED")
+        .containsEntry("body", "승인된 문의 원문").containsEntry("original_purged_at", null);
+    assertThat(jdbcTemplate.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.pendingInquiryId()))
+        .containsEntry("guest_id", null).containsEntry("status", "IN_PROGRESS")
+        .containsEntry("body", "처리 중인 문의 원문");
+    assertThat(attachmentIds(cases.pendingInquiryId())).containsExactly(cases.pendingFileId());
+
+    // 삭제 뒤에 사건을 완료하면 이 시점에 처음으로 미승인 원문과 파일을 파기한다.
+    adminInquiries.confirmAnswer(cases.pendingInquiryId(), operator.getOperatorId(), operator.getSessionVersion());
+    assertThat(casePurgeCandidates()).containsExactlyInAnyOrder(expiredReport, unapprovedFile, pendingOriginal, pendingFile);
+    await().alias("삭제 후 종결된 사건 파기 및 감사").atMost(8, SECONDS).untilAsserted(() -> {
+      assertThat(attachmentIds(cases.pendingInquiryId())).isEmpty();
+      assertThat(jdbcTemplate.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.pendingInquiryId()))
+          .containsEntry("status", "ANSWERED").containsEntry("answered_at", Timestamp.from(NOW))
+          .containsEntry("body", null);
+      assertThat(casePurgeAudits(cases)).containsExactlyInAnyOrder(expiredReport, unapprovedFile, pendingOriginal, pendingFile);
+    });
+    verify(attachmentStorage).purge(evidenceObjectKey(cases.completedInquiryId(), 2));
+    verify(attachmentStorage).purge(evidenceObjectKey(cases.pendingInquiryId(), 1));
+    verifyNoMoreInteractions(attachmentStorage);
+  }
+
+  private void deleteThrough(DeletionPath path, long guestId) throws Exception {
+    switch (path) {
+      case SELF_DELETE -> {
+        String token = sessionTokens.generate();
+        new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbcTemplate.update(
+            "UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", sessionTokens.hashForLookup(token), guestId));
+        mvc.perform(delete("/api/v1/guests/me").secure(true).cookie(new Cookie("guestId", token)))
+            .andExpect(status().isNoContent());
+      }
+      case ADMIN_DELETE -> {
+        var admin = login(ADMIN_LOGIN_ID);
+        mvc.perform(adminDeletion(admin, readCsrf(admin), guestId, DELETION_BODY)).andExpect(status().isNoContent());
+      }
+      case INACTIVITY_EXPIRATION -> expirationScheduler.deleteExpiredGuests();
+    }
+  }
+
+  private DeletionCases prepareDeletionCases(long guestId, long reporterId, long operatorId) {
+    return new TransactionTemplate(transactionManager).execute(ignored -> {
+      var answeredAt = NOW.minus(1, ChronoUnit.DAYS).atOffset(ZoneOffset.UTC);
+      var resolvedAt = NOW.minus(91, ChronoUnit.DAYS).atOffset(ZoneOffset.UTC);
+      long pendingInquiry = insertInquiry(guestId, operatorId, "IN_PROGRESS", "처리 중인 문의 원문", answeredAt, null);
+      long completedInquiry = insertInquiry(guestId, operatorId, "ANSWERED", "승인된 문의 원문", answeredAt, answeredAt);
+      long pendingFile = insertEvidenceAttachment(pendingInquiry, 1);
+      long approvedFile = insertEvidenceAttachment(completedInquiry, 1);
+      long unapprovedFile = insertEvidenceAttachment(completedInquiry, 2);
+      long report = jdbcTemplate.queryForObject("""
+          INSERT INTO report (reporter_guest_id, target_guest_id, assignee_operator_id, type, status, description,
+              occurred_at, room_id, target_nickname, result_type, assigned_at, resolved_at)
+          VALUES (?, ?, ?, 'OTHER', 'RESOLVED', '신고 원문', ?, 42, '신고 대상', 'NO_ACTION', ?, ?) RETURNING id
+          """, Long.class, reporterId, guestId, operatorId, resolvedAt.minusMinutes(5), resolvedAt, resolvedAt);
+      approveEvidence(completedInquiry, null, null, operatorId, answeredAt);
+      approveEvidence(null, null, approvedFile, operatorId, answeredAt);
+      approveEvidence(null, report, null, operatorId, resolvedAt);
+      return new DeletionCases(pendingInquiry, completedInquiry, report, pendingFile, approvedFile, unapprovedFile);
+    });
+  }
+
+  private long insertInquiry(long guestId, long operatorId, String status, String body, OffsetDateTime assignedAt,
+      OffsetDateTime answeredAt) {
+    return jdbcTemplate.queryForObject("""
+        INSERT INTO inquiry (guest_id, assignee_operator_id, status, title, body, public_answer, assigned_at, answered_at)
+        VALUES (?, ?, ?, '계정 삭제 문의', ?, '문의 답변', ?, ?) RETURNING id
+        """, Long.class, guestId, operatorId, status, body, assignedAt, answeredAt);
+  }
+
+  private long insertEvidenceAttachment(long inquiryId, int order) {
+    return jdbcTemplate.queryForObject("""
+        INSERT INTO inquiry_attachment (inquiry_id, object_key, original_filename, content_type, size_bytes, attachment_order)
+        VALUES (?, ?, 'evidence.png', 'image/png', 32, ?) RETURNING id
+        """, Long.class, inquiryId, evidenceObjectKey(inquiryId, order), order);
+  }
+
+  private void approveEvidence(Long inquiryId, Long reportId, Long attachmentId, long operatorId, OffsetDateTime completedAt) {
+    jdbcTemplate.update("""
+        INSERT INTO case_evidence_retention (inquiry_id, report_id, inquiry_attachment_id, proposed_by_operator_id,
+            proposal_reason, proposed_at, decision, decided_by_operator_id, decision_reason, decided_at, purge_at)
+        VALUES (?, ?, ?, ?, '사건 자료 보관 제안', ?, 'APPROVED', ?, '보관 승인', ?, ?)
+        """, inquiryId, reportId, attachmentId, operatorId, completedAt.minusMinutes(2), operatorId,
+        completedAt.minusMinutes(1), completedAt.plusDays(90));
+  }
+
+  private String evidenceObjectKey(long inquiryId, int order) {
+    return "inquiries/deletion-" + inquiryId + "-" + order;
+  }
+
+  private List<Long> attachmentIds(long inquiryId) {
+    return jdbcTemplate.queryForList("SELECT id FROM inquiry_attachment WHERE inquiry_id = ? ORDER BY attachment_order",
+        Long.class, inquiryId);
+  }
+
+  private List<Material> casePurgeCandidates() {
+    return applicationEvents.stream(CaseEvidencePurgeCandidates.class).flatMap(event -> event.materials().stream()).toList();
+  }
+
+  private List<Material> casePurgeAudits(DeletionCases cases) {
+    return jdbcTemplate.query("""
+        SELECT evidence_type, case_id, evidence_id FROM case_evidence_audit WHERE action = 'PURGE'
+          AND ((evidence_type = 'REPORT_ORIGINAL' AND case_id = ?)
+            OR (evidence_type IN ('INQUIRY_ORIGINAL', 'INQUIRY_ATTACHMENT') AND case_id IN (?, ?)))
+        """, (row, index) -> new Material(EvidenceType.valueOf(row.getString(1)), row.getLong(2), row.getLong(3)),
+        cases.reportId(), cases.pendingInquiryId(), cases.completedInquiryId());
+  }
+
+  @Test
+  @DisplayName("V26 관리자 삭제는 감사 커밋에 실패하면 롤백하고, 성공한 뒤에만 두 탭과 공부 상태를 정리한다")
+  void deletesGuestAndStudyStateOnlyAfterAuditCommits() throws Exception {
+    assertThat(jdbcTemplate.queryForObject("""
+        SELECT success FROM flyway_schema_history WHERE version = '26'
+        """, Boolean.class)).isTrue();
+    LocalDateTime expiresAt = LocalDateTime.now().plusDays(1);
+    long guestId = createGuestWithOwnedRows(expiresAt);
+    long otherGuestId = createGuestWithOwnedRows(expiresAt);
+    long adminId = operatorAccounts.findByLoginId(ADMIN_LOGIN_ID).orElseThrow().getOperatorId();
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    var focusId = new DailyFocusId(guestId, LocalDate.ofInstant(NOW, FocusSettlementService.FOCUS_ZONE));
+    var cookie = new Cookie("guestId", sessionTokens.generate());
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.executeWithoutResult(ignored -> {
+      jdbcTemplate.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?",
+          sessionTokens.hashForLookup(cookie.getValue()), guestId);
+      jdbcTemplate.update("UPDATE daily_focus SET focus_date = ? WHERE guest_id = ?",
+          focusId.getFocusDate(), guestId);
+    });
+
+    var stomp = new WebSocketStompClient(new StandardWebSocketClient());
+    List<StompSession> tabs = new ArrayList<>();
+    try {
+      tabs.add(openGuestTab(stomp, cookie));
+      tabs.add(openGuestTab(stomp, cookie));
+      roomService.joinRoom(guestId);
+      var seat = roomManager.findParticipation(guestId).orElseThrow();
+      String roomTopic = "/topic/rooms/" + seat.roomId();
+      for (StompSession tab : tabs) {
+        subscribeToRoom(tab, roomTopic);
+      }
+      await().alias("두 탭의 방 구독 등록").atMost(5, SECONDS).untilAsserted(() ->
+          assertThat(stompUsers.findSubscriptions(subscription -> roomTopic.equals(subscription.getDestination())))
+              .hasSize(2));
+
+      mvc.perform(post("/api/v1/timer/actions").secure(true).cookie(cookie)
+              .contentType(MediaType.APPLICATION_JSON).content("{\"action\":\"START\"}"))
+          .andExpect(status().isOk());
+      TimerState running = timerStore.find(guestId).orElseThrow();
+      assertThat(running.status()).isEqualTo(TimerState.Status.RUNNING);
+      var scheduledTasks = timerScheduler.getScheduledThreadPoolExecutor().getQueue();
+      assertThat(scheduledTasks).hasSize(1);
+      Future<?> endReservation = (Future<?>) scheduledTasks.element();
+
+      // DB에 저장된 60초에 메모리에서 정산한 45초와 저장 재시도 상태를 준비한다.
+      timerStore.runWithExistingLock(guestId,
+          () -> visitStore.addSettledFocus(guestId, Map.of(focusId.getFocusDate(), 45_000L)));
+      visitStore.recordRetryableFailure(focusId, NOW, OptionalLong.of(45_000L));
+      Runnable assertStudyStateRetained = () -> {
+        assertThat(tabs).allMatch(StompSession::isConnected);
+        assertThat(stompUsers.findSubscriptions(subscription -> roomTopic.equals(subscription.getDestination())))
+            .hasSize(2);
+        assertThat(roomManager.findParticipation(guestId)).contains(seat);
+        assertThat(timerStore.find(guestId)).contains(running);
+        assertThat(endReservation.isCancelled()).isFalse();
+        assertThat(visitStore.findVisitStartedAt(guestId)).isEqualTo(NOW);
+        assertThat(visitStore.findVisitByGuestId(guestId)).isEqualTo(45_000L);
+        assertThat(visitStore.findDailyFocusByKey(focusId)).isEqualTo(105_000L);
+        assertThat(visitStore.pendingWritesGuestIds()).contains(focusId);
+        assertThat(visitStore.findAllRetryIds()).contains(focusId);
+      };
+      assertStudyStateRetained.run();
+
+      // 삭제와 감사 행 삽입은 실행하고, 감사 쪽 FK만 커밋 시점에 검사하게 한다.
+      transaction.executeWithoutResult(ignored -> {
+        jdbcTemplate.execute("CREATE TABLE guest_deletion_audit_test_allowed (guest_id BIGINT PRIMARY KEY)");
+        jdbcTemplate.execute("""
+            ALTER TABLE guest_deletion_audit ADD CONSTRAINT reject_test_deletion_audit
+            FOREIGN KEY (guest_id) REFERENCES guest_deletion_audit_test_allowed (guest_id)
+            DEFERRABLE INITIALLY DEFERRED
+            """);
+      });
+      try {
+        var failed = mvc.perform(adminDeletion(admin, csrf, guestId, DELETION_BODY))
+            .andExpect(status().isInternalServerError()).andReturn();
+        assertThat(failed.getResolvedException()).rootCause().isInstanceOfSatisfying(SQLException.class, failure -> {
+          assertThat(failure.getSQLState()).isEqualTo("23503");
+          assertThat(failure.getMessage()).contains("reject_test_deletion_audit");
+        });
+        assertGuestRows(guestId, 1);
+        assertThat(readDeletionAudits(guestId)).isEmpty();
+        assertStudyStateRetained.run();
+
+        transaction.executeWithoutResult(ignored ->
+            jdbcTemplate.update("INSERT INTO guest_deletion_audit_test_allowed (guest_id) VALUES (?)", guestId));
+        deleteAfterCheckingUncommittedState(adminDeletion(admin, csrf, guestId, DELETION_BODY),
+            guestId, assertStudyStateRetained);
+
+        assertGuestRows(guestId, 0);
+        assertGuestRows(otherGuestId, 1);
+        assertThat(readDeletionAudits(guestId))
+            .containsExactly(tuple(adminId, OperatorRole.ADMIN.name(), guestId, DELETION_REASON, NOW));
+
+        await().alias("커밋 후 두 탭과 구독 정리").atMost(5, SECONDS).untilAsserted(() -> {
+          assertThat(tabs).noneMatch(StompSession::isConnected);
+          assertThat(stompUsers.getUser(Long.toString(guestId))).isNull();
+        });
+        assertThat(roomManager.findParticipation(guestId)).isEmpty();
+        assertThat(timerStore.find(guestId)).isEmpty();
+        assertThat(endReservation.isCancelled()).isTrue();
+        assertThat(visitStore.findVisitStartedAt(guestId)).isNull();
+        assertThat(visitStore.findVisitByGuestId(guestId)).isZero();
+        assertThat(visitStore.pendingWritesGuestIds()).doesNotContain(focusId);
+        assertThat(visitStore.findAllRetryIds()).doesNotContain(focusId);
+        assertThatThrownBy(() -> visitStore.findDailyFocusByKey(focusId))
+            .isInstanceOfSatisfying(ErrorException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
+        mvc.perform(get("/api/v1/timer").secure(true).cookie(cookie)).andExpect(status().isUnauthorized());
+      } finally {
+        transaction.executeWithoutResult(ignored -> {
+          jdbcTemplate.execute("ALTER TABLE guest_deletion_audit DROP CONSTRAINT reject_test_deletion_audit");
+          jdbcTemplate.execute("DROP TABLE guest_deletion_audit_test_allowed");
+        });
+      }
+    } finally {
+      tabs.stream().filter(StompSession::isConnected).forEach(StompSession::disconnect);
+      stomp.stop();
+    }
   }
 
   @Test
@@ -286,12 +707,7 @@ class GuestDeletionPostgresIntegrationTest {
         });
 
         // 삭제가 행 잠금을 기다릴 때까지 갱신 커밋을 보류한다. 스케줄러는 그 전에 후보를 읽는다.
-        await().alias("게스트 행 잠금 대기").atMost(Duration.ofSeconds(8)).until(() ->
-            Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
-                SELECT EXISTS (
-                  SELECT 1 FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid))
-                )
-                """, Boolean.class, renewalPid)));
+        awaitBlockedTransaction("게스트 행 잠금 대기", renewalPid);
         return pendingDeletion;
       });
 
@@ -437,6 +853,85 @@ class GuestDeletionPostgresIntegrationTest {
     assertGuestRows(blockedGuestId, 0);
   }
 
+  private void deleteAfterCheckingUncommittedState(MockHttpServletRequestBuilder request,
+      long guestId, Runnable assertStudyStateRetained) throws Exception {
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      Future<ResultActions> deletion = new TransactionTemplate(transactionManager).execute(ignored -> {
+        int blockerPid = backendPid();
+        // 감사의 지연 FK가 참조할 행을 잠가 실제 DELETE 요청을 커밋 직전에 멈춘다.
+        assertThat(jdbcTemplate.queryForObject("""
+            SELECT guest_id FROM guest_deletion_audit_test_allowed WHERE guest_id = ? FOR UPDATE
+            """, Long.class, guestId)).isEqualTo(guestId);
+        Future<ResultActions> pendingDeletion = executor.submit(() -> mvc.perform(request));
+        awaitBlockedTransaction("삭제 감사 커밋 대기", blockerPid);
+
+        assertThat(pendingDeletion.isDone()).isFalse();
+        assertGuestRows(guestId, 1);
+        assertThat(readDeletionAudits(guestId)).isEmpty();
+        assertStudyStateRetained.run();
+        return pendingDeletion;
+      });
+
+      deletion.get(8, SECONDS).andExpect(status().isNoContent()).andExpect(content().string(""));
+    }
+  }
+
+  private MockHttpSession login(String loginId) throws Exception {
+    var session = new MockHttpSession();
+    var csrf = readCsrf(session);
+    var response = mvc.perform(post(ADMIN_AUTH_PATH + "/login").secure(true).session(session)
+            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(Map.of("loginId", loginId, "password", OPERATOR_PASSWORD))))
+        .andExpect(status().isNoContent()).andReturn();
+    return (MockHttpSession) response.getRequest().getSession(false);
+  }
+
+  private CsrfHeader readCsrf(MockHttpSession session) throws Exception {
+    var response = mvc.perform(get(ADMIN_AUTH_PATH + "/csrf").secure(true).session(session))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    var data = objectMapper.readTree(response.getContentAsByteArray()).path("data");
+    return new CsrfHeader(data.path("headerName").asString(), data.path("token").asString());
+  }
+
+  private MockHttpServletRequestBuilder adminDeletion(MockHttpSession session, long guestId, String body) {
+    return delete(ADMIN_DELETION_PATH, guestId).secure(true).session(session)
+        .contentType(MediaType.APPLICATION_JSON).content(body);
+  }
+
+  private MockHttpServletRequestBuilder adminDeletion(MockHttpSession session, CsrfHeader csrf,
+      long guestId, String body) {
+    return adminDeletion(session, guestId, body).header(csrf.name(), csrf.token());
+  }
+
+  private List<Tuple> readDeletionAudits(long guestId) {
+    return jdbcTemplate.query("""
+        SELECT actor_operator_id, actor_role, guest_id, reason, created_at
+        FROM guest_deletion_audit WHERE guest_id = ?
+        """, (row, index) -> tuple(row.getLong(1), row.getString(2), row.getLong(3), row.getString(4),
+        row.getObject(5, OffsetDateTime.class).toInstant()), guestId);
+  }
+
+  private StompSession openGuestTab(WebSocketStompClient stomp, Cookie cookie) throws Exception {
+    var headers = new WebSocketHttpHeaders();
+    headers.add(HttpHeaders.COOKIE, cookie.getName() + "=" + cookie.getValue());
+    return stomp.connectAsync("ws://127.0.0.1:" + port + "/ws-stomp", headers, new StompHeaders(),
+        new StompSessionHandlerAdapter() {}).get(5, SECONDS);
+  }
+
+  private void subscribeToRoom(StompSession tab, String roomTopic) {
+    tab.subscribe(roomTopic, new StompFrameHandler() {
+      @Override
+      public Type getPayloadType(StompHeaders headers) {
+        return byte[].class;
+      }
+
+      @Override
+      public void handleFrame(StompHeaders headers, Object payload) {
+        // 이 테스트는 구독 등록과 폐기 시점을 확인한다.
+      }
+    });
+  }
+
   private long createGuestWithOwnedRows(LocalDateTime expiresAt) {
     OffsetDateTime expiry = expiresAt.atZone(ZoneId.systemDefault()).toOffsetDateTime();
     return new TransactionTemplate(transactionManager).execute(status -> {
@@ -510,6 +1005,15 @@ class GuestDeletionPostgresIntegrationTest {
     return jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class);
   }
 
+  private void awaitBlockedTransaction(String description, int blockerPid) {
+    await().alias(description).atMost(Duration.ofSeconds(8)).until(() ->
+        Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+            SELECT EXISTS (
+              SELECT 1 FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid))
+            )
+            """, Boolean.class, blockerPid)));
+  }
+
   private static String jdbcUrl() {
     return jdbcUrl(SCHEMA);
   }
@@ -530,5 +1034,28 @@ class GuestDeletionPostgresIntegrationTest {
 
   private static String password() {
     return System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
+  }
+
+  @TestConfiguration(proxyBeanMethods = false)
+  static class DeletionClockConfiguration {
+
+    @Bean
+    @Primary
+    Clock deletionTestClock() {
+      return Clock.fixed(NOW, ZoneOffset.UTC);
+    }
+  }
+
+  private record CsrfHeader(String name, String token) {
+  }
+
+  private record DeletionCases(long pendingInquiryId, long completedInquiryId, long reportId, long pendingFileId,
+                               long approvedFileId, long unapprovedFileId) {
+  }
+
+  private enum DeletionPath {
+    SELF_DELETE,
+    ADMIN_DELETE,
+    INACTIVITY_EXPIRATION
   }
 }

@@ -2,9 +2,11 @@ package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -13,12 +15,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
@@ -42,6 +47,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -54,6 +60,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
@@ -81,6 +88,9 @@ class AdminReportPostgresIntegrationTest {
   private static final String ASSIGNMENT_PATH = DETAIL_PATH + "/assignee";
   private static final String REVIEW_PATH = DETAIL_PATH + "/review";
   private static final String RESOLUTION_PATH = DETAIL_PATH + "/resolve";
+  private static final String RETENTION_PROPOSAL_PATH = DETAIL_PATH + "/retention-proposals";
+  private static final String RETENTION_DECISION_PATH = "/api/v1/admin/retention-proposals/{retentionId}/decision";
+  private static final String SANCTIONS_PATH = "/api/v1/admin/guests/{guestId}/sanctions";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "report-initial-admin";
   private static final String OPERATOR_PASSWORD = "report-test-password";
@@ -124,6 +134,9 @@ class AdminReportPostgresIntegrationTest {
   @Autowired
   private TodoCommandService todoCommandService;
 
+  @MockitoSpyBean(name = "clock")
+  private Clock clock;
+
   private long reporterId;
 
   @DynamicPropertySource
@@ -138,7 +151,11 @@ class AdminReportPostgresIntegrationTest {
 
   @BeforeEach
   void setUp() {
-    transaction().executeWithoutResult(ignored -> jdbc.update("DELETE FROM report"));
+    transaction().executeWithoutResult(ignored -> {
+      jdbc.update("DELETE FROM guest_sanction_audit");
+      jdbc.update("DELETE FROM guest_sanction");
+      jdbc.update("DELETE FROM report");
+    });
     reporterId = signUp("신고자");
   }
 
@@ -281,8 +298,8 @@ class AdminReportPostgresIntegrationTest {
   }
 
   @Test
-  @DisplayName("대상의 닉네임 변경·퇴장·계정 삭제 후에도 신고 당시 정보와 검토 결과를 유지한다")
-  void retainsReportSnapshotAndResultAsCurrentTargetChanges() throws Exception {
+  @DisplayName("닉네임 변경·퇴장 시 신고 당시 정보를 유지하고 계정 삭제 뒤에는 미승인 원문을 숨긴다")
+  void keepsReportSnapshotUntilUnapprovedEvidenceIsHiddenOnDeletion() throws Exception {
     long targetId = signUp(INCIDENT_NICKNAME);
     String currentNickname = "변경된 대상";
     String currentTaskTitle = "현재 공개 작업";
@@ -316,8 +333,7 @@ class AdminReportPostgresIntegrationTest {
           .andExpect(jsonPath("$.data.currentTarget.publicTaskTitle").value(nullValue()));
 
       assertThat(guestDeletionService.deleteGuest(targetId)).isTrue();
-      assertResolvedReportDetail(admin, reportId, roomId)
-          .andExpect(jsonPath("$.data.currentTarget").value(nullValue()));
+      assertHiddenResolvedReportDetail(admin, reportId);
     } finally {
       roomManager.removeParticipation(targetId);
     }
@@ -525,33 +541,79 @@ class AdminReportPostgresIntegrationTest {
     seedReviewText(reportId);
 
     var first = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION)).andReturn();
-    Instant resolvedAt = assertNoActionResolutionResponse(first, reportId);
+    Instant resolvedAt = assertResolutionResponse(first, reportId, ReportResultType.NO_ACTION);
     var expected = new StoredResolution(ReportStatus.RESOLVED, ReportResultType.NO_ACTION, resolvedAt);
     assertThat(readResolution(reportId)).isEqualTo(expected);
 
     var retry = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION)).andReturn();
-    assertThat(assertNoActionResolutionResponse(retry, reportId)).isEqualTo(resolvedAt);
+    assertThat(assertResolutionResponse(retry, reportId, ReportResultType.NO_ACTION)).isEqualTo(resolvedAt);
     assertThat(readResolution(reportId)).isEqualTo(expected);
     assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
   }
 
-  @Test
-  @DisplayName("같은 담당자의 동시 확정 요청 두 건은 같은 결과와 완료 시각을 반환한다")
-  void keepsOneResolutionForConcurrentRequests() throws Exception {
-    long reportId = insertReport(signUp("동시 확정 대상"), INCIDENT_NICKNAME,
+  @ParameterizedTest
+  @EnumSource(OperatorRole.class)
+  @DisplayName("담당 운영자가 연결된 제재로 조치 적용을 확정하고 재요청하면 최초 결과를 유지한다")
+  void resolvesWithLinkedSanctionAndKeepsTheSameResultOnRetry(OperatorRole role) throws Exception {
+    long targetId = signUp("조치 적용 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "report-action-assignee";
+    if (role == OperatorRole.MANAGER) {
+      registerManager(loginId);
+    }
+    var session = login(loginId);
+    var csrf = readCsrf(session);
+    mvc.perform(assignToSelf(session, csrf, reportId)).andExpect(status().isOk());
+    seedReviewText(reportId);
+    long sanctionId = applyLinkedWarning(session, csrf, reportId, targetId);
+
+    var first = mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED)).andReturn();
+    Instant resolvedAt = assertResolutionResponse(first, reportId, ReportResultType.ACTION_APPLIED);
+    var expected = new StoredResolution(ReportStatus.RESOLVED, ReportResultType.ACTION_APPLIED, resolvedAt);
+    assertThat(readResolution(reportId)).isEqualTo(expected);
+
+    // 대상 계정이 사라져 제재의 게스트 참조가 해제돼도 이미 확정한 처리 결과는 남는다.
+    assertThat(guestDeletionService.deleteGuest(targetId)).isTrue();
+    assertThat(jdbc.queryForObject("SELECT guest_id FROM guest_sanction WHERE id = ?", Long.class, sanctionId))
+        .isNull();
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.reportId").value(reportId))
+        .andExpect(jsonPath("$.data.status").value(ReportStatus.RESOLVED.name()))
+        .andExpect(jsonPath("$.data.resultType").value(ReportResultType.ACTION_APPLIED.name()))
+        .andExpect(jsonPath("$.data.resolvedAt").value(resolvedAt.toString()))
+        .andExpect(jsonPath("$.data.publicResult").value(nullValue()));
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION))
+        .andExpect(status().isConflict());
+    assertThat(readResolution(reportId)).isEqualTo(expected);
+    assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
+    assertThat(jdbc.queryForList("SELECT id FROM guest_sanction WHERE report_id = ?", Long.class, reportId))
+        .containsExactly(sanctionId);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ReportResultType.class)
+  @DisplayName("같은 담당자의 동시 확정 요청 두 건은 최초 결과와 완료 시각을 반환한다")
+  void keepsOneResolutionForConcurrentRequests(ReportResultType resultType) throws Exception {
+    long targetId = signUp("동시 확정 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
         ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
     seedReviewText(reportId);
     var session = login(ADMIN_LOGIN_ID);
     var csrf = readCsrf(session);
+    if (resultType == ReportResultType.ACTION_APPLIED) {
+      applyLinkedWarning(session, csrf, reportId, targetId);
+    }
 
     var responses = performConcurrentReportRequests(reportId,
-        resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION),
-        resolveReport(session, csrf, reportId, ReportResultType.NO_ACTION));
+        resolveReport(session, csrf, reportId, resultType),
+        resolveReport(session, csrf, reportId, resultType));
 
-    Instant resolvedAt = assertNoActionResolutionResponse(responses.getFirst(), reportId);
-    assertThat(assertNoActionResolutionResponse(responses.getLast(), reportId)).isEqualTo(resolvedAt);
+    Instant resolvedAt = assertResolutionResponse(responses.getFirst(), reportId, resultType);
+    assertThat(assertResolutionResponse(responses.getLast(), reportId, resultType)).isEqualTo(resolvedAt);
     assertThat(readResolution(reportId))
-        .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, ReportResultType.NO_ACTION, resolvedAt));
+        .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, resultType, resolvedAt));
   }
 
   @ParameterizedTest
@@ -570,22 +632,56 @@ class AdminReportPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("제재의 신고 번호나 대상 게스트가 다르면 조치 적용을 409로 거부한다")
+  void rejectsActionAppliedWhenSanctionReportOrTargetDiffers() throws Exception {
+    long targetId = signUp("조치 확인 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    long otherReportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    var session = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(session);
+    long sanctionId = applyLinkedWarning(session, csrf, otherReportId, targetId);
+    var before = readResolution(reportId);
+
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_RESOLUTION_ACTION_REQUIRED.getMessage()));
+    assertThat(readResolution(reportId)).isEqualTo(before);
+
+    // 정상 제재 API가 막는 대상 불일치 자료를 DB에 만들어 확정 경로에서도 거부되는지 확인한다.
+    long otherTargetId = signUp("다른 조치 대상");
+    assertThat(jdbc.update("UPDATE guest_sanction SET report_id = ?, guest_id = ? WHERE id = ?",
+        reportId, otherTargetId, sanctionId)).isOne();
+    mvc.perform(resolveReport(session, csrf, reportId, ReportResultType.ACTION_APPLIED))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_RESOLUTION_ACTION_REQUIRED.getMessage()));
+    assertThat(readResolution(reportId)).isEqualTo(before);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ReportResultType.class)
   @DisplayName("비담당 관리자와 매니저의 확정 요청은 403이고 검토 중 상태를 유지한다")
-  void rejectsResolutionFromNonAssignees() throws Exception {
-    long reportId = insertReport(signUp("처리 대상"), INCIDENT_NICKNAME,
+  void rejectsResolutionFromNonAssignees(ReportResultType resultType) throws Exception {
+    long targetId = signUp("처리 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
         ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
-    String ownerLogin = "report-resolve-owner";
-    String otherLogin = "report-resolve-other";
+    String ownerLogin = "report-resolve-owner-" + resultType.name();
+    String otherLogin = "report-resolve-other-" + resultType.name();
     registerManager(ownerLogin);
     registerManager(otherLogin);
     var owner = login(ownerLogin);
-    mvc.perform(assignToSelf(owner, readCsrf(owner), reportId)).andExpect(status().isOk());
+    var ownerCsrf = readCsrf(owner);
+    mvc.perform(assignToSelf(owner, ownerCsrf, reportId)).andExpect(status().isOk());
+    if (resultType == ReportResultType.ACTION_APPLIED) {
+      applyLinkedWarning(owner, ownerCsrf, reportId, targetId);
+    }
     var admin = login(ADMIN_LOGIN_ID);
     var otherManager = login(otherLogin);
 
-    mvc.perform(resolveReport(admin, readCsrf(admin), reportId, ReportResultType.NO_ACTION))
+    mvc.perform(resolveReport(admin, readCsrf(admin), reportId, resultType))
         .andExpect(status().isForbidden());
-    mvc.perform(resolveReport(otherManager, readCsrf(otherManager), reportId, ReportResultType.NO_ACTION))
+    mvc.perform(resolveReport(otherManager, readCsrf(otherManager), reportId, resultType))
         .andExpect(status().isForbidden());
     assertThat(readResolution(reportId)).isEqualTo(new StoredResolution(ReportStatus.UNDER_REVIEW, null, null));
   }
@@ -613,6 +709,281 @@ class AdminReportPostgresIntegrationTest {
     mvc.perform(resolveReport(admin, readCsrf(admin), Long.MAX_VALUE, ReportResultType.NO_ACTION))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_NOT_FOUND.getMessage()));
+  }
+
+  @Test
+  @DisplayName("담당 매니저의 신고 원문 보관 제안은 201로 저장되고 중복 요청은 409다")
+  void createsReportRetentionProposalAndRejectsDuplicate() throws Exception {
+    long reportId = insertReport(signUp("신고 대상"), INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.RECEIVED, CREATED_AT);
+    String managerLogin = "report-retention-proposer";
+    long managerId = registerManager(managerLogin);
+    var manager = login(managerLogin);
+    var csrf = readCsrf(manager);
+    mvc.perform(assignToSelf(manager, csrf, reportId)).andExpect(status().isOk());
+    String reason = "신고 원문을 처리 근거로 보관";
+
+    var response = mvc.perform(retentionProposal(manager, csrf, reportId, Map.of("reason", " " + reason + " ")))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.code").value(201))
+        .andExpect(jsonPath("$.data.decision").value("PROPOSED"))
+        .andExpect(jsonPath("$.data.retentionId").isNumber())
+        .andReturn().getResponse();
+    var data = objectMapper.readTree(response.getContentAsByteArray()).path("data");
+    long retentionId = data.path("retentionId").asLong();
+    var proposedAt = Instant.parse(data.path("proposedAt").asString());
+    assertThat(jdbc.query("""
+        SELECT inquiry_id, report_id, inquiry_attachment_id, proposed_by_operator_id, proposal_reason,
+            proposed_at, decision, decided_by_operator_id, decision_reason, decided_at, purge_at
+        FROM case_evidence_retention WHERE id = ?
+        """, (row, index) -> tuple(row.getObject(1, Long.class), row.getObject(2, Long.class),
+        row.getObject(3, Long.class), row.getLong(4), row.getString(5),
+        row.getObject(6, OffsetDateTime.class).toInstant(), row.getString(7),
+        row.getObject(8, Long.class), row.getString(9), row.getObject(10), row.getObject(11)), retentionId))
+        .containsExactly(tuple(null, reportId, null, managerId, reason, proposedAt, "PROPOSED",
+            null, null, null, null));
+
+    // 같은 자료의 다음 요청은 기존 제안의 사유와 시각까지 보존한다.
+    String proposalsQuery = "SELECT * FROM case_evidence_retention ORDER BY id";
+    var beforeDuplicate = jdbc.queryForList(proposalsQuery);
+    assertThat(beforeDuplicate).hasSize(1);
+    mvc.perform(retentionProposal(manager, csrf, reportId, Map.of("reason", "새로 보낸 사유")))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_PROPOSAL_EXISTS.getMessage()));
+    assertThat(jdbc.queryForList(proposalsQuery)).isEqualTo(beforeDuplicate);
+    assertThat(readAssignment(reportId).status()).isEqualTo(ReportStatus.UNDER_REVIEW);
+  }
+
+  @Test
+  @DisplayName("신고 원문 제안은 현재 담당 매니저의 유효한 CSRF와 사유를 요구한다")
+  void validatesReportRetentionProposals() throws Exception {
+    long targetId = signUp("신고 대상");
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME, ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    long adminReportId = insertReport(targetId, INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.UNDER_REVIEW, CREATED_AT);
+    String managerLogin = "report-retention-owner";
+    String otherLogin = "report-retention-other";
+    registerManager(managerLogin);
+    registerManager(otherLogin);
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    mvc.perform(assignToSelf(manager, managerCsrf, reportId)).andExpect(status().isOk());
+    var otherManager = login(otherLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    var body = Map.of("reason", "신고 원문 보관 제안");
+
+    mvc.perform(retentionProposal(admin, adminCsrf, adminReportId, body)).andExpect(status().isForbidden());
+    mvc.perform(retentionProposal(otherManager, readCsrf(otherManager), reportId, body))
+        .andExpect(status().isForbidden());
+    mvc.perform(retentionProposal(manager, reportId, body)).andExpect(status().isForbidden());
+    mvc.perform(retentionProposal(manager, adminCsrf, reportId, body)).andExpect(status().isForbidden());
+
+    List<Map<String, String>> invalidBodies = List.of(Map.of(), Map.of("reason", " \t "));
+    for (var invalidBody : invalidBodies) {
+      mvc.perform(retentionProposal(manager, managerCsrf, reportId, invalidBody)).andExpect(status().isBadRequest());
+    }
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_retention", Long.class)).isZero();
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Decision.class, names = {"APPROVED", "REJECTED"})
+  @DisplayName("검토 중 신고 원문의 결정을 저장하고 신고 완료 시 승인된 원문에만 90일 기한을 적용한다")
+  void decidesReportRetentionAndRecordsDeadlineWhenResolved(Decision decision) throws Exception {
+    long reportId = insertReport(signUp("신고 대상"), INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.RECEIVED, CREATED_AT);
+    String managerLogin = "report-retention-decision-" + decision.name();
+    registerManager(managerLogin);
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    long retentionId = assignAndProposeReportRetention(manager, managerCsrf, reportId);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    long adminId = adminOperatorId();
+    String reason = "신고 원문 검토 결과";
+
+    var result = mvc.perform(decideRetention(admin, adminCsrf, retentionId, decision, " " + reason + " ")).andReturn();
+    Instant decidedAt = assertRetentionDecision(result, retentionId, decision, adminId, reason);
+    assertThat(readResolution(reportId)).isEqualTo(new StoredResolution(ReportStatus.UNDER_REVIEW, null, null));
+
+    seedReviewText(reportId);
+    var resolution = mvc.perform(resolveReport(manager, managerCsrf, reportId, ReportResultType.NO_ACTION)).andReturn();
+    Instant resolvedAt = assertResolutionResponse(resolution, reportId, ReportResultType.NO_ACTION);
+    assertThat(readResolution(reportId))
+        .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, ReportResultType.NO_ACTION, resolvedAt));
+    Instant purgeAt = decision == Decision.APPROVED ? resolvedAt.plus(Duration.ofDays(90)) : null;
+    assertThat(readRetentionDecision(retentionId))
+        .isEqualTo(new StoredRetentionDecision(decision, adminId, reason, decidedAt, purgeAt));
+
+    mvc.perform(decideRetention(admin, adminCsrf, retentionId, decision, " " + reason + " "))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED.getMessage()));
+    assertThat(readRetentionDecision(retentionId))
+        .isEqualTo(new StoredRetentionDecision(decision, adminId, reason, decidedAt, purgeAt));
+  }
+
+  @Test
+  @DisplayName("같은 신고 제안의 승인·반려가 경합하면 200과 409가 한 건씩 반환되고 최초 결정만 저장된다")
+  void acceptsOnlyOneConcurrentReportRetentionDecision() throws Exception {
+    long reportId = insertReport(signUp("신고 대상"), INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.RECEIVED, CREATED_AT);
+    String managerLogin = "report-retention-decision-race";
+    registerManager(managerLogin);
+    var manager = login(managerLogin);
+    long retentionId = assignAndProposeReportRetention(manager, readCsrf(manager), reportId);
+    var approvingAdmin = login(ADMIN_LOGIN_ID);
+    var rejectingAdmin = login(ADMIN_LOGIN_ID);
+    String approvalReason = "신고 검토 근거 보관";
+    String rejectionReason = "보관 필요성이 없는 원문";
+
+    var responses = performConcurrentReportRequests(reportId,
+        decideRetention(approvingAdmin, readCsrf(approvingAdmin), retentionId, Decision.APPROVED, approvalReason),
+        decideRetention(rejectingAdmin, readCsrf(rejectingAdmin), retentionId, Decision.REJECTED, rejectionReason));
+
+    assertThat(responses).extracting(response -> response.getResponse().getStatus())
+        .containsExactlyInAnyOrder(HttpStatus.OK.value(), HttpStatus.CONFLICT.value());
+    long adminId = adminOperatorId();
+    if (responses.getFirst().getResponse().getStatus() == HttpStatus.OK.value()) {
+      assertRetentionDecision(responses.getFirst(), retentionId, Decision.APPROVED, adminId, approvalReason);
+      jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED.getMessage())
+          .match(responses.getLast());
+    } else {
+      assertRetentionDecision(responses.getLast(), retentionId, Decision.REJECTED, adminId, rejectionReason);
+      jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED.getMessage())
+          .match(responses.getFirst());
+    }
+  }
+
+  @ParameterizedTest(name = "신고자 삭제 여부 {0}")
+  @ValueSource(booleans = {true, false})
+  @DisplayName("신고자나 대상이 삭제된 완료 신고의 승인 원문은 관리자·현재 담당자만 기한 직전까지 볼 수 있다")
+  void limitsApprovedReportEvidenceToAuthorizedOperatorsBeforePurgeAt(boolean deleteReporter) throws Exception {
+    long targetId = signUp(INCIDENT_NICKNAME);
+    long reportId = insertReport(targetId, INCIDENT_NICKNAME,
+        ReportType.INAPPROPRIATE_TASK_TITLE, ReportStatus.RECEIVED, CREATED_AT);
+    long incidentRoomId = 42L;
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE report SET room_id = ?, public_task_title = ?, description = ? WHERE id = ?
+        """, incidentRoomId, INCIDENT_TASK_TITLE, REPORT_DESCRIPTION, reportId));
+    seedReviewText(reportId);
+    String managerLogin = "report-retained-assignee-" + deleteReporter;
+    String otherLogin = "report-retained-other-" + deleteReporter;
+    registerManager(managerLogin);
+    registerManager(otherLogin);
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    var other = login(otherLogin);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+
+    doReturn(CREATED_AT.plusMinutes(1).toInstant()).when(clock).instant();
+    long retentionId = assignAndProposeReportRetention(manager, managerCsrf, reportId);
+    mvc.perform(decideRetention(admin, adminCsrf, retentionId, Decision.APPROVED, "신고 판단 근거 보관"))
+        .andExpect(status().isOk());
+    Instant resolvedAt = CREATED_AT.plusMinutes(2).toInstant();
+    Instant purgeAt = resolvedAt.plus(Duration.ofDays(90));
+    doReturn(resolvedAt).when(clock).instant();
+    var resolution = mvc.perform(resolveReport(manager, managerCsrf, reportId, ReportResultType.NO_ACTION)).andReturn();
+    assertThat(assertResolutionResponse(resolution, reportId, ReportResultType.NO_ACTION)).isEqualTo(resolvedAt);
+    assertThat(readRetentionDecision(retentionId).purgeAt()).isEqualTo(purgeAt);
+    assertThat(guestDeletionService.deleteGuest(deleteReporter ? reporterId : targetId)).isTrue();
+
+    doReturn(purgeAt.minusNanos(1)).when(clock).instant();
+    assertResolvedReportDetail(admin, reportId, incidentRoomId);
+    assertResolvedReportDetail(manager, reportId, incidentRoomId);
+    mvc.perform(detail(other, reportId)).andExpect(status().isForbidden());
+
+    doReturn(purgeAt).when(clock).instant();
+    assertHiddenResolvedReportDetail(admin, reportId);
+    assertHiddenResolvedReportDetail(manager, reportId);
+    mvc.perform(resolveReport(manager, managerCsrf, reportId, ReportResultType.NO_ACTION))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.resolvedAt").value(resolvedAt.toString()))
+        .andExpect(jsonPath("$.data.publicResult").value(nullValue()));
+  }
+
+  @Test
+  @DisplayName("삭제된 신고 대상의 ID·신고 당시 닉네임은 목록과 검색에서 가리고 신고 번호로는 찾을 수 있다")
+  void omitsDeletedReportTargetFromListsAndSearch() throws Exception {
+    String historicalNickname = "공통 신고 당시 닉네임";
+    long deletedTarget = signUp("삭제될 신고 대상");
+    long activeTarget = signUp("정상 신고 대상");
+    long deletedReport = insertReport(deletedTarget, historicalNickname,
+        ReportType.BUG_ABUSE, ReportStatus.RESOLVED, CREATED_AT);
+    long activeReport = insertReport(activeTarget, historicalNickname,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    var admin = login(ADMIN_LOGIN_ID);
+
+    assertReportIds(list(admin).param("targetNickname", historicalNickname), activeReport, deletedReport);
+    assertReportIds(list(admin).param("targetGuestId", Long.toString(deletedTarget)), deletedReport);
+    assertThat(guestDeletionService.deleteGuest(deletedTarget)).isTrue();
+    assertThat(jdbc.queryForObject("SELECT target_nickname FROM report WHERE id = ?", String.class, deletedReport))
+        .isEqualTo(historicalNickname);
+
+    assertReportIds(list(admin).param("reportId", Long.toString(deletedReport)), deletedReport)
+        .andExpect(jsonPath("$.data.reports[0].accountDeleted").value(true))
+        .andExpect(jsonPath("$.data.reports[0].resolvedAt").value(CREATED_AT.plusMinutes(2).toInstant().toString()))
+        .andExpect(jsonPath("$.data.reports[0].target.guestId").value(nullValue()))
+        .andExpect(jsonPath("$.data.reports[0].target.nickname").value(nullValue()));
+    assertReportIds(list(admin).param("targetGuestId", Long.toString(deletedTarget)))
+        .andExpect(jsonPath("$.data.totalElements").value(0));
+    assertReportIds(list(admin).param("targetNickname", historicalNickname), activeReport)
+        .andExpect(jsonPath("$.data.reports[0].target.guestId").value(activeTarget))
+        .andExpect(jsonPath("$.data.reports[0].target.nickname").value(historicalNickname));
+    assertReportIds(list(admin).param("targetNickname", historicalNickname).param("size", "1").param("page", "1"))
+        .andExpect(jsonPath("$.data.totalElements").value(1));
+  }
+
+  private long assignAndProposeReportRetention(MockHttpSession session, CsrfHeader csrf, long reportId) throws Exception {
+    mvc.perform(assignToSelf(session, csrf, reportId)).andExpect(status().isOk());
+    var response = mvc.perform(retentionProposal(session, csrf, reportId, Map.of("reason", "신고 원문 보관 제안")))
+        .andExpect(status().isCreated()).andReturn().getResponse();
+    return objectMapper.readTree(response.getContentAsByteArray()).path("data").path("retentionId").asLong();
+  }
+
+  private MockHttpServletRequestBuilder decideRetention(MockHttpSession session, CsrfHeader csrf, long retentionId,
+      Decision decision, String reason) {
+    return post(RETENTION_DECISION_PATH, retentionId).secure(true).session(session).header(csrf.name(), csrf.token())
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(objectMapper.writeValueAsString(Map.of("decision", decision.name(), "reason", reason)));
+  }
+
+  private Instant assertRetentionDecision(MvcResult result, long retentionId, Decision decision, long adminId,
+      String reason) throws Exception {
+    status().isOk().match(result);
+    jsonPath("$.code").value(200).match(result);
+    jsonPath("$.data.retentionId").value(retentionId).match(result);
+    jsonPath("$.data.decision").value(decision.name()).match(result);
+    jsonPath("$.data.decidedByOperatorId").value(adminId).match(result);
+    jsonPath("$.data.decisionReason").value(reason).match(result);
+    jsonPath("$.data.purgeAt").value(nullValue()).match(result);
+    var data = objectMapper.readTree(result.getResponse().getContentAsByteArray()).path("data");
+    Instant decidedAt = Instant.parse(data.path("decidedAt").asString());
+    assertThat(readRetentionDecision(retentionId))
+        .isEqualTo(new StoredRetentionDecision(decision, adminId, reason, decidedAt, null));
+    return decidedAt;
+  }
+
+  private StoredRetentionDecision readRetentionDecision(long retentionId) {
+    return jdbc.queryForObject("""
+        SELECT decision, decided_by_operator_id, decision_reason, decided_at, purge_at
+        FROM case_evidence_retention WHERE id = ?
+        """, (row, index) -> {
+      var purgeAt = row.getObject("purge_at", OffsetDateTime.class);
+      return new StoredRetentionDecision(Decision.valueOf(row.getString("decision")),
+          row.getLong("decided_by_operator_id"), row.getString("decision_reason"),
+          row.getObject("decided_at", OffsetDateTime.class).toInstant(), purgeAt == null ? null : purgeAt.toInstant());
+    }, retentionId);
+  }
+
+  private MockHttpServletRequestBuilder retentionProposal(MockHttpSession session, long reportId, Map<String, ?> body) {
+    return post(RETENTION_PROPOSAL_PATH, reportId).secure(true).session(session)
+        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body));
+  }
+
+  private MockHttpServletRequestBuilder retentionProposal(MockHttpSession session, CsrfHeader csrf, long reportId,
+      Map<String, ?> body) {
+    return retentionProposal(session, reportId, body).header(csrf.name(), csrf.token());
   }
 
   private long signUp(String nickname) {
@@ -695,6 +1066,16 @@ class AdminReportPostgresIntegrationTest {
     return resolveReport(session, reportId, resultType).header(csrf.name(), csrf.token());
   }
 
+  private long applyLinkedWarning(MockHttpSession session, CsrfHeader csrf, long reportId, long targetId)
+      throws Exception {
+    var response = mvc.perform(post(SANCTIONS_PATH, targetId).secure(true).session(session)
+            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(
+                Map.of("type", "WARNING", "reason", "신고 검토 결과 경고", "reportId", reportId))))
+        .andExpect(status().isCreated()).andReturn().getResponse();
+    return objectMapper.readTree(response.getContentAsByteArray()).path("data").path("sanctionId").asLong();
+  }
+
   private void seedReviewText(long reportId) {
     transaction().executeWithoutResult(ignored -> jdbc.update("""
         UPDATE report SET internal_review = ?, public_result = ? WHERE id = ?
@@ -727,11 +1108,11 @@ class AdminReportPostgresIntegrationTest {
     }, reportId);
   }
 
-  private Instant assertNoActionResolutionResponse(MvcResult result, long reportId) throws Exception {
+  private Instant assertResolutionResponse(MvcResult result, long reportId, ReportResultType resultType) throws Exception {
     status().isOk().match(result);
     jsonPath("$.data.reportId").value(reportId).match(result);
     jsonPath("$.data.status").value(ReportStatus.RESOLVED.name()).match(result);
-    jsonPath("$.data.resultType").value(ReportResultType.NO_ACTION.name()).match(result);
+    jsonPath("$.data.resultType").value(resultType.name()).match(result);
     jsonPath("$.data.publicResult").value(PUBLIC_RESULT).match(result);
     return Instant.parse(objectMapper.readTree(result.getResponse().getContentAsByteArray())
         .path("data").path("resolvedAt").asString());
@@ -797,6 +1178,23 @@ class AdminReportPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.resolvedAt").value(CREATED_AT.plusMinutes(2).toInstant().toString()));
   }
 
+  private void assertHiddenResolvedReportDetail(MockHttpSession session, long reportId) throws Exception {
+    mvc.perform(detail(session, reportId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.reportId").value(reportId))
+        .andExpect(jsonPath("$.data.status").value(ReportStatus.RESOLVED.name()))
+        .andExpect(jsonPath("$.data.resultType").value(ReportResultType.NO_ACTION.name()))
+        .andExpect(jsonPath("$.data.resolvedAt").value(CREATED_AT.plusMinutes(2).toInstant().toString()))
+        .andExpect(jsonPath("$.data.incident.occurredAt").value(CREATED_AT.toInstant().toString()))
+        .andExpect(jsonPath("$.data.description").value(nullValue()))
+        .andExpect(jsonPath("$.data.incident.roomId").value(nullValue()))
+        .andExpect(jsonPath("$.data.incident.targetNickname").value(nullValue()))
+        .andExpect(jsonPath("$.data.incident.publicTaskTitle").value(nullValue()))
+        .andExpect(jsonPath("$.data.internalReview").value(nullValue()))
+        .andExpect(jsonPath("$.data.publicResult").value(nullValue()))
+        .andExpect(jsonPath("$.data.currentTarget").value(nullValue()));
+  }
+
   private ResultActions assertReportIds(MockHttpServletRequestBuilder request, long... reportIds) throws Exception {
     var response = mvc.perform(request)
         .andExpect(status().isOk())
@@ -825,5 +1223,9 @@ class AdminReportPostgresIntegrationTest {
   }
 
   private record StoredResolution(ReportStatus status, ReportResultType resultType, Instant resolvedAt) {
+  }
+
+  private record StoredRetentionDecision(Decision decision, long operatorId, String reason, Instant decidedAt,
+                                         Instant purgeAt) {
   }
 }

@@ -18,6 +18,9 @@ import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
 import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
 import kkagong.be.domain.room.event.GuestProfileChanged;
 import kkagong.be.domain.room.repository.RoomStateRepository;
+import kkagong.be.domain.sanction.event.RoomKickApplied;
+import kkagong.be.domain.sanction.event.SharedRoomRestrictionApplied;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -26,6 +29,7 @@ import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import kkagong.be.global.stomp.GuestStompMessageSender;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
+import kkagong.be.global.stomp.RoomSubscriptionInterceptor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -45,19 +49,30 @@ public class RoomService {
   private final GuestStompMessageSender messageSender;
   private final SimpMessagingTemplate messagingTemplate;
   private final GuestStompSessionRegistry sessions;
+  private final RoomSubscriptionInterceptor roomSubscriptions;
+  private final GuestRestrictionService restrictions;
   private final Clock clock;
 
   public RoomInfoResponse joinRoom(long guestId) {
-    // 배정 저장과 통지 발행을 같은 락으로 묶어 반납 통지와 순서가 뒤바뀌는 일을 막는다.
-    synchronized (roomManager) {
-      // 폐기 전에 처리 큐에 들어온 입장 요청도 좌석 반납을 지나 다시 배정할 수 없다.
-      if (sessions.isCurrentSessionRevoked()) {
-        throw new ErrorException(ErrorCode.UNAUTHORIZED);
+    synchronized (restrictions.lockFor(guestId)) {
+      // 커밋 후 반납과 순서를 맞추되, 제한 조회 중에는 방 전체 락을 잡지 않는다.
+      if (restrictions.isFullServiceRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.FULL_SERVICE_RESTRICTED);
       }
-      // 같은 게스트의 재요청은 기존 배정을 반환하고, 새 배정 경로에서만 입장 통지를 발행한다.
-      return roomManager.findRoomByGuestId(guestId)
-          .map(this::getRoomInfo)
-          .orElseGet(() -> joinAvailableRoom(guestId));
+      if (restrictions.isSharedRoomRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.SHARED_ROOM_RESTRICTED);
+      }
+      // 배정 저장과 통지 발행을 같은 락으로 묶어 반납 통지와 순서가 뒤바뀌는 일을 막는다.
+      synchronized (roomManager) {
+        // 폐기 전에 처리 큐에 들어온 입장 요청도 좌석 반납을 지나 다시 배정할 수 없다.
+        if (sessions.isCurrentSessionRevoked()) {
+          throw new ErrorException(ErrorCode.UNAUTHORIZED);
+        }
+        // 같은 게스트의 재요청은 기존 배정을 반환하고, 새 배정 경로에서만 입장 통지를 발행한다.
+        return roomManager.findRoomByGuestId(guestId)
+            .map(this::getRoomInfo)
+            .orElseGet(() -> joinAvailableRoom(guestId));
+      }
     }
   }
 
@@ -88,6 +103,39 @@ public class RoomService {
           .filter(participant -> participationId.equals(participant.participationId()))
           .ifPresent(participant -> leaveRoom(guestId));
     }
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  public void onRoomKickApplied(RoomKickApplied event) {
+    synchronized (roomManager) {
+      // 방 락 안에서 참여 ID를 비교해 조치 시점과 동일한 좌석만 반납한다.
+      roomManager.findParticipation(event.guestId())
+          .filter(participant -> event.participationId().equals(participant.participationId()))
+          .ifPresent(this::leaveRoomAndRemoveSubscriptions);
+    }
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  public void onSharedRoomRestrictionApplied(SharedRoomRestrictionApplied event) {
+    long guestId = event.guestId();
+    synchronized (restrictions.lockFor(guestId)) {
+      // 처리가 지연됐다면 제한이 여전히 유효한지 확인하고, 만료·해제 뒤의 배정을 보호한다.
+      if (restrictions.isSharedRoomRestricted(guestId)) {
+        removeCurrentRoomAccess(guestId);
+      }
+    }
+  }
+
+  public void removeCurrentRoomAccess(long guestId) {
+    synchronized (roomManager) {
+      roomManager.findParticipation(guestId).ifPresent(this::leaveRoomAndRemoveSubscriptions);
+    }
+  }
+
+  private void leaveRoomAndRemoveSubscriptions(RoomParticipant participant) {
+    // 기존 좌석 반납과 개인 모드 통지를 호출하고, 해당 참여의 방 구독을 정리한다.
+    leaveRoom(participant.guestId());
+    roomSubscriptions.removeParticipationSubscriptions(participant);
   }
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
