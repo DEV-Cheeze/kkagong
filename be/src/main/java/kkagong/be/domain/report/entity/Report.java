@@ -69,11 +69,15 @@ public class Report extends BaseEntity {
   @Column(name = "room_id", updatable = false)
   private Long roomId;
 
-  @Column(name = "target_nickname", nullable = false, updatable = false, columnDefinition = "text")
+  @Column(name = "target_nickname", updatable = false, columnDefinition = "text")
   private String targetNickname;
 
   @Column(name = "public_task_title", updatable = false, columnDefinition = "text")
   private String publicTaskTitle;
+
+  // 완료된 신고에서 원문과 사건 당시 식별정보를 파기한 시점을 표시한다.
+  @Column(name = "original_purged_at")
+  private Instant originalPurgedAt;
 
   // 운영자 판단과 신고자에게 전달할 결과 문구를 각각 보관한다.
   @Column(name = "internal_review", columnDefinition = "text")

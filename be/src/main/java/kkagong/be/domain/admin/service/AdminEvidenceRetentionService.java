@@ -3,11 +3,13 @@ package kkagong.be.domain.admin.service;
 import java.time.Clock;
 import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionDecisionResponse;
 import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionProposalResponse;
+import kkagong.be.domain.admin.entity.CaseEvidenceAudit;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.CaseEvidenceRetentionBuilder;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
+import kkagong.be.domain.admin.repository.CaseEvidenceAuditRepository;
 import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
 import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository.CaseReference;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
@@ -32,6 +34,7 @@ public class AdminEvidenceRetentionService {
   private final ReportRepository reports;
   private final OperatorAccountRepository operatorAccounts;
   private final CaseEvidenceRetentionRepository retentions;
+  private final CaseEvidenceAuditRepository evidenceAudits;
   private final Clock clock;
 
   public AdminEvidenceRetentionProposalResponse proposeInquiry(long inquiryId, long operatorId, long sessionVersion,
@@ -80,6 +83,10 @@ public class AdminEvidenceRetentionService {
     // 제안 행이 잠긴 뒤 최초 결정만 저장하고, 기한은 기존 사건 완료 시각으로 계산한다.
     if (!proposal.decide(administrator, decision == Decision.APPROVED, reason, clock.instant())) {
       throw new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED);
+    }
+    if (decision == Decision.APPROVED) {
+      // 원문이나 첨부를 파기해도 남을 승인 이력을 결정과 같은 트랜잭션에 저장한다.
+      evidenceAudits.save(CaseEvidenceAudit.approved(proposal));
     }
     return new AdminEvidenceRetentionDecisionResponse(proposal.getRetentionId(), proposal.getDecision(),
         proposal.getDecidedByOperatorId(), proposal.getDecisionReason(), proposal.getDecidedAt(), proposal.getPurgeAt());

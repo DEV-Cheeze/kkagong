@@ -1,12 +1,16 @@
 package kkagong.be.domain.admin.entity;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.CaseEvidenceRetentionBuilder;
@@ -28,6 +32,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -64,6 +69,9 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
 
   @Autowired
   private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private JdbcTemplate jdbc;
 
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
@@ -134,6 +142,166 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
     } finally {
       dropSchema(upgradeSchema);
     }
+  }
+
+  @Test
+  @DisplayName("V27에서 V28로 올리면 기존 사건과 자료가 유지되고 기한이 남은 승인만 감사 이력으로 이관된다")
+  void upgradesFromV27AndBackfillsUnexpiredApprovalAudits() {
+    String upgradeSchema = SCHEMA + "_v27";
+    var source = dataSource(upgradeSchema);
+    var legacyJdbc = new JdbcTemplate(source);
+    var migration = Flyway.configure().dataSource(source).schemas(upgradeSchema);
+
+    try {
+      migration.target("27").load().migrate();
+      var cases = insertCompletedCases(legacyJdbc);
+      long managerGuestId = insertLegacyGuest(legacyJdbc, "기존 제안 담당");
+      long managerId = legacyJdbc.queryForObject("""
+          INSERT INTO operator_account (guest_id, role) VALUES (?, 'MANAGER') RETURNING id
+          """, Long.class, managerGuestId);
+      long rejectedFile = insertCaseAttachment(legacyJdbc, cases.inquiryId(), 1);
+      long approvedFile = insertCaseAttachment(legacyJdbc, cases.inquiryId(), 2);
+      long expiredFile = insertCaseAttachment(legacyJdbc, cases.inquiryId(), 3);
+      var approvedAt = OffsetDateTime.now(ZoneOffset.UTC).minusDays(2).truncatedTo(ChronoUnit.MICROS);
+      insertLegacyDecision(legacyJdbc, cases.inquiryId(), null, null, managerId, cases.adminId(),
+          Decision.APPROVED, approvedAt);
+      insertLegacyDecision(legacyJdbc, null, cases.reportId(), null, managerId, cases.adminId(),
+          Decision.APPROVED, approvedAt);
+      insertLegacyDecision(legacyJdbc, null, null, approvedFile, managerId, cases.adminId(),
+          Decision.APPROVED, approvedAt);
+      insertLegacyDecision(legacyJdbc, null, null, rejectedFile, managerId, cases.adminId(),
+          Decision.REJECTED, approvedAt);
+      insertLegacyDecision(legacyJdbc, null, null, expiredFile, managerId, cases.adminId(),
+          Decision.APPROVED, approvedAt.minusYears(2));
+
+      String inquiryQuery = "SELECT * FROM inquiry WHERE id = ?";
+      String reportQuery = "SELECT * FROM report WHERE id = ?";
+      String attachmentQuery = "SELECT * FROM inquiry_attachment WHERE inquiry_id = ? ORDER BY attachment_order";
+      String retentionQuery = "SELECT * FROM case_evidence_retention ORDER BY id";
+      var inquiryBefore = legacyJdbc.queryForMap(inquiryQuery, cases.inquiryId());
+      var reportBefore = legacyJdbc.queryForMap(reportQuery, cases.reportId());
+      var attachmentsBefore = legacyJdbc.queryForList(attachmentQuery, cases.inquiryId());
+      var decisionsBefore = legacyJdbc.queryForList(retentionQuery);
+
+      migration.target("28").load().migrate();
+
+      assertThat(legacyJdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '28'", Boolean.class))
+          .isTrue();
+      assertThat(legacyJdbc.queryForMap(inquiryQuery, cases.inquiryId()))
+          .containsAllEntriesOf(inquiryBefore).containsEntry("original_purged_at", null);
+      assertThat(legacyJdbc.queryForMap(reportQuery, cases.reportId()))
+          .containsAllEntriesOf(reportBefore).containsEntry("original_purged_at", null);
+      assertThat(legacyJdbc.queryForList(attachmentQuery, cases.inquiryId())).isEqualTo(attachmentsBefore);
+      assertThat(legacyJdbc.queryForList(retentionQuery)).isEqualTo(decisionsBefore);
+
+      // 첨부의 사건 번호는 소속 문의를, 자료 번호는 첨부 자체를 가리킨다.
+      Instant createdAt = approvedAt.toInstant();
+      Instant expiresAt = approvedAt.plusYears(1).toInstant();
+      assertThat(legacyJdbc.query("""
+          SELECT evidence_type, case_id, evidence_id, action, actor_operator_id, actor_role, reason, created_at, expires_at
+          FROM case_evidence_audit
+          """, (row, index) -> tuple(row.getString(1), row.getLong(2), row.getLong(3), row.getString(4),
+          row.getLong(5), row.getString(6), row.getString(7), row.getObject(8, OffsetDateTime.class).toInstant(),
+          row.getObject(9, OffsetDateTime.class).toInstant())))
+          .containsExactlyInAnyOrder(
+              tuple("INQUIRY_ORIGINAL", cases.inquiryId(), cases.inquiryId(), "APPROVE", cases.adminId(), "ADMIN",
+                  APPROVAL_REASON, createdAt, expiresAt),
+              tuple("REPORT_ORIGINAL", cases.reportId(), cases.reportId(), "APPROVE", cases.adminId(), "ADMIN",
+                  APPROVAL_REASON, createdAt, expiresAt),
+              tuple("INQUIRY_ATTACHMENT", cases.inquiryId(), approvedFile, "APPROVE", cases.adminId(), "ADMIN",
+                  APPROVAL_REASON, createdAt, expiresAt));
+    } finally {
+      dropSchema(upgradeSchema);
+    }
+  }
+
+  @Test
+  @DisplayName("완료 사건의 원문·식별정보와 첨부를 파기해도 사건 메타데이터와 감사 이력은 남는다")
+  void preservesCompletedCasesAndAuditWhenEvidenceIsPurged() {
+    var fixture = transaction().execute(ignored -> {
+      var cases = insertCompletedCases(jdbc);
+      long attachmentId = insertCaseAttachment(jdbc, cases.inquiryId(), 1);
+      var administrator = entityManager.find(OperatorAccount.class, cases.adminId());
+      var approval = proposalBy(persistManager())
+          .inquiryAttachment(entityManager.getReference(InquiryAttachment.class, attachmentId)).build();
+      assertThat(approval.decide(administrator, true, APPROVAL_REASON, DECIDED_AT)).isTrue();
+      long retentionId = persistProposal(approval);
+      var audit = CaseEvidenceAudit.approved(approval);
+      entityManager.persist(audit);
+      return new PurgeFixture(cases, attachmentId, retentionId, audit.getId());
+    });
+    var cases = fixture.cases();
+
+    assertThatThrownBy(() -> transaction().executeWithoutResult(ignored ->
+        jdbc.update("UPDATE inquiry SET body = NULL WHERE id = ?", cases.inquiryId())))
+        .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("inquiry_body_not_blank");
+    assertThatThrownBy(() -> transaction().executeWithoutResult(ignored ->
+        jdbc.update("UPDATE report SET description = NULL WHERE id = ?", cases.reportId())))
+        .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("report_other_description_required");
+
+    String inquiryMetadataQuery = """
+        SELECT id, status, assignee_operator_id, created_at, assigned_at, answered_at FROM inquiry WHERE id = ?
+        """;
+    String reportMetadataQuery = """
+        SELECT id, status, type, assignee_operator_id, created_at, assigned_at, resolved_at, result_type
+        FROM report WHERE id = ?
+        """;
+    String auditQuery = "SELECT * FROM case_evidence_audit WHERE id = ?";
+    var inquiryBefore = jdbc.queryForMap(inquiryMetadataQuery, cases.inquiryId());
+    var reportBefore = jdbc.queryForMap(reportMetadataQuery, cases.reportId());
+    var auditBefore = jdbc.queryForMap(auditQuery, fixture.auditId());
+    var purgedAt = RESOLVED_AT.plus(RETENTION_PERIOD).atOffset(ZoneOffset.UTC);
+
+    transaction().executeWithoutResult(ignored -> {
+      assertThat(jdbc.update("DELETE FROM guest WHERE guest_id IN (?, ?)", cases.authorId(), cases.targetGuestId()))
+          .isEqualTo(2);
+      assertThat(jdbc.update("""
+          UPDATE inquiry SET title = NULL, body = NULL, public_answer = NULL, internal_memo = NULL,
+              original_purged_at = ? WHERE id = ?
+          """, purgedAt, cases.inquiryId())).isEqualTo(1);
+      assertThat(jdbc.update("""
+          UPDATE report SET description = NULL, room_id = NULL, target_nickname = NULL, public_task_title = NULL,
+              internal_review = NULL, public_result = NULL, original_purged_at = ? WHERE id = ?
+          """, purgedAt, cases.reportId())).isEqualTo(1);
+      assertThat(jdbc.update("DELETE FROM inquiry_attachment WHERE id = ?", fixture.attachmentId())).isEqualTo(1);
+    });
+
+    assertThat(jdbc.queryForMap(inquiryMetadataQuery, cases.inquiryId())).isEqualTo(inquiryBefore);
+    assertThat(jdbc.queryForMap(reportMetadataQuery, cases.reportId())).isEqualTo(reportBefore);
+    assertThat(jdbc.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.inquiryId()))
+        .containsEntry("guest_id", null).containsEntry("title", null).containsEntry("body", null)
+        .containsEntry("public_answer", null).containsEntry("internal_memo", null);
+    assertThat(jdbc.queryForMap("SELECT * FROM report WHERE id = ?", cases.reportId()))
+        .containsEntry("reporter_guest_id", null).containsEntry("target_guest_id", null)
+        .containsEntry("description", null).containsEntry("room_id", null).containsEntry("target_nickname", null)
+        .containsEntry("public_task_title", null).containsEntry("internal_review", null).containsEntry("public_result", null);
+    assertThat(jdbc.queryForObject("SELECT original_purged_at FROM inquiry WHERE id = ?", OffsetDateTime.class,
+        cases.inquiryId()).toInstant()).isEqualTo(purgedAt.toInstant());
+    assertThat(jdbc.queryForObject("SELECT original_purged_at FROM report WHERE id = ?", OffsetDateTime.class,
+        cases.reportId()).toInstant()).isEqualTo(purgedAt.toInstant());
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM inquiry_attachment WHERE id = ?", Long.class, fixture.attachmentId()))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_retention WHERE id = ?", Long.class,
+        fixture.retentionId())).isZero();
+    assertThat(jdbc.queryForMap(auditQuery, fixture.auditId())).isEqualTo(auditBefore)
+        .containsEntry("case_id", cases.inquiryId()).containsEntry("evidence_id", fixture.attachmentId())
+        .containsEntry("action", "APPROVE");
+  }
+
+  @Test
+  @DisplayName("첨부가 없는 자동 파기 감사도 저장되고 보관 기한은 세션 시간대와 무관하게 UTC 기준 1년이다")
+  void storesAutomaticPurgeAuditWithUtcCalendarYearExpiration() {
+    transaction().executeWithoutResult(ignored -> {
+      jdbc.execute("SET LOCAL TIME ZONE 'Asia/Seoul'");
+      // UTC 2월 28일 밤은 서울 2월 29일이라 세션 기준으로 연도를 더한 결과와 다르다.
+      var createdAt = OffsetDateTime.parse("2024-02-28T23:30:00.123456Z");
+      var expiresAt = jdbc.queryForObject("""
+          INSERT INTO case_evidence_audit (evidence_type, case_id, evidence_id, action, reason, created_at)
+          VALUES ('INQUIRY_ATTACHMENT', 100001, 100002, 'PURGE', '보관 기한 만료', ?)
+          RETURNING expires_at
+          """, OffsetDateTime.class, createdAt);
+      assertThat(expiresAt.toInstant()).isEqualTo(Instant.parse("2025-02-28T23:30:00.123456Z"));
+    });
   }
 
   @Test
@@ -326,6 +494,48 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
     return new TransactionTemplate(transactionManager);
   }
 
+  private static CompletedCases insertCompletedCases(JdbcTemplate jdbc) {
+    long authorId = insertLegacyGuest(jdbc, "완료 문의 작성자");
+    long targetGuestId = insertLegacyGuest(jdbc, "완료 신고 대상");
+    long adminId = jdbc.queryForObject("""
+        INSERT INTO operator_account (login_id, password_hash, role)
+        VALUES ('case-evidence-v28-admin', 'fixture-password-hash', 'ADMIN') RETURNING id
+        """, Long.class);
+    var assignedAt = PROPOSED_AT.atOffset(ZoneOffset.UTC);
+    long inquiryId = jdbc.queryForObject("""
+        INSERT INTO inquiry (guest_id, assignee_operator_id, status, title, body, public_answer, internal_memo,
+            assigned_at, answered_at)
+        VALUES (?, ?, 'ANSWERED', '기존 문의', '기존 문의 원문', '확정 답변', '운영 메모', ?, ?) RETURNING id
+        """, Long.class, authorId, adminId, assignedAt, ANSWERED_AT.atOffset(ZoneOffset.UTC));
+    long reportId = jdbc.queryForObject("""
+        INSERT INTO report (reporter_guest_id, target_guest_id, assignee_operator_id, type, status, description,
+            occurred_at, room_id, target_nickname, public_task_title, internal_review, public_result,
+            result_type, assigned_at, resolved_at)
+        VALUES (?, ?, ?, 'OTHER', 'RESOLVED', '기존 신고 원문', ?, 42, '기존 닉네임', '공개 작업', '내부 판단',
+            '공개 결과', 'NO_ACTION', ?, ?) RETURNING id
+        """, Long.class, authorId, targetGuestId, adminId, assignedAt.minusMinutes(2), assignedAt,
+        RESOLVED_AT.atOffset(ZoneOffset.UTC));
+    return new CompletedCases(inquiryId, reportId, authorId, targetGuestId, adminId);
+  }
+
+  private static long insertCaseAttachment(JdbcTemplate jdbc, long inquiryId, int order) {
+    return jdbc.queryForObject("""
+        INSERT INTO inquiry_attachment (inquiry_id, object_key, original_filename, content_type, size_bytes, attachment_order)
+        VALUES (?, ?, 'capture.png', 'image/png', 256, ?) RETURNING id
+        """, Long.class, inquiryId, "inquiries/v28-" + inquiryId + "-" + order, order);
+  }
+
+  private static void insertLegacyDecision(JdbcTemplate jdbc, Long inquiryId, Long reportId, Long attachmentId,
+      long managerId, long adminId, Decision decision, OffsetDateTime decidedAt) {
+    String reason = decision == Decision.APPROVED ? APPROVAL_REASON : REJECTION_REASON;
+    jdbc.update("""
+        INSERT INTO case_evidence_retention (inquiry_id, report_id, inquiry_attachment_id, proposed_by_operator_id,
+            proposal_reason, proposed_at, decision, decided_by_operator_id, decision_reason, decided_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, inquiryId, reportId, attachmentId, managerId, PROPOSAL_REASON, decidedAt.minusMinutes(10),
+        decision.name(), adminId, reason, decidedAt);
+  }
+
   private static long insertLegacyGuest(JdbcTemplate jdbc, String nickname) {
     var seenAt = PROPOSED_AT.atOffset(ZoneOffset.UTC);
     return jdbc.queryForObject("""
@@ -349,5 +559,11 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
 
   private record Proposals(long managerId, long adminId, long inquiry, long report, long firstAttachment,
                            long secondAttachment) {
+  }
+
+  private record CompletedCases(long inquiryId, long reportId, long authorId, long targetGuestId, long adminId) {
+  }
+
+  private record PurgeFixture(CompletedCases cases, long attachmentId, long retentionId, long auditId) {
   }
 }
