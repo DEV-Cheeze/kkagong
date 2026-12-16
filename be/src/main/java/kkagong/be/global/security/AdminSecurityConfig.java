@@ -87,9 +87,11 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/inquiries", "/api/v1/admin/inquiries/{inquiryId}",
                 INQUIRY_ATTACHMENT_PATH)
                 .hasAnyRole("ADMIN", "MANAGER")
-            // 신고 목록의 GET과 HEAD는 운영 세션으로 인증한 관리자와 매니저에게 허용한다.
-            .requestMatchers(HttpMethod.GET, "/api/v1/admin/reports").hasAnyRole("ADMIN", "MANAGER")
-            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/reports").hasAnyRole("ADMIN", "MANAGER")
+            // 신고 조회에는 운영 세션을 적용하고, 상세에서는 서비스가 현재 담당자 여부를 확인한다.
+            .requestMatchers(HttpMethod.GET, "/api/v1/admin/reports", "/api/v1/admin/reports/{reportId}")
+                .hasAnyRole("ADMIN", "MANAGER")
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/reports", "/api/v1/admin/reports/{reportId}")
+                .hasAnyRole("ADMIN", "MANAGER")
             // 문의 본인 배정에는 관리자·매니저 세션과 운영 CSRF 검증을 적용한다.
             .requestMatchers(HttpMethod.PUT, INQUIRY_ASSIGNEE_PATH)
                 .hasAnyRole("ADMIN", "MANAGER")

@@ -1,6 +1,8 @@
 package kkagong.be.domain.admin.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -13,11 +15,17 @@ import java.util.UUID;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
+import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
 import kkagong.be.domain.guest.service.AuthService;
+import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.report.enums.ReportResultType;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
+import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
+import kkagong.be.domain.todo.service.TodoCommandService;
+import kkagong.be.global.room.RoomManager;
+import kkagong.be.global.room.RoomParticipant;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -56,10 +64,16 @@ class AdminReportPostgresIntegrationTest {
   private static final String POSTGRES_PASSWORD = System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
   private static final String SCHEMA = "admin_report_test_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/admin/reports";
+  private static final String DETAIL_PATH = PATH + "/{reportId}";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "report-initial-admin";
   private static final String OPERATOR_PASSWORD = "report-test-password";
   private static final OffsetDateTime CREATED_AT = OffsetDateTime.parse("2026-12-15T08:30:00+09:00");
+  private static final String INCIDENT_NICKNAME = "당시 닉네임";
+  private static final String INCIDENT_TASK_TITLE = "신고 당시 공개 작업";
+  private static final String REPORT_DESCRIPTION = "공개 작업명에 부적절한 표현이 있었습니다.";
+  private static final String INTERNAL_REVIEW = "신고에 기록된 작업명을 검토했습니다.";
+  private static final String PUBLIC_RESULT = "신고하신 내용을 확인했습니다.";
 
   @Autowired
   private MockMvc mvc;
@@ -74,6 +88,9 @@ class AdminReportPostgresIntegrationTest {
   private GuestService guestService;
 
   @Autowired
+  private GuestDeletionService guestDeletionService;
+
+  @Autowired
   private AuthService authService;
 
   @Autowired
@@ -84,6 +101,12 @@ class AdminReportPostgresIntegrationTest {
 
   @Autowired
   private ObjectMapper objectMapper;
+
+  @Autowired
+  private RoomManager roomManager;
+
+  @Autowired
+  private TodoCommandService todoCommandService;
 
   private long reporterId;
 
@@ -115,9 +138,7 @@ class AdminReportPostgresIntegrationTest {
     long targetId = signUp("신고 대상");
     long reportId = insertReport(targetId, "당시 닉네임", ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
     String managerLogin = "report-list-manager";
-    var managerAccount = OperatorAccount.createManager(signUp("신고 매니저"));
-    managerAccount.registerManagerCredentials(managerLogin, passwordEncoder.encode(OPERATOR_PASSWORD));
-    operatorAccounts.saveAndFlush(managerAccount);
+    registerManager(managerLogin);
 
     var admin = login(ADMIN_LOGIN_ID);
     var manager = login(managerLogin);
@@ -210,9 +231,91 @@ class AdminReportPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.totalPages").value(2));
   }
 
+  @Test
+  @DisplayName("신고 상세는 관리자와 담당 매니저에게 허용하고 비담당은 403, 미존재는 404를 반환한다")
+  void restrictsReportDetailToAdminAndAssignedManager() throws Exception {
+    String assignedLogin = "report-detail-assignee";
+    String otherLogin = "report-detail-other";
+    long assigneeId = registerManager(assignedLogin);
+    registerManager(otherLogin);
+    long targetId = signUp("상세 조회 대상");
+    long assigned = insertReport(targetId, INCIDENT_NICKNAME, ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    long unassigned = insertReport(targetId, INCIDENT_NICKNAME, ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    // 담당자가 다른 신고와 미배정 신고는 같은 매니저 세션으로도 상세에 접근할 수 없다.
+    transaction().executeWithoutResult(ignored ->
+        jdbc.update("UPDATE report SET assignee_operator_id = ? WHERE id = ?", assigneeId, assigned));
+    var admin = login(ADMIN_LOGIN_ID);
+    var assignee = login(assignedLogin);
+    var other = login(otherLogin);
+
+    mvc.perform(detail(admin, assigned))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.reportId").value(assigned));
+    mvc.perform(detail(assignee, assigned))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.assigneeOperatorId").value(assigneeId));
+    mvc.perform(detail(other, assigned))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value(403));
+    mvc.perform(detail(assignee, unassigned)).andExpect(status().isForbidden());
+    mvc.perform(detail(admin, Long.MAX_VALUE)).andExpect(status().isNotFound());
+    mvc.perform(detail(assignee, Long.MAX_VALUE))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404));
+  }
+
+  @Test
+  @DisplayName("대상의 닉네임 변경·퇴장·계정 삭제 후에도 신고 당시 정보와 검토 결과를 유지한다")
+  void retainsReportSnapshotAndResultAsCurrentTargetChanges() throws Exception {
+    long targetId = signUp(INCIDENT_NICKNAME);
+    String currentNickname = "변경된 대상";
+    String currentTaskTitle = "현재 공개 작업";
+    long roomId = roomManager.generateRoom().getRoomId();
+    roomManager.addParticipation(new RoomParticipant(UUID.randomUUID(), targetId, roomId, 0, CREATED_AT.toInstant()));
+    try {
+      long reportId = insertReport(targetId, INCIDENT_NICKNAME,
+          ReportType.INAPPROPRIATE_TASK_TITLE, ReportStatus.RESOLVED, CREATED_AT);
+      // 처리 완료된 신고에는 사건 당시의 방과 공개 작업명, 내부 판단과 공개 결과가 저장된다.
+      transaction().executeWithoutResult(ignored -> jdbc.update("""
+          UPDATE report SET room_id = ?, public_task_title = ?, description = ?, internal_review = ?, public_result = ?
+          WHERE id = ?
+          """, roomId, INCIDENT_TASK_TITLE, REPORT_DESCRIPTION, INTERNAL_REVIEW, PUBLIC_RESULT, reportId));
+
+      var task = todoCommandService.createTodo(targetId,
+          new TodoCreateRequest(UUID.randomUUID(), currentTaskTitle, null, null, null));
+      todoCommandService.selectCurrentTodo(targetId, task.todoId());
+      guestService.updateGuestProfile(targetId, new ProfileUpdateRequest(currentNickname, null, null));
+      var admin = login(ADMIN_LOGIN_ID);
+
+      assertResolvedReportDetail(admin, reportId, roomId)
+          .andExpect(jsonPath("$.data.currentTarget.guestId").value(targetId))
+          .andExpect(jsonPath("$.data.currentTarget.nickname").value(currentNickname))
+          .andExpect(jsonPath("$.data.currentTarget.roomId").value(roomId))
+          .andExpect(jsonPath("$.data.currentTarget.publicTaskTitle").value(currentTaskTitle));
+
+      assertThat(roomManager.removeParticipation(targetId)).isPresent();
+      assertResolvedReportDetail(admin, reportId, roomId)
+          .andExpect(jsonPath("$.data.currentTarget.nickname").value(currentNickname))
+          .andExpect(jsonPath("$.data.currentTarget.roomId").value(nullValue()))
+          .andExpect(jsonPath("$.data.currentTarget.publicTaskTitle").value(nullValue()));
+
+      assertThat(guestDeletionService.deleteGuest(targetId)).isTrue();
+      assertResolvedReportDetail(admin, reportId, roomId)
+          .andExpect(jsonPath("$.data.currentTarget").value(nullValue()));
+    } finally {
+      roomManager.removeParticipation(targetId);
+    }
+  }
+
   private long signUp(String nickname) {
     String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
     return authService.validateToken(token);
+  }
+
+  private long registerManager(String loginId) {
+    var manager = OperatorAccount.createManager(signUp("신고 매니저"));
+    manager.registerManagerCredentials(loginId, passwordEncoder.encode(OPERATOR_PASSWORD));
+    return operatorAccounts.saveAndFlush(manager).getOperatorId();
   }
 
   private long insertReport(long targetGuestId, String targetNickname, ReportType type, ReportStatus status,
@@ -248,6 +351,27 @@ class AdminReportPostgresIntegrationTest {
 
   private MockHttpServletRequestBuilder list(MockHttpSession session) {
     return get(PATH).secure(true).session(session);
+  }
+
+  private MockHttpServletRequestBuilder detail(MockHttpSession session, long reportId) {
+    return get(DETAIL_PATH, reportId).secure(true).session(session);
+  }
+
+  private ResultActions assertResolvedReportDetail(MockHttpSession session, long reportId, long incidentRoomId)
+      throws Exception {
+    return mvc.perform(detail(session, reportId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.reportId").value(reportId))
+        .andExpect(jsonPath("$.data.status").value("RESOLVED"))
+        .andExpect(jsonPath("$.data.description").value(REPORT_DESCRIPTION))
+        .andExpect(jsonPath("$.data.incident.occurredAt").value(CREATED_AT.toInstant().toString()))
+        .andExpect(jsonPath("$.data.incident.roomId").value(incidentRoomId))
+        .andExpect(jsonPath("$.data.incident.targetNickname").value(INCIDENT_NICKNAME))
+        .andExpect(jsonPath("$.data.incident.publicTaskTitle").value(INCIDENT_TASK_TITLE))
+        .andExpect(jsonPath("$.data.internalReview").value(INTERNAL_REVIEW))
+        .andExpect(jsonPath("$.data.resultType").value("NO_ACTION"))
+        .andExpect(jsonPath("$.data.publicResult").value(PUBLIC_RESULT))
+        .andExpect(jsonPath("$.data.resolvedAt").value(CREATED_AT.plusMinutes(2).toInstant().toString()));
   }
 
   private ResultActions assertReportIds(MockHttpServletRequestBuilder request, long... reportIds) throws Exception {

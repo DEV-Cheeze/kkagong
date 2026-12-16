@@ -1,12 +1,16 @@
 package kkagong.be.domain.admin.controller;
 
+import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
 import kkagong.be.domain.admin.service.AdminReportService;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.global.response.ApiResponse;
+import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -29,5 +33,12 @@ public class AdminReportController {
       @RequestParam(name = "size", defaultValue = "20") int size) {
     // 운영 세션으로 인증한 관리자와 매니저에게 조건에 맞는 신고 목록과 페이지 정보를 반환한다.
     return ApiResponse.ok(adminReports.getReports(reportId, targetGuestId, targetNickname, type, status, page, size));
+  }
+
+  @GetMapping("/{reportId}")
+  public ApiResponse<AdminReportDetailResponse> getReport(
+      @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("reportId") long reportId) {
+    // 운영 세션에서 확인한 운영자 ID와 역할로 신고 상세의 열람 권한을 확인한다.
+    return ApiResponse.ok(adminReports.getReport(reportId, operator.getOperatorId(), operator.getRole()));
   }
 }
