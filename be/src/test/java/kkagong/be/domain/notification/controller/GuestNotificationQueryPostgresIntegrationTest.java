@@ -1,0 +1,205 @@
+package kkagong.be.domain.notification.controller;
+
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import jakarta.servlet.http.Cookie;
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
+import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
+import kkagong.be.domain.guest.service.AuthService;
+import kkagong.be.domain.guest.service.GuestService;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
+@SpringBootTest(properties = {
+    "spring.jpa.show-sql=false",
+    "kkagong.guest.expiration-cleanup-cron=-",
+    "kkagong.guest.access-ip-cleanup-cron=-"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("postgresql")
+class GuestNotificationQueryPostgresIntegrationTest {
+
+  private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
+  private static final String POSTGRES_USER = System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_USER", "postgres");
+  private static final String POSTGRES_PASSWORD = System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
+  private static final String SCHEMA = "notification_query_" + UUID.randomUUID().toString().replace("-", "");
+  private static final String PATH = "/api/v1/notifications";
+  private static final String UNREAD_PATH = PATH + "/unread-count";
+  private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-17T01:00:00Z");
+
+  @Autowired
+  private MockMvc mvc;
+
+  @Autowired
+  private JdbcTemplate jdbc;
+
+  @Autowired
+  private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private GuestService guestService;
+
+  @Autowired
+  private AuthService authService;
+
+  @TestConfiguration(proxyBeanMethods = false)
+  static class FixedClockConfig {
+
+    @Bean
+    @Primary
+    Clock notificationTestClock() {
+      return Clock.fixed(NOW.toInstant(), ZoneOffset.UTC);
+    }
+  }
+
+  @DynamicPropertySource
+  static void postgresProperties(DynamicPropertyRegistry registry) {
+    registry.add("spring.datasource.url", GuestNotificationQueryPostgresIntegrationTest::jdbcUrl);
+    registry.add("spring.datasource.username", () -> POSTGRES_USER);
+    registry.add("spring.datasource.password", () -> POSTGRES_PASSWORD);
+    registry.add("spring.flyway.schemas", () -> SCHEMA);
+  }
+
+  @AfterAll
+  static void dropTestSchema() {
+    var cleanup = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), POSTGRES_USER, POSTGRES_PASSWORD));
+    cleanup.execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
+  }
+
+  @Test
+  @DisplayName("본인 알림을 최신순으로 조회하고 생성 후 90일에 도달한 알림은 미확인 수에서도 제외한다")
+  void listsOwnedUnexpiredNotificationsAndCountsOnlyUnreadOnes() throws Exception {
+    var owner = signUp("알림 수신자");
+    var other = signUp("다른 수신자");
+    var sameTime = NOW.minusHours(1);
+    long first = insertNotification(owner.id(), "REPORT_RECEIVED", 1, sameTime, null);
+    long second = insertNotification(owner.id(), "REPORT_RECEIVED", 2, sameTime, sameTime.plusMinutes(1));
+    long beforeExpiration = insertNotification(owner.id(), "REPORT_RECEIVED", 3, NOW.minusDays(90).plusNanos(1000), null);
+    insertNotification(owner.id(), "REPORT_RECEIVED", 4, NOW.minusDays(90), null);
+    insertNotification(other.id(), "REPORT_RECEIVED", 1, NOW.minusMinutes(1), null);
+
+    mvc.perform(get(PATH).cookie(owner.cookie()).param("size", "2"))
+        .andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+        .andExpect(jsonPath("$.data.page").value(0)).andExpect(jsonPath("$.data.size").value(2))
+        .andExpect(jsonPath("$.data.hasNext").value(true)).andExpect(jsonPath("$.data.totalElements").doesNotExist())
+        .andExpect(jsonPath("$.data.notifications.length()").value(2))
+        .andExpect(jsonPath("$.data.notifications[0].notificationId").value(second))
+        .andExpect(jsonPath("$.data.notifications[0].readAt").value(sameTime.plusMinutes(1).toInstant().toString()))
+        .andExpect(jsonPath("$.data.notifications[1].notificationId").value(first));
+
+    mvc.perform(get(PATH).cookie(owner.cookie()).param("page", "1").param("size", "2"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.hasNext").value(false))
+        .andExpect(jsonPath("$.data.notifications.length()").value(1))
+        .andExpect(jsonPath("$.data.notifications[0].notificationId").value(beforeExpiration));
+
+    mvc.perform(get(UNREAD_PATH).cookie(owner.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(2));
+  }
+
+  @Test
+  @DisplayName("원본이 사라지거나 권한이 달라져도 일반 알림은 유지하고 원본 정보는 숨긴다")
+  void hidesSourceAfterDeletionOrLossOfAccess() throws Exception {
+    var reporter = signUp("신고자");
+    var target = signUp("신고 대상");
+    long inquiryId = transaction().execute(ignored -> jdbc.queryForObject("""
+        INSERT INTO inquiry (guest_id, title, body) VALUES (?, '문의 제목', '문의 본문') RETURNING id
+        """, Long.class, reporter.id()));
+    long reportId = transaction().execute(ignored -> jdbc.queryForObject("""
+        INSERT INTO report (reporter_guest_id, target_guest_id, type, status, occurred_at, target_nickname,
+            internal_review, public_result, result_type, assigned_at, resolved_at)
+        VALUES (?, ?, 'OFFENSIVE_BEHAVIOR', 'RESOLVED', ?, '사건 당시 닉네임', '내부 판단', '검토 완료',
+            'NO_ACTION', ?, ?) RETURNING id
+        """, Long.class, reporter.id(), target.id(), NOW.minusHours(1), NOW.minusMinutes(30), NOW.minusMinutes(1)));
+    insertNotification(reporter.id(), "INQUIRY_RECEIVED", inquiryId, NOW.minusMinutes(5), null);
+    long resultNotification = insertNotification(reporter.id(), "REPORT_RESOLVED", reportId, NOW, null);
+    insertNotification(target.id(), "REPORT_RESOLVED", reportId, NOW, null);
+
+    mvc.perform(get(PATH).cookie(reporter.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications[0].source.reportId").value(reportId))
+        .andExpect(jsonPath("$.data.notifications[0].source.resultType").value("NO_ACTION"))
+        .andExpect(jsonPath("$.data.notifications[0].source.publicResult").value("검토 완료"))
+        .andExpect(jsonPath("$.data.notifications[0].source.internalReview").doesNotExist())
+        .andExpect(jsonPath("$.data.notifications[1].source.inquiryId").value(inquiryId));
+    mvc.perform(get(PATH).cookie(target.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications[0].source").value(nullValue()));
+
+    transaction().executeWithoutResult(ignored -> {
+      jdbc.update("DELETE FROM inquiry WHERE id = ?", inquiryId);
+      jdbc.update("DELETE FROM guest WHERE guest_id = ?", target.id());
+    });
+
+    mvc.perform(get(PATH).cookie(reporter.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications.length()").value(2))
+        .andExpect(jsonPath("$.data.notifications[0].notificationId").value(resultNotification))
+        .andExpect(jsonPath("$.data.notifications[0].message").value("신고 처리가 완료됐어요."))
+        .andExpect(jsonPath("$.data.notifications[0].source").value(nullValue()))
+        .andExpect(jsonPath("$.data.notifications[1].source").value(nullValue()));
+  }
+
+  @Test
+  @DisplayName("알림 목록과 미확인 수는 GET·HEAD 모두 쿠키가 필요하다")
+  void authenticatesGetAndHeadAndValidatesPagination() throws Exception {
+    for (String path : new String[] {PATH, UNREAD_PATH}) {
+      mvc.perform(get(path)).andExpect(status().isUnauthorized());
+      mvc.perform(head(path)).andExpect(status().isUnauthorized());
+    }
+
+    var guest = signUp("새 게스트");
+    mvc.perform(head(PATH).cookie(guest.cookie())).andExpect(status().isOk());
+    mvc.perform(head(UNREAD_PATH).cookie(guest.cookie())).andExpect(status().isOk());
+    mvc.perform(get(UNREAD_PATH).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(0));
+    mvc.perform(get(PATH).cookie(guest.cookie()).param("page", "-1")).andExpect(status().isBadRequest());
+    mvc.perform(get(PATH).cookie(guest.cookie()).param("size", "101")).andExpect(status().isBadRequest());
+  }
+
+  private long insertNotification(long guestId, String type, long sourceId, OffsetDateTime createdAt,
+      OffsetDateTime readAt) {
+    return transaction().execute(ignored -> jdbc.queryForObject("""
+        INSERT INTO guest_notification (guest_id, type, source_id, created_at, read_at)
+        VALUES (?, ?, ?, ?, ?) RETURNING id
+        """, Long.class, guestId, type, sourceId, createdAt, readAt));
+  }
+
+  private GuestSession signUp(String nickname) {
+    String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
+    return new GuestSession(authService.validateToken(token), new Cookie("guestId", token));
+  }
+
+  private TransactionTemplate transaction() {
+    return new TransactionTemplate(transactionManager);
+  }
+
+  private static String jdbcUrl() {
+    return POSTGRES_URL + (POSTGRES_URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA;
+  }
+
+  private record GuestSession(long id, Cookie cookie) {
+  }
+}
