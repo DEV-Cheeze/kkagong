@@ -6,6 +6,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import kkagong.be.domain.admin.dto.request.AdminGuestSanctionReleaseRequest;
 import kkagong.be.domain.admin.dto.request.AdminGuestSanctionRequest;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionHistoryResponse;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionHistoryResponse.AuditItem;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionReleaseResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionResponse;
 import kkagong.be.domain.admin.entity.OperatorAccount;
@@ -29,6 +31,7 @@ import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class AdminGuestSanctionService {
 
+  private static final int MAX_HISTORY_PAGE_SIZE = 100;
   private static final Instant MAX_POSTGRES_EXPIRATION = Instant.parse("+294276-12-31T23:59:59.999999Z");
 
   private final GuestRepository guests;
@@ -47,6 +51,25 @@ public class AdminGuestSanctionService {
   private final RoomManager roomManager;
   private final Clock clock;
   private final ApplicationEventPublisher events;
+
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  public AdminGuestSanctionHistoryResponse getHistory(OperatorRole role, Long guestId, Long reportId, int page, int size) {
+    if (role != OperatorRole.ADMIN) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+    if (page < 0 || size < 1 || size > MAX_HISTORY_PAGE_SIZE || (long) page * size > Integer.MAX_VALUE) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    // 같은 DB 스냅샷과 시각을 사용해 만료된 감사 행을 제외한 페이지와 전체 건수를 반환한다.
+    Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    var history = sanctionAudits.findHistory(guestId, reportId, now, PageRequest.of(page, size))
+        .map(row -> new AuditItem(row.getAuditId(), row.getSanctionId(), row.getGuestId(), row.getReportId(),
+            row.getType(), row.getAction(), row.getActorOperatorId(), row.getActorRole(), row.getReason(),
+            row.getCreatedAt(), row.getAppliedAt(), row.getExpiresAt()));
+    return new AdminGuestSanctionHistoryResponse(history.getContent(), history.getNumber(), history.getSize(),
+        history.getTotalElements(), history.getTotalPages());
+  }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public AdminGuestSanctionResponse apply(long guestId, long operatorId, OperatorRole operatorRole,

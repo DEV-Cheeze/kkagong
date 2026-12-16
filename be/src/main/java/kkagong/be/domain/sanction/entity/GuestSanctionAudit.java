@@ -52,6 +52,10 @@ public class GuestSanctionAudit {
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
+  // 감사 보관 기한은 V30에서 생성한 값이며 제재 자체의 만료 시각과 독립적이다.
+  @Column(name = "expires_at", insertable = false, updatable = false)
+  private Instant expiresAt;
+
   public GuestSanctionAudit(GuestSanction sanction, Long actorOperatorId, OperatorRole actorRole, Action action,
       String reason, Instant createdAt) {
     // 모든 적용·해제 이력에는 운영자가 입력한 사유가 필요하다.

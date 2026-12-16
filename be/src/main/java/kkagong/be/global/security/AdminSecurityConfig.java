@@ -129,13 +129,13 @@ public class AdminSecurityConfig {
             // 단일 IP 차단과 해제에도 운영 세션 CSRF 검증과 관리자 권한을 적용한다.
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/ip-blocks",
                 "/api/v1/admin/ip-blocks/{blockId}/release").hasRole("ADMIN")
-            // 이용자 정보·IP 차단 이력·운영 통계 조회는 관리자 세션에 허용한다.
+            // 이용자 정보·IP 차단 및 제재 이력·운영 통계 조회는 관리자 세션에 허용한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/admin/guests", "/api/v1/admin/guests/{guestId}",
-                "/api/v1/admin/ip-blocks/history",
+                "/api/v1/admin/ip-blocks/history", "/api/v1/admin/sanctions/history",
                 "/api/v1/admin/statistics/realtime", "/api/v1/admin/statistics/focus",
                 "/api/v1/admin/statistics/period").hasRole("ADMIN")
             .requestMatchers(HttpMethod.HEAD, "/api/v1/admin/guests", "/api/v1/admin/guests/{guestId}",
-                "/api/v1/admin/ip-blocks/history",
+                "/api/v1/admin/ip-blocks/history", "/api/v1/admin/sanctions/history",
                 "/api/v1/admin/statistics/realtime", "/api/v1/admin/statistics/focus",
                 "/api/v1/admin/statistics/period").hasRole("ADMIN")
             .anyRequest().denyAll())

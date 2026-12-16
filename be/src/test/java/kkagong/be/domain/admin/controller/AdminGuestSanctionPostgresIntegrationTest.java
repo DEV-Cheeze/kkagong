@@ -2,10 +2,13 @@ package kkagong.be.domain.admin.controller;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -20,10 +23,13 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionHistoryResponse;
+import kkagong.be.domain.admin.dto.response.AdminGuestSanctionHistoryResponse.AuditItem;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionReleaseResponse;
 import kkagong.be.domain.admin.dto.response.AdminGuestSanctionResponse;
 import kkagong.be.domain.admin.entity.OperatorAccount;
@@ -32,6 +38,7 @@ import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.sanction.entity.GuestSanctionAudit.Action;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.room.RoomManager;
@@ -43,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
@@ -52,6 +60,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -66,6 +76,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -80,7 +91,8 @@ import tools.jackson.databind.ObjectMapper;
     "server.address=127.0.0.1",
     "spring.jpa.show-sql=false",
     "kkagong.guest.expiration-cleanup-cron=-",
-    "kkagong.guest.access-ip-cleanup-cron=-"
+    "kkagong.guest.access-ip-cleanup-cron=-",
+    "kkagong.admin.moderation-audit-cleanup-cron=-"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
@@ -93,6 +105,7 @@ class AdminGuestSanctionPostgresIntegrationTest {
   private static final String SCHEMA = "admin_sanction_test_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/admin/guests/{guestId}/sanctions";
   private static final String RELEASE_PATH = PATH + "/{sanctionId}/release";
+  private static final String HISTORY_PATH = "/api/v1/admin/sanctions/history";
   private static final String AUTH_PATH = "/api/v1/admin/auth";
   private static final String TIMER_PATH = "/api/v1/timer";
   private static final String ADMIN_LOGIN_ID = "sanction-initial-admin";
@@ -496,6 +509,154 @@ class AdminGuestSanctionPostgresIntegrationTest {
       stomp.stop();
       mvc.perform(delete("/api/v1/guests/me").secure(true).cookie(guest.cookie()));
     }
+  }
+
+  @ParameterizedTest(name = "{0} 제재 감사 이력 조회 권한")
+  @ValueSource(strings = {"GET", "HEAD"})
+  @DisplayName("제재 감사 이력 GET·HEAD를 관리자에게만 허용한다")
+  void restrictsSanctionHistoryToAdministrators(String method) throws Exception {
+    var admin = login(ADMIN_LOGIN_ID);
+    String loginId = "sanction-history-" + method.toLowerCase(Locale.ROOT);
+    registerManager(loginId);
+    var manager = login(loginId);
+    HttpMethod httpMethod = HttpMethod.valueOf(method);
+
+    mvc.perform(request(httpMethod, HISTORY_PATH).secure(true)).andExpect(status().isUnauthorized());
+    mvc.perform(request(httpMethod, HISTORY_PATH).secure(true).session(manager)).andExpect(status().isForbidden());
+    mvc.perform(request(httpMethod, HISTORY_PATH).secure(true).session(admin)).andExpect(status().isOk())
+        .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+  }
+
+  @Test
+  @DisplayName("제재 적용·해제 이력을 게스트와 신고로 필터링하고 최신순으로 페이지 처리한다")
+  void listsApplyAndReleaseHistoryWithFiltersAndPagination() throws Exception {
+    long guestId = signUp("이력 대상");
+    long otherGuestId = signUp("다른 이력 대상");
+    long managerId = registerManager("sanction-history-creator");
+    long reportId = insertReviewingReport(guestId, managerId);
+    var manager = login("sanction-history-creator");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+
+    var linked = createSanction(manager, readCsrf(manager), guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, EXPIRES_AT, reportId));
+    var unlinked = createSanction(admin, csrf, guestId, sanctionBody(GuestSanctionType.WARNING, null, null));
+    var other = createSanction(admin, csrf, otherGuestId, sanctionBody(GuestSanctionType.WARNING, null, null));
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+    releaseSanction(admin, csrf, guestId, linked.sanctionId());
+
+    // 해제가 가장 최근이고, 같은 시각의 적용 이력은 감사 ID 내림차순으로 페이지를 나눈다.
+    var firstPage = readHistory(admin, Map.of("page", "0", "size", "2"));
+    var secondPage = readHistory(admin, Map.of("page", "1", "size", "2"));
+    assertThat(firstPage).extracting(AdminGuestSanctionHistoryResponse::page, AdminGuestSanctionHistoryResponse::size,
+        AdminGuestSanctionHistoryResponse::totalElements, AdminGuestSanctionHistoryResponse::totalPages)
+        .containsExactly(0, 2, 4L, 2);
+    assertThat(secondPage).extracting(AdminGuestSanctionHistoryResponse::page, AdminGuestSanctionHistoryResponse::size,
+        AdminGuestSanctionHistoryResponse::totalElements, AdminGuestSanctionHistoryResponse::totalPages)
+        .containsExactly(1, 2, 4L, 2);
+    assertThat(firstPage.audits()).extracting(AuditItem::sanctionId)
+        .containsExactly(linked.sanctionId(), other.sanctionId());
+    assertThat(secondPage.audits()).extracting(AuditItem::sanctionId)
+        .containsExactly(unlinked.sanctionId(), linked.sanctionId());
+
+    var guestHistory = readHistory(admin, Map.of("guestId", Long.toString(guestId)));
+    assertThat(guestHistory.totalElements()).isEqualTo(3);
+    assertThat(guestHistory.audits()).extracting(AuditItem::sanctionId)
+        .containsExactly(linked.sanctionId(), unlinked.sanctionId(), linked.sanctionId());
+
+    var reportFilter = Map.of("reportId", Long.toString(reportId));
+    var reportHistory = readHistory(admin, reportFilter);
+    assertThat(reportHistory.totalElements()).isEqualTo(2);
+    assertThat(reportHistory.audits()).hasSize(2).allSatisfy(audit -> {
+      assertThat(audit.sanctionId()).isEqualTo(linked.sanctionId());
+      assertThat(audit.guestId()).isEqualTo(guestId);
+      assertThat(audit.reportId()).isEqualTo(reportId);
+      assertThat(audit.type()).isEqualTo(GuestSanctionType.SHARED_ROOM_RESTRICTION);
+      assertThat(audit.appliedAt()).isEqualTo(APPLIED_AT);
+      assertThat(audit.expiresAt()).isEqualTo(EXPIRES_AT);
+    });
+    var released = reportHistory.audits().getFirst();
+    assertThat(released).extracting(AuditItem::action, AuditItem::actorOperatorId, AuditItem::actorRole,
+        AuditItem::reason, AuditItem::createdAt)
+        .containsExactly(Action.RELEASE, adminOperatorId(), OperatorRole.ADMIN, RELEASE_REASON, RELEASED_AT);
+    var applied = reportHistory.audits().getLast();
+    assertThat(applied).extracting(AuditItem::action, AuditItem::actorOperatorId, AuditItem::actorRole,
+        AuditItem::reason, AuditItem::createdAt)
+        .containsExactly(Action.APPLY, managerId, OperatorRole.MANAGER, REASON, APPLIED_AT);
+    assertThat(readHistory(admin, Map.of("guestId", Long.toString(guestId), "reportId", Long.toString(reportId))))
+        .isEqualTo(reportHistory);
+    var mismatched = readHistory(admin, Map.of("guestId", Long.toString(otherGuestId), "reportId", Long.toString(reportId)));
+    assertThat(mismatched.audits()).isEmpty();
+    assertThat(mismatched.totalElements()).isZero();
+  }
+
+  @Test
+  @DisplayName("V30 감사 만료 직전에는 이력이 보이고 정확히 만료 시각부터 조회에서 빠진다")
+  void excludesExpiredAuditRowsBeforeTheCleanupRuns() throws Exception {
+    assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '30'", Boolean.class))
+        .isTrue();
+    long guestId = signUp("보관 기한 대상");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    var sanction = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, EXPIRES_AT, null));
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+    releaseSanction(admin, csrf, guestId, sanction.sanctionId());
+    Instant applyAuditExpiresAt = APPLIED_AT.atOffset(ZoneOffset.UTC).plusYears(1).toInstant();
+    Instant releaseAuditExpiresAt = RELEASED_AT.atOffset(ZoneOffset.UTC).plusYears(1).toInstant();
+
+    // 제재 만료와 감사 만료는 독립적이다. 적용·해제 감사의 만료도 각각 판단한다.
+    doReturn(applyAuditExpiresAt.minusNanos(1)).when(sanctionTestClock).instant();
+    assertThat(readHistory(admin, Map.of()).audits()).extracting(AuditItem::action)
+        .containsExactly(Action.RELEASE, Action.APPLY);
+    doReturn(applyAuditExpiresAt).when(sanctionTestClock).instant();
+    var remaining = readHistory(admin, Map.of());
+    assertThat(remaining.audits()).extracting(AuditItem::action).containsExactly(Action.RELEASE);
+    assertThat(remaining.totalElements()).isEqualTo(1);
+    doReturn(releaseAuditExpiresAt).when(sanctionTestClock).instant();
+    var expired = readHistory(admin, Map.of());
+    assertThat(expired.audits()).isEmpty();
+    assertThat(expired.totalElements()).isZero();
+    assertThat(readAudits(sanction.sanctionId())).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("게스트와 신고가 삭제돼도 감사 이력은 남고 삭제된 참조는 null로 반환한다")
+  void returnsNullReferencesAfterGuestAndReportDeletion() throws Exception {
+    var guest = signUpGuest("삭제된 이력 대상");
+    var admin = login(ADMIN_LOGIN_ID);
+    long reportId = insertReviewingReport(guest.guestId(), adminOperatorId());
+    var sanction = createSanction(admin, readCsrf(admin), guest.guestId(),
+        sanctionBody(GuestSanctionType.WARNING, null, reportId));
+
+    mvc.perform(delete("/api/v1/guests/me").secure(true).cookie(guest.cookie())).andExpect(status().isNoContent());
+
+    var reportFilter = Map.of("reportId", Long.toString(reportId));
+    historyRequest(admin, reportFilter).andExpect(jsonPath("$.data.audits[0].guestId").value(nullValue()))
+        .andExpect(jsonPath("$.data.audits[0].reportId").value(reportId));
+    assertThat(readHistory(admin, Map.of("guestId", Long.toString(guest.guestId()))).totalElements()).isZero();
+
+    transaction().executeWithoutResult(ignored -> assertThat(jdbc.update("DELETE FROM report WHERE id = ?", reportId))
+        .isEqualTo(1));
+
+    historyRequest(admin, Map.of())
+        .andExpect(jsonPath("$.data.totalElements").value(1))
+        .andExpect(jsonPath("$.data.audits[0].sanctionId").value(sanction.sanctionId()))
+        .andExpect(jsonPath("$.data.audits[0].guestId").value(nullValue()))
+        .andExpect(jsonPath("$.data.audits[0].reportId").value(nullValue()));
+    assertThat(readHistory(admin, reportFilter).totalElements()).isZero();
+  }
+
+  private ResultActions historyRequest(MockHttpSession admin, Map<String, String> query) throws Exception {
+    var request = get(HISTORY_PATH).secure(true).session(admin);
+    query.forEach((name, value) -> request.param(name, value));
+    return mvc.perform(request).andExpect(status().isOk());
+  }
+
+  private AdminGuestSanctionHistoryResponse readHistory(MockHttpSession admin, Map<String, String> query) throws Exception {
+    var response = historyRequest(admin, query).andReturn().getResponse();
+    return objectMapper.treeToValue(objectMapper.readTree(response.getContentAsByteArray()).path("data"),
+        AdminGuestSanctionHistoryResponse.class);
   }
 
   private long signUp(String nickname) {
