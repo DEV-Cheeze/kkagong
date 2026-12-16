@@ -1,5 +1,6 @@
 package kkagong.be.domain.report.controller;
 
+import static kkagong.be.domain.notification.enums.GuestNotificationType.REPORT_RECEIVED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -19,6 +20,7 @@ import java.util.stream.Stream;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.notification.GuestNotificationTestSupport;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -34,7 +37,10 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -56,6 +62,8 @@ import tools.jackson.databind.ObjectMapper;
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
+@Import(GuestNotificationTestSupport.class)
+@ExtendWith(OutputCaptureExtension.class)
 class ReportSubmissionPostgresIntegrationTest {
 
   private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
@@ -86,6 +94,9 @@ class ReportSubmissionPostgresIntegrationTest {
 
   @Autowired
   private RoomManager roomManager;
+
+  @Autowired
+  private GuestNotificationTestSupport notifications;
 
   private final Set<Long> seatedGuestIds = new HashSet<>();
 
@@ -129,6 +140,45 @@ class ReportSubmissionPostgresIntegrationTest {
         .containsEntry("room_id", pair.targetSeat().roomId())
         .containsEntry("target_nickname", TARGET_NICKNAME)
         .containsEntry("public_task_title", TASK_TITLE);
+    notifications.assertOnlyRecipient(REPORT_RECEIVED, reportId, pair.reporter().id());
+  }
+
+  @Test
+  @DisplayName("신고 접수가 커밋에서 실패하면 신고와 접수 알림이 저장되지 않는다")
+  void doesNotNotifyWhenReportSubmissionRollsBack() throws Exception {
+    var pair = joinSameRoom();
+    notifications.rejectSourceCommit("report");
+    try {
+      var failed = mvc.perform(reportRequest(pair.targetSeat().participationId(), ReportType.OTHER.name(), DESCRIPTION)
+              .cookie(pair.reporter().cookie()))
+          .andExpect(status().isInternalServerError()).andReturn();
+
+      assertThat(failed.getResolvedException()).hasStackTraceContaining("reject_test_notification_source_commit");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM report WHERE reporter_guest_id = ?",
+          Long.class, pair.reporter().id())).isZero();
+      notifications.assertNoNotification(REPORT_RECEIVED, pair.reporter().id());
+    } finally {
+      notifications.restoreSourceCommit("report");
+    }
+  }
+
+  @Test
+  @DisplayName("접수 알림의 PostgreSQL 저장이 실패해도 신고 접수는 201로 성공한다")
+  void acceptsReportWhenNotificationInsertFails(CapturedOutput output) throws Exception {
+    var pair = joinSameRoom();
+    long reporterId = pair.reporter().id();
+    notifications.rejectNotificationInsert(REPORT_RECEIVED, reporterId);
+    try {
+      long reportId = submitAndReadId(pair.reporter(), pair.targetSeat().participationId(), ReportType.OTHER, DESCRIPTION);
+
+      assertThat(jdbc.queryForMap("SELECT reporter_guest_id, status FROM report WHERE id = ?", reportId))
+          .containsEntry("reporter_guest_id", reporterId).containsEntry("status", "RECEIVED");
+      notifications.assertNoNotification(REPORT_RECEIVED, reporterId);
+      assertThat(output).contains("게스트 알림 저장 실패. guestId=" + reporterId + ", type=REPORT_RECEIVED, sourceId=" + reportId)
+          .contains("reject_test_notification_insert");
+    } finally {
+      notifications.restoreNotificationInsert();
+    }
   }
 
   @Test

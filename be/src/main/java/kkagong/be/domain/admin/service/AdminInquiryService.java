@@ -23,9 +23,12 @@ import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.inquiry.entity.Inquiry;
 import kkagong.be.domain.inquiry.enums.InquiryStatus;
 import kkagong.be.domain.inquiry.repository.InquiryRepository;
+import kkagong.be.domain.notification.enums.GuestNotificationType;
+import kkagong.be.domain.notification.event.GuestNotificationRequested;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -45,6 +48,7 @@ public class AdminInquiryService {
   private final InquiryReassignmentAuditRepository reassignmentAudits;
   private final CaseEvidenceRetentionRepository retentions;
   private final CaseEvidencePurgePlanner evidencePurgePlanner;
+  private final ApplicationEventPublisher events;
   private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -165,6 +169,11 @@ public class AdminInquiryService {
     // 삭제된 게스트의 문의가 처음 완료되면 갱신된 승인 기한으로 원문과 첨부를 판정한다.
     if (!alreadyAnswered && accountDeleted) {
       evidencePurgePlanner.classifyCompletedInquiry(inquiry, approvedRetentions, now);
+    }
+    if (!alreadyAnswered && !accountDeleted) {
+      // 최초 확정에만 발행하며, 비동기 저장 시 수신자 삭제 여부를 다시 확인한다.
+      events.publishEvent(new GuestNotificationRequested(inquiry.getGuest().getGuestId(),
+          GuestNotificationType.INQUIRY_ANSWERED, inquiryId, inquiry.getAnsweredAt()));
     }
 
     // 답변 확정과 재요청에서도 상세 조회와 같은 기준으로 답변 텍스트를 공개한다.

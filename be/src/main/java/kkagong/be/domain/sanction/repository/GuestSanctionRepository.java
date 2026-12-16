@@ -1,9 +1,13 @@
 package kkagong.be.domain.sanction.repository;
 
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import kkagong.be.domain.sanction.entity.GuestSanction;
+import kkagong.be.domain.sanction.enums.GuestSanctionType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -48,4 +52,56 @@ public interface GuestSanctionRepository extends JpaRepository<GuestSanction, Lo
       """, nativeQuery = true)
   Optional<GuestSanction> findActiveFullServiceRestriction(@Param("guestId") long guestId,
       @Param("now") OffsetDateTime now);
+
+  @Query("""
+      SELECT s.type FROM GuestSanction s
+      WHERE s.guest.guestId = :guestId
+        AND s.type IN (kkagong.be.domain.sanction.enums.GuestSanctionType.FULL_SERVICE_RESTRICTION,
+                       kkagong.be.domain.sanction.enums.GuestSanctionType.SHARED_ROOM_RESTRICTION)
+        AND s.appliedAt <= :at AND (s.expiresAt IS NULL OR s.expiresAt > :at)
+        AND (s.releaseObservedAt IS NULL OR s.releaseObservedAt > :at)
+      ORDER BY CASE WHEN s.type = kkagong.be.domain.sanction.enums.GuestSanctionType.FULL_SERVICE_RESTRICTION
+          THEN 0 ELSE 1 END
+      """)
+  List<GuestSanctionType> findRemainingRestrictionTypes(@Param("guestId") long guestId,
+      @Param("at") Instant at, Pageable pageable);
+
+  @Query("""
+      SELECT DISTINCT s.guest.guestId FROM GuestSanction s
+      WHERE s.guest IS NOT NULL AND s.releasedAt IS NOT NULL AND s.releaseObservedAt IS NULL
+      ORDER BY s.guest.guestId
+      """)
+  List<Long> findGuestIdsWithPendingManualReleases(Pageable pageable);
+
+  @Query("""
+      SELECT s FROM GuestSanction s
+      WHERE s.guest.guestId = :guestId AND s.releasedAt IS NOT NULL AND s.releaseObservedAt IS NULL
+      ORDER BY CASE WHEN s.type = kkagong.be.domain.sanction.enums.GuestSanctionType.FULL_SERVICE_RESTRICTION
+          THEN 0 ELSE 1 END, s.sanctionId
+      """)
+  List<GuestSanction> findPendingManualReleases(@Param("guestId") long guestId);
+
+  // 같은 게스트의 같은 시각에 끝나는 제한을 하나의 만료 작업으로 조회한다.
+  @Query("""
+      SELECT DISTINCT s.expiresAt AS expiresAt, s.guest.guestId AS guestId FROM GuestSanction s
+      WHERE s.guest IS NOT NULL AND NOT s.expirationChecked AND s.expiresAt <= :now
+        AND (s.releasedAt IS NULL OR s.releaseObservedAt >= s.expiresAt)
+      ORDER BY s.expiresAt, s.guest.guestId
+      """)
+  List<DueExpiration> findDueExpirations(@Param("now") Instant now, Pageable pageable);
+
+  @Query("""
+      SELECT s FROM GuestSanction s
+      WHERE s.guest.guestId = :guestId AND s.expiresAt = :at AND NOT s.expirationChecked
+        AND (s.releasedAt IS NULL OR s.releaseObservedAt >= s.expiresAt)
+      ORDER BY CASE WHEN s.type = kkagong.be.domain.sanction.enums.GuestSanctionType.FULL_SERVICE_RESTRICTION
+          THEN 0 ELSE 1 END, s.sanctionId
+      """)
+  List<GuestSanction> findUncheckedExpirations(@Param("guestId") long guestId, @Param("at") Instant at);
+
+  interface DueExpiration {
+    Instant getExpiresAt();
+
+    long getGuestId();
+  }
 }

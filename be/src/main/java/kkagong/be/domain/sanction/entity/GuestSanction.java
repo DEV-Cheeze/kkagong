@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.UUID;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.report.entity.Report;
+import kkagong.be.domain.sanction.enums.GuestAccessScope;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -61,6 +62,17 @@ public class GuestSanction {
   @Column(name = "released_at")
   private Instant releasedAt;
 
+  @Column(name = "release_observed_at")
+  private Instant releaseObservedAt;
+
+  // 만료는 시각으로 판단한다. 이 값은 만료 알림을 이미 판정했는지만 표시한다.
+  @Column(name = "expiration_checked", nullable = false)
+  private boolean expirationChecked;
+
+  @Enumerated(EnumType.STRING)
+  @Column(name = "access_scope_after_release", length = 16)
+  private GuestAccessScope accessScopeAfterRelease;
+
   @Builder
   public GuestSanction(Guest guest, Report report, GuestSanctionType type, UUID targetParticipationId,
       Instant appliedAt, Instant expiresAt) {
@@ -92,5 +104,17 @@ public class GuestSanction {
     }
     this.releasedAt = releasedAt;
     return true;
+  }
+
+  public void markExpirationChecked() {
+    expirationChecked = true;
+  }
+
+  public void observeManualRelease(Instant observedAt) {
+    releaseObservedAt = observedAt;
+  }
+
+  public void recordAccessScopeAfterRelease(GuestAccessScope accessScope) {
+    accessScopeAfterRelease = accessScope;
   }
 }

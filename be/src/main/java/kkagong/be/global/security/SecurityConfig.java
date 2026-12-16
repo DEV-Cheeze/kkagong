@@ -38,6 +38,7 @@ public class SecurityConfig {
   private static final String NOTICES_PATH = "/api/v1/notices";
   private static final String NOTICE_PATH = NOTICES_PATH + "/{noticeId}";
   private static final String NOTICE_LIKE_PATH = NOTICE_PATH + "/like";
+  private static final String NOTIFICATIONS_PATH = "/api/v1/notifications";
 
   private final AuthService authService;
 
@@ -93,6 +94,9 @@ public class SecurityConfig {
             // 좋아요 등록·취소에는 기존 접근 제한과 게스트 쿠키 인증을 모두 적용한다.
             .requestMatchers(HttpMethod.PUT, NOTICE_LIKE_PATH).authenticated()
             .requestMatchers(HttpMethod.DELETE, NOTICE_LIKE_PATH).authenticated()
+            .requestMatchers(HttpMethod.GET, NOTIFICATIONS_PATH, NOTIFICATIONS_PATH + "/unread-count").authenticated()
+            .requestMatchers(HttpMethod.HEAD, NOTIFICATIONS_PATH, NOTIFICATIONS_PATH + "/unread-count").authenticated()
+            .requestMatchers(HttpMethod.PUT, NOTIFICATIONS_PATH + "/{notificationId}/read").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()
