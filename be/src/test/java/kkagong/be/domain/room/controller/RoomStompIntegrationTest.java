@@ -1932,11 +1932,12 @@ class RoomStompIntegrationTest {
     assertThat(personalTimer.next("강제 퇴장 전 개인 타이머 응답").path("type").asString())
         .isEqualTo("TIMER_TEST");
 
-    OperatorAccount admin = createRoomKickAdmin();
+    OperatorAccount admin = createSanctionAdmin();
     TransactionTemplate transaction = new TransactionTemplate(transactionManager);
 
     transaction.executeWithoutResult(status -> {
-      assertThat(applyRoomKick(guest, admin).targetParticipationId()).isEqualTo(seat.participationId());
+      assertThat(applySanction(guest, admin, GuestSanctionType.ROOM_KICK, null).targetParticipationId())
+          .isEqualTo(seat.participationId());
       assertThat(roomManager.findParticipation(guest.guestId())).contains(seat);
       assertThat(roomSubscriptionCount(roomId)).isEqualTo(3);
       status.setRollbackOnly();
@@ -1951,7 +1952,8 @@ class RoomStompIntegrationTest {
     }
 
     transaction.executeWithoutResult(status -> {
-      assertThat(applyRoomKick(guest, admin).targetParticipationId()).isEqualTo(seat.participationId());
+      assertThat(applySanction(guest, admin, GuestSanctionType.ROOM_KICK, null).targetParticipationId())
+          .isEqualTo(seat.participationId());
       assertThat(roomManager.findParticipation(guest.guestId())).contains(seat);
       assertThat(roomSubscriptionCount(roomId)).isEqualTo(3);
     });
@@ -1987,7 +1989,7 @@ class RoomStompIntegrationTest {
     RoomConnection tab = joinRoom(guest);
     RoomParticipant original = roomManager.findParticipation(guest.guestId()).orElseThrow();
     assertThat(original.roomId()).isEqualTo(room.getRoomId());
-    OperatorAccount admin = createRoomKickAdmin();
+    OperatorAccount admin = createSanctionAdmin();
 
     CountDownLatch kickCommitted = new CountDownLatch(1);
     CountDownLatch resumeKick = new CountDownLatch(1);
@@ -1998,7 +2000,7 @@ class RoomStompIntegrationTest {
       return invocation.callRealMethod();
     }).when(roomService).onRoomKickApplied(argThat(event -> event.guestId() == guest.guestId()));
 
-    var kick = CompletableFuture.supplyAsync(() -> applyRoomKick(guest, admin));
+    var kick = CompletableFuture.supplyAsync(() -> applySanction(guest, admin, GuestSanctionType.ROOM_KICK, null));
     try {
       assertThat(kickCommitted.await(5, SECONDS)).as("강제 퇴장 커밋 완료").isTrue();
       assertThat(jdbcTemplate.queryForObject(
@@ -2024,6 +2026,106 @@ class RoomStompIntegrationTest {
     } finally {
       resumeKick.countDown();
     }
+  }
+
+  @Test
+  void appliesSharedRoomRestrictionOnlyAfterCommitAndKeepsPrivateStudyState() throws Exception {
+    RoomConnection viewerTab = joinRoom(signUp("카페제한관찰"));
+    GuestSession guest = signUp("카페제한대상");
+    StudyState study = prepareStudyState(guest);
+    RoomConnection firstTab = joinRoom(guest);
+    RoomConnection secondTab = connect(guest);
+    RoomParticipant seat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    long roomId = seat.roomId();
+    JsonFrames viewerEvents = subscribeToRoom(viewerTab.session, roomId);
+    JsonFrames firstRoomEvents = subscribeToRoom(firstTab.session, roomId);
+    JsonFrames secondRoomEvents = subscribeToRoom(secondTab.session, roomId);
+    JsonFrames firstMembership = firstTab.subscribeToMembership();
+    JsonFrames secondMembership = secondTab.subscribeToMembership();
+    JsonFrames personalTimer = new JsonFrames();
+    firstTab.session.subscribe("/user/queue/timer", personalTimer);
+    firstTab.session.send("/app/timer/test", new byte[0]);
+    assertThat(personalTimer.next("카페 제한 전 개인 타이머 응답").path("type").asString())
+        .isEqualTo("TIMER_TEST");
+
+    OperatorAccount admin = createSanctionAdmin();
+    TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+    transaction.executeWithoutResult(status -> {
+      applySanction(guest, admin, GuestSanctionType.SHARED_ROOM_RESTRICTION, null);
+      assertThat(roomManager.findParticipation(guest.guestId())).contains(seat);
+      assertThat(roomSubscriptionCount(roomId)).isEqualTo(3);
+      status.setRollbackOnly();
+    });
+
+    firstTab.requestJoin();
+    assertThat(firstTab.nextResult().path("code").asInt()).isEqualTo(200);
+    assertThat(roomManager.findParticipation(guest.guestId())).contains(seat);
+    publishRoomProbe(roomId, 1);
+    for (JsonFrames frames : List.of(viewerEvents, firstRoomEvents, secondRoomEvents)) {
+      assertThat(frames.next("제한 롤백 후 방 통지").path("sequence").asInt()).isEqualTo(1);
+    }
+
+    transaction.executeWithoutResult(status -> {
+      applySanction(guest, admin, GuestSanctionType.SHARED_ROOM_RESTRICTION, null);
+      assertThat(roomManager.findParticipation(guest.guestId())).contains(seat);
+      assertThat(roomSubscriptionCount(roomId)).isEqualTo(3);
+    });
+
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+    assertThat(roomSubscriptionCount(roomId)).isOne();
+    assertSoloMembership(nextMembership(firstMembership));
+    assertSoloMembership(nextMembership(secondMembership));
+    JsonNode left = viewerEvents.next("카페 제한 커밋 후 퇴장 통지");
+    assertThat(left.path("type").asString()).isEqualTo("ROOM_MEMBER_LEFT");
+    assertThat(left.path("data").path("participationId").asString()).isEqualTo(seat.participationId().toString());
+    assertSharedRoomJoinDenied(secondTab);
+
+    JsonFrames deniedRoomEvents = new JsonFrames();
+    secondTab.session.subscribe(roomTopic(roomId), deniedRoomEvents);
+    // 같은 탭의 다음 메시지를 처리해야 구독 거부 후에도 연결이 살아 있음을 확인할 수 있다.
+    secondTab.session.send("/app/timer/test", new byte[0]);
+    assertThat(personalTimer.next("카페 제한 중 기존 개인 타이머 응답").path("type").asString())
+        .isEqualTo("TIMER_TEST");
+    assertThat(roomSubscriptionCount(roomId)).isOne();
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+    publishRoomProbe(roomId, 2);
+    assertThat(viewerEvents.next("카페 제한 후 남은 참여자의 방 통지").path("sequence").asInt()).isEqualTo(2);
+    for (JsonFrames frames : List.of(firstRoomEvents, secondRoomEvents, deniedRoomEvents)) {
+      assertThat(frames.messages.poll(300, MILLISECONDS)).as("카페 제한 대상 탭의 방 통지").isNull();
+    }
+    assertThat(readStudyState(guest)).isEqualTo(study);
+  }
+
+  @Test
+  void allowsSharedRoomRejoinExactlyWhenRestrictionExpires() throws Exception {
+    joinRoom(signUp("제한만료관찰"));
+    GuestSession guest = signUp("제한만료대상");
+    RoomConnection tab = joinRoom(guest);
+    RoomParticipant original = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    long roomId = original.roomId();
+    Instant expiresAt = NOW.plusSeconds(30);
+    applySanction(guest, createSanctionAdmin(), GuestSanctionType.SHARED_ROOM_RESTRICTION, expiresAt);
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+
+    // DB 만료 시각보다 1ns 이른 요청도 제한 상태로 처리돼야 한다.
+    doReturn(expiresAt.minusNanos(1)).when(roomTestClock).instant();
+    assertSharedRoomJoinDenied(tab);
+    JsonFrames deniedRoomEvents = subscribeToRoom(tab.session, roomId);
+    assertThat(roomSubscriptionCount(roomId)).isZero();
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+
+    doReturn(expiresAt).when(roomTestClock).instant();
+    tab.requestJoin();
+    assertThat(tab.nextResult().path("code").asInt()).isEqualTo(200);
+    RoomParticipant replacement = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    assertThat(replacement.roomId()).isEqualTo(roomId);
+    assertThat(replacement.participationId()).isNotEqualTo(original.participationId());
+
+    JsonFrames roomEvents = subscribeToRoom(tab.session, roomId);
+    assertThat(roomSubscriptionCount(roomId)).isOne();
+    publishRoomProbe(roomId, 1);
+    assertThat(roomEvents.next("만료 시각에 재입장한 탭의 방 통지").path("sequence").asInt()).isEqualTo(1);
+    assertThat(deniedRoomEvents.messages.poll(300, MILLISECONDS)).isNull();
   }
 
   @Test
@@ -2142,13 +2244,21 @@ class RoomStompIntegrationTest {
     return frames;
   }
 
-  private OperatorAccount createRoomKickAdmin() {
-    return operatorAccounts.save(OperatorAccount.createInitialAdmin("room-kick-" + UUID.randomUUID(), "unused"));
+  private OperatorAccount createSanctionAdmin() {
+    return operatorAccounts.save(OperatorAccount.createInitialAdmin("room-sanction-" + UUID.randomUUID(), "unused"));
   }
 
-  private AdminGuestSanctionResponse applyRoomKick(GuestSession guest, OperatorAccount admin) {
+  private AdminGuestSanctionResponse applySanction(GuestSession guest, OperatorAccount admin,
+      GuestSanctionType type, Instant expiresAt) {
     return sanctionService.apply(guest.guestId(), admin.getOperatorId(), admin.getRole(), admin.getSessionVersion(),
-        new AdminGuestSanctionRequest(GuestSanctionType.ROOM_KICK, "공동 카페 강제 퇴장", null, null));
+        new AdminGuestSanctionRequest(type, "공동 카페 운영 조치", expiresAt, null));
+  }
+
+  private void assertSharedRoomJoinDenied(RoomConnection tab) throws InterruptedException {
+    tab.requestJoin();
+    JsonNode denied = tab.nextResult();
+    assertThat(denied.path("code").asInt()).isEqualTo(403);
+    assertThat(denied.path("message").asString()).isEqualTo(ErrorCode.SHARED_ROOM_RESTRICTED.getMessage());
   }
 
   private int roomSubscriptionCount(long roomId) {

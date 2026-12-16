@@ -3,6 +3,7 @@ package kkagong.be.global.stomp;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import kkagong.be.domain.sanction.service.SharedRoomRestrictionService;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +30,7 @@ public class RoomSubscriptionInterceptor implements ExecutorChannelInterceptor {
   private static final String ROOM_TOPIC_PREFIX = "/topic/rooms/";
   private final RoomManager roomManager;
   private final ObjectProvider<SimpleBrokerMessageHandler> simpleBroker;
+  private final SharedRoomRestrictionService sharedRoomRestrictions;
   private final Map<String, Map<String, RoomParticipant>> subscriptionsBySession =
       new ConcurrentHashMap<>();
 
@@ -57,13 +59,14 @@ public class RoomSubscriptionInterceptor implements ExecutorChannelInterceptor {
       if (subscriptions != null && subscriptionId != null) {
         subscriptions.remove(subscriptionId);
       }
-    } else if (type == SimpMessageType.SUBSCRIBE && isRoomTopic(destination)) {
-      registerRoomSubscription(headers, sessionId, destination);
+    } else if (type == SimpMessageType.SUBSCRIBE && isRoomTopic(destination)
+        && !registerRoomSubscription(headers, sessionId, destination)) {
+      return null;
     }
     return message;
   }
 
-  private void registerRoomSubscription(MessageHeaders headers, String sessionId,
+  private boolean registerRoomSubscription(MessageHeaders headers, String sessionId,
       String destination) {
     // 쿠키 인증으로 확정된 게스트의 현재 배정으로 정확한 방 목적지를 비교한다.
     if (!(SimpMessageHeaderAccessor.getUser(headers) instanceof Authentication authentication)
@@ -71,18 +74,25 @@ public class RoomSubscriptionInterceptor implements ExecutorChannelInterceptor {
         || !(authentication.getPrincipal() instanceof Long guestId)) {
       throw new AccessDeniedException("방 구독에는 게스트 인증이 필요합니다.");
     }
-    // 배정 확인과 구독 등록을 같은 락으로 묶어 강제 퇴장과 순서를 맞춘다.
-    synchronized (roomManager) {
-      RoomParticipant participant = roomManager.findParticipation(guestId)
-          .filter(current -> destination.equals(ROOM_TOPIC_PREFIX + current.roomId()))
-          .orElseThrow(() -> new AccessDeniedException("현재 배정된 방만 구독할 수 있습니다."));
+    synchronized (sharedRoomRestrictions.lockFor(guestId)) {
+      // 제한 중에는 방 구독 프레임만 중단해 개인 구독이 연결된 소켓을 유지한다.
+      if (sharedRoomRestrictions.isActive(guestId)) {
+        return false;
+      }
+      // 배정 확인과 구독 등록을 같은 락으로 묶어 강제 퇴장과 순서를 맞춘다.
+      synchronized (roomManager) {
+        RoomParticipant participant = roomManager.findParticipation(guestId)
+            .filter(current -> destination.equals(ROOM_TOPIC_PREFIX + current.roomId()))
+            .orElseThrow(() -> new AccessDeniedException("현재 배정된 방만 구독할 수 있습니다."));
 
-      // 발송 시 수신 세션과 구독 ID로 이 참여를 찾는다. 구독 ID 재사용으로 기존 참여를 덮지 않는다.
-      Map<String, RoomParticipant> subscriptions = subscriptionsBySession.get(sessionId);
-      String subscriptionId = SimpMessageHeaderAccessor.getSubscriptionId(headers);
-      if (subscriptions == null || subscriptionId == null || subscriptionId.isBlank()
-          || subscriptions.putIfAbsent(subscriptionId, participant) != null) {
-        throw new AccessDeniedException("유효한 방 구독을 등록할 수 없습니다.");
+        // 발송 시 수신 세션과 구독 ID로 이 참여를 찾는다. 구독 ID 재사용으로 기존 참여를 덮지 않는다.
+        Map<String, RoomParticipant> subscriptions = subscriptionsBySession.get(sessionId);
+        String subscriptionId = SimpMessageHeaderAccessor.getSubscriptionId(headers);
+        if (subscriptions == null || subscriptionId == null || subscriptionId.isBlank()
+            || subscriptions.putIfAbsent(subscriptionId, participant) != null) {
+          throw new AccessDeniedException("유효한 방 구독을 등록할 수 없습니다.");
+        }
+        return true;
       }
     }
   }

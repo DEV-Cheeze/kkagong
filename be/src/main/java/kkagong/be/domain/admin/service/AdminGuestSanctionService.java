@@ -17,6 +17,7 @@ import kkagong.be.domain.sanction.entity.GuestSanction;
 import kkagong.be.domain.sanction.entity.GuestSanctionAudit;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
 import kkagong.be.domain.sanction.event.RoomKickApplied;
+import kkagong.be.domain.sanction.event.SharedRoomRestrictionApplied;
 import kkagong.be.domain.sanction.repository.GuestSanctionAuditRepository;
 import kkagong.be.domain.sanction.repository.GuestSanctionRepository;
 import kkagong.be.global.exception.ErrorCode;
@@ -89,9 +90,11 @@ public class AdminGuestSanctionService {
     sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
         GuestSanctionAudit.Action.APPLY, request.reason(), appliedAt));
 
-    // 적용 감사까지 커밋되면 저장한 참여 ID로 해당 좌석을 반납한다.
+    // 방에 영향을 주는 조치는 적용 감사까지 커밋된 뒤 집행한다.
     if (sanction.getType() == GuestSanctionType.ROOM_KICK) {
       events.publishEvent(new RoomKickApplied(guestId, sanction.getTargetParticipationId()));
+    } else if (sanction.getType() == GuestSanctionType.SHARED_ROOM_RESTRICTION) {
+      events.publishEvent(new SharedRoomRestrictionApplied(guestId));
     }
     return new AdminGuestSanctionResponse(sanction.getSanctionId(), guestId, request.reportId(),
         sanction.getType(), sanction.getAppliedAt(), sanction.getExpiresAt(), sanction.getTargetParticipationId());
