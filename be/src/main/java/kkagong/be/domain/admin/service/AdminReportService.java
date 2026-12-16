@@ -9,9 +9,12 @@ import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse.CurrentTarget;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportResolutionResponse;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
+import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.report.entity.Report;
 import kkagong.be.domain.report.enums.ReportResultType;
@@ -40,6 +43,7 @@ public class AdminReportService {
   private final ReportRepository reports;
   private final GuestSanctionRepository sanctions;
   private final OperatorAccountRepository operatorAccounts;
+  private final CaseEvidenceRetentionRepository retentions;
   private final RoomStateRepository roomStateRepository;
   private final RoomManager roomManager;
   private final Clock clock;
@@ -110,6 +114,9 @@ public class AdminReportService {
       var target = report.getTarget();
       return target != null && sanctions.existsByReport_ReportIdAndGuest_GuestId(reportId, target.getGuestId());
     });
+    // 신고 행 잠금 안에서 이미 승인된 원문의 파기 기한을 처리 완료 시각으로 채운다.
+    retentions.findByReport_ReportIdAndDecisionAndPurgeAtIsNull(reportId, Decision.APPROVED)
+        .ifPresent(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
     // 시각은 PostgreSQL과 같은 정밀도로 저장하고 재요청에도 이미 확정된 값을 반환한다.
     return new AdminReportResolutionResponse(report.getReportId(), report.getStatus(), report.getResultType(),
         report.getPublicResult(), report.getResolvedAt());

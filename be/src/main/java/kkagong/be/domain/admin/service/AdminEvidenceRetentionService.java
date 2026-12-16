@@ -1,12 +1,15 @@
 package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionDecisionResponse;
 import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionProposalResponse;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.CaseEvidenceRetentionBuilder;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
+import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository.CaseReference;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.inquiry.entity.Inquiry;
 import kkagong.be.domain.inquiry.repository.InquiryAttachmentRepository;
@@ -51,7 +54,7 @@ public class AdminEvidenceRetentionService {
 
   public AdminEvidenceRetentionProposalResponse proposeReport(long reportId, long operatorId, long sessionVersion,
       String reason) {
-    requireCurrentManager(operatorId, sessionVersion);
+    requireCurrentOperator(operatorId, sessionVersion, OperatorRole.MANAGER);
     // 기존 배정과 결과 확정에서 쓰는 신고 행 잠금을 공유해 최신 담당자를 확인한다.
     var report = reports.findByIdForUpdate(reportId)
         .orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
@@ -60,8 +63,40 @@ public class AdminEvidenceRetentionService {
     return saveProposal(proposal, retentions.existsByReport_ReportId(reportId));
   }
 
+  public AdminEvidenceRetentionDecisionResponse decideProposal(long retentionId, long operatorId, long sessionVersion,
+      Decision decision, String reason) {
+    var administrator = requireCurrentOperator(operatorId, sessionVersion, OperatorRole.ADMIN);
+    if (decision != Decision.APPROVED && decision != Decision.REJECTED) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    // 사건을 먼저 잠가 답변·신고 확정과 같은 순서로 제안 행에 접근한다.
+    var source = retentions.findCaseReferenceById(retentionId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_NOT_FOUND));
+    lockCase(source);
+    var proposal = retentions.findByIdForUpdate(retentionId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_NOT_FOUND));
+
+    // 제안 행이 잠긴 뒤 최초 결정만 저장하고, 기한은 기존 사건 완료 시각으로 계산한다.
+    if (!proposal.decide(administrator, decision == Decision.APPROVED, reason, clock.instant())) {
+      throw new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED);
+    }
+    return new AdminEvidenceRetentionDecisionResponse(proposal.getRetentionId(), proposal.getDecision(),
+        proposal.getDecidedByOperatorId(), proposal.getDecisionReason(), proposal.getDecidedAt(), proposal.getPurgeAt());
+  }
+
+  private void lockCase(CaseReference source) {
+    // 첨부 제안도 소속 문의 행을 잠가 같은 문의의 답변 완료와 조율한다.
+    Long inquiryId = source.getInquiryId();
+    boolean locked = inquiryId != null ? inquiries.findByIdForUpdate(inquiryId).isPresent()
+        : reports.findByIdForUpdate(source.getReportId()).isPresent();
+    if (!locked) {
+      throw new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_NOT_FOUND);
+    }
+  }
+
   private Inquiry lockAssignedInquiry(long inquiryId, long operatorId, long sessionVersion) {
-    requireCurrentManager(operatorId, sessionVersion);
+    requireCurrentOperator(operatorId, sessionVersion, OperatorRole.MANAGER);
     // 문의 재배정과 같은 행 잠금을 확보한 뒤 현재 담당자를 판정한다.
     var inquiry = inquiries.findByIdForUpdate(inquiryId)
         .orElseThrow(() -> new ErrorException(ErrorCode.INQUIRY_NOT_FOUND));
@@ -69,14 +104,15 @@ public class AdminEvidenceRetentionService {
     return inquiry;
   }
 
-  private void requireCurrentManager(long operatorId, long sessionVersion) {
-    // 제안이 커밋될 때까지 운영 계정의 활성 상태와 세션 버전을 보호한다.
+  private OperatorAccount requireCurrentOperator(long operatorId, long sessionVersion, OperatorRole requiredRole) {
+    // 제안과 결정이 커밋될 때까지 운영 계정의 활성 상태와 세션 버전을 보호한다.
     var operator = operatorAccounts.findEnabledByIdForShare(operatorId)
         .filter(account -> account.getSessionVersion() == sessionVersion)
         .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
-    if (operator.getRole() != OperatorRole.MANAGER) {
+    if (operator.getRole() != requiredRole) {
       throw new ErrorException(ErrorCode.FORBIDDEN);
     }
+    return operator;
   }
 
   private void requireAssignee(OperatorAccount assignee, long operatorId) {

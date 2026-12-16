@@ -107,6 +107,9 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/inquiries/{inquiryId}/retention-proposals",
                 INQUIRY_ATTACHMENT_PATH + "/retention-proposals", "/api/v1/admin/reports/{reportId}/retention-proposals")
                 .hasRole("MANAGER")
+            // 보관 승인·반려는 운영 세션의 CSRF를 검증한 관리자에게만 허용한다.
+            .requestMatchers(HttpMethod.POST, "/api/v1/admin/retention-proposals/{retentionId}/decision")
+                .hasRole("ADMIN")
             // 제재 적용은 운영 세션과 CSRF를 검증하고 서비스에서 역할과 신고 범위를 확인한다.
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/sanctions")
                 .hasAnyRole("ADMIN", "MANAGER")

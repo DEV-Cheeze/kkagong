@@ -14,12 +14,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
@@ -83,6 +85,7 @@ class AdminReportPostgresIntegrationTest {
   private static final String REVIEW_PATH = DETAIL_PATH + "/review";
   private static final String RESOLUTION_PATH = DETAIL_PATH + "/resolve";
   private static final String RETENTION_PROPOSAL_PATH = DETAIL_PATH + "/retention-proposals";
+  private static final String RETENTION_DECISION_PATH = "/api/v1/admin/retention-proposals/{retentionId}/decision";
   private static final String SANCTIONS_PATH = "/api/v1/admin/guests/{guestId}/sanctions";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "report-initial-admin";
@@ -772,6 +775,116 @@ class AdminReportPostgresIntegrationTest {
     assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_retention", Long.class)).isZero();
   }
 
+  @ParameterizedTest
+  @EnumSource(value = Decision.class, names = {"APPROVED", "REJECTED"})
+  @DisplayName("검토 중 신고 원문의 결정을 저장하고 신고 완료 시 승인된 원문에만 90일 기한을 적용한다")
+  void decidesReportRetentionAndRecordsDeadlineWhenResolved(Decision decision) throws Exception {
+    long reportId = insertReport(signUp("신고 대상"), INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.RECEIVED, CREATED_AT);
+    String managerLogin = "report-retention-decision-" + decision.name();
+    registerManager(managerLogin);
+    var manager = login(managerLogin);
+    var managerCsrf = readCsrf(manager);
+    long retentionId = assignAndProposeReportRetention(manager, managerCsrf, reportId);
+    var admin = login(ADMIN_LOGIN_ID);
+    var adminCsrf = readCsrf(admin);
+    long adminId = adminOperatorId();
+    String reason = "신고 원문 검토 결과";
+
+    var result = mvc.perform(decideRetention(admin, adminCsrf, retentionId, decision, " " + reason + " ")).andReturn();
+    Instant decidedAt = assertRetentionDecision(result, retentionId, decision, adminId, reason);
+    assertThat(readResolution(reportId)).isEqualTo(new StoredResolution(ReportStatus.UNDER_REVIEW, null, null));
+
+    seedReviewText(reportId);
+    var resolution = mvc.perform(resolveReport(manager, managerCsrf, reportId, ReportResultType.NO_ACTION)).andReturn();
+    Instant resolvedAt = assertResolutionResponse(resolution, reportId, ReportResultType.NO_ACTION);
+    assertThat(readResolution(reportId))
+        .isEqualTo(new StoredResolution(ReportStatus.RESOLVED, ReportResultType.NO_ACTION, resolvedAt));
+    Instant purgeAt = decision == Decision.APPROVED ? resolvedAt.plus(Duration.ofDays(90)) : null;
+    assertThat(readRetentionDecision(retentionId))
+        .isEqualTo(new StoredRetentionDecision(decision, adminId, reason, decidedAt, purgeAt));
+
+    mvc.perform(decideRetention(admin, adminCsrf, retentionId, decision, " " + reason + " "))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED.getMessage()));
+    assertThat(readRetentionDecision(retentionId))
+        .isEqualTo(new StoredRetentionDecision(decision, adminId, reason, decidedAt, purgeAt));
+  }
+
+  @Test
+  @DisplayName("같은 신고 제안의 승인·반려가 경합하면 200과 409가 한 건씩 반환되고 최초 결정만 저장된다")
+  void acceptsOnlyOneConcurrentReportRetentionDecision() throws Exception {
+    long reportId = insertReport(signUp("신고 대상"), INCIDENT_NICKNAME, ReportType.BUG_ABUSE,
+        ReportStatus.RECEIVED, CREATED_AT);
+    String managerLogin = "report-retention-decision-race";
+    registerManager(managerLogin);
+    var manager = login(managerLogin);
+    long retentionId = assignAndProposeReportRetention(manager, readCsrf(manager), reportId);
+    var approvingAdmin = login(ADMIN_LOGIN_ID);
+    var rejectingAdmin = login(ADMIN_LOGIN_ID);
+    String approvalReason = "신고 검토 근거 보관";
+    String rejectionReason = "보관 필요성이 없는 원문";
+
+    var responses = performConcurrentReportRequests(reportId,
+        decideRetention(approvingAdmin, readCsrf(approvingAdmin), retentionId, Decision.APPROVED, approvalReason),
+        decideRetention(rejectingAdmin, readCsrf(rejectingAdmin), retentionId, Decision.REJECTED, rejectionReason));
+
+    assertThat(responses).extracting(response -> response.getResponse().getStatus())
+        .containsExactlyInAnyOrder(HttpStatus.OK.value(), HttpStatus.CONFLICT.value());
+    long adminId = adminOperatorId();
+    if (responses.getFirst().getResponse().getStatus() == HttpStatus.OK.value()) {
+      assertRetentionDecision(responses.getFirst(), retentionId, Decision.APPROVED, adminId, approvalReason);
+      jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED.getMessage())
+          .match(responses.getLast());
+    } else {
+      assertRetentionDecision(responses.getLast(), retentionId, Decision.REJECTED, adminId, rejectionReason);
+      jsonPath("$.message").value(ErrorCode.CASE_EVIDENCE_RETENTION_ALREADY_DECIDED.getMessage())
+          .match(responses.getFirst());
+    }
+  }
+
+  private long assignAndProposeReportRetention(MockHttpSession session, CsrfHeader csrf, long reportId) throws Exception {
+    mvc.perform(assignToSelf(session, csrf, reportId)).andExpect(status().isOk());
+    var response = mvc.perform(retentionProposal(session, csrf, reportId, Map.of("reason", "신고 원문 보관 제안")))
+        .andExpect(status().isCreated()).andReturn().getResponse();
+    return objectMapper.readTree(response.getContentAsByteArray()).path("data").path("retentionId").asLong();
+  }
+
+  private MockHttpServletRequestBuilder decideRetention(MockHttpSession session, CsrfHeader csrf, long retentionId,
+      Decision decision, String reason) {
+    return post(RETENTION_DECISION_PATH, retentionId).secure(true).session(session).header(csrf.name(), csrf.token())
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(objectMapper.writeValueAsString(Map.of("decision", decision.name(), "reason", reason)));
+  }
+
+  private Instant assertRetentionDecision(MvcResult result, long retentionId, Decision decision, long adminId,
+      String reason) throws Exception {
+    status().isOk().match(result);
+    jsonPath("$.code").value(200).match(result);
+    jsonPath("$.data.retentionId").value(retentionId).match(result);
+    jsonPath("$.data.decision").value(decision.name()).match(result);
+    jsonPath("$.data.decidedByOperatorId").value(adminId).match(result);
+    jsonPath("$.data.decisionReason").value(reason).match(result);
+    jsonPath("$.data.purgeAt").value(nullValue()).match(result);
+    var data = objectMapper.readTree(result.getResponse().getContentAsByteArray()).path("data");
+    Instant decidedAt = Instant.parse(data.path("decidedAt").asString());
+    assertThat(readRetentionDecision(retentionId))
+        .isEqualTo(new StoredRetentionDecision(decision, adminId, reason, decidedAt, null));
+    return decidedAt;
+  }
+
+  private StoredRetentionDecision readRetentionDecision(long retentionId) {
+    return jdbc.queryForObject("""
+        SELECT decision, decided_by_operator_id, decision_reason, decided_at, purge_at
+        FROM case_evidence_retention WHERE id = ?
+        """, (row, index) -> {
+      var purgeAt = row.getObject("purge_at", OffsetDateTime.class);
+      return new StoredRetentionDecision(Decision.valueOf(row.getString("decision")),
+          row.getLong("decided_by_operator_id"), row.getString("decision_reason"),
+          row.getObject("decided_at", OffsetDateTime.class).toInstant(), purgeAt == null ? null : purgeAt.toInstant());
+    }, retentionId);
+  }
+
   private MockHttpServletRequestBuilder retentionProposal(MockHttpSession session, long reportId, Map<String, ?> body) {
     return post(RETENTION_PROPOSAL_PATH, reportId).secure(true).session(session)
         .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body));
@@ -1002,5 +1115,9 @@ class AdminReportPostgresIntegrationTest {
   }
 
   private record StoredResolution(ReportStatus status, ReportResultType resultType, Instant resolvedAt) {
+  }
+
+  private record StoredRetentionDecision(Decision decision, long operatorId, String reason, Instant decidedAt,
+                                         Instant purgeAt) {
   }
 }

@@ -10,10 +10,13 @@ import kkagong.be.domain.admin.dto.response.AdminInquiryAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse;
 import kkagong.be.domain.admin.dto.response.AdminInquiryListResponse.Assignee;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
+import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.entity.InquiryReassignmentAudit;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminInquiryQueryRepository;
+import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
 import kkagong.be.domain.admin.repository.InquiryReassignmentAuditRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.inquiry.entity.Inquiry;
@@ -39,6 +42,7 @@ public class AdminInquiryService {
   private final AdminDailyFocusService dailyFocusService;
   private final OperatorAccountRepository operatorAccounts;
   private final InquiryReassignmentAuditRepository reassignmentAudits;
+  private final CaseEvidenceRetentionRepository retentions;
   private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -149,6 +153,9 @@ public class AdminInquiryService {
 
     // 첫 응답과 재요청의 완료 시각이 일치하도록 DB와 같은 마이크로초 정밀도로 넘긴다.
     inquiry.confirmAnswer(operator, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    // 문의 행 잠금 안에서 이미 승인된 원문·첨부의 파기 기한을 답변 완료 시각으로 채운다.
+    retentions.findInquiryRetentionsWithoutDeadline(inquiry, Decision.APPROVED)
+        .forEach(CaseEvidenceRetention::recordPurgeDeadlineAfterCompletion);
     return new AdminInquiryAnswerConfirmationResponse(inquiry.getInquiryId(), inquiry.getStatus(),
         inquiry.getPublicAnswer(), inquiry.getAnsweredAt());
   }

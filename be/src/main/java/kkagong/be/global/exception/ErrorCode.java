@@ -36,6 +36,8 @@ public enum ErrorCode {
   REPORT_RESOLUTION_CONFLICT(HttpStatus.CONFLICT, "현재 상태에서는 신고를 해당 결과로 확정할 수 없습니다."),
   REPORT_RESOLUTION_ACTION_REQUIRED(HttpStatus.CONFLICT, "확정된 조치를 신고에 연결한 경우에만 조치 적용으로 처리할 수 있습니다."),
   CASE_EVIDENCE_RETENTION_PROPOSAL_EXISTS(HttpStatus.CONFLICT, "이미 보관 제안이 등록된 자료입니다."),
+  CASE_EVIDENCE_RETENTION_NOT_FOUND(HttpStatus.NOT_FOUND, "보관 제안을 찾을 수 없습니다."),
+  CASE_EVIDENCE_RETENTION_ALREADY_DECIDED(HttpStatus.CONFLICT, "이미 승인 또는 반려된 보관 제안입니다."),
   ADMIN_TARGET_GUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "대상 게스트를 찾을 수 없습니다."),
   GUEST_SANCTION_NO_ROOM_PARTICIPATION(HttpStatus.CONFLICT, "공동 카페에 참여 중인 게스트만 강제 퇴장할 수 있습니다."),
   GUEST_SANCTION_NOT_FOUND(HttpStatus.NOT_FOUND, "해제할 제재를 찾을 수 없습니다."),
