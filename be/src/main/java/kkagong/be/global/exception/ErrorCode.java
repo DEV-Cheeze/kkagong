@@ -23,6 +23,7 @@ public enum ErrorCode {
 
   //Business Error
   NOTICE_NOT_FOUND(HttpStatus.NOT_FOUND, "공지를 찾을 수 없습니다."),
+  NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "알림을 찾을 수 없습니다."),
   INQUIRY_NOT_FOUND(HttpStatus.NOT_FOUND, "문의를 찾을 수 없습니다."),
   INQUIRY_ATTACHMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "첨부 파일을 찾을 수 없습니다."),
   INQUIRY_ASSIGNMENT_CONFLICT(HttpStatus.CONFLICT, "현재 상태에서는 문의를 본인에게 배정할 수 없습니다."),

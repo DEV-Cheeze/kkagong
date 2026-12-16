@@ -96,6 +96,7 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.DELETE, NOTICE_LIKE_PATH).authenticated()
             .requestMatchers(HttpMethod.GET, NOTIFICATIONS_PATH, NOTIFICATIONS_PATH + "/unread-count").authenticated()
             .requestMatchers(HttpMethod.HEAD, NOTIFICATIONS_PATH, NOTIFICATIONS_PATH + "/unread-count").authenticated()
+            .requestMatchers(HttpMethod.PUT, NOTIFICATIONS_PATH + "/{notificationId}/read").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()

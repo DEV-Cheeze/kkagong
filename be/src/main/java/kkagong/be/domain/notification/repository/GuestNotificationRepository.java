@@ -1,18 +1,18 @@
 package kkagong.be.domain.notification.repository;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Optional;
 import kkagong.be.domain.notification.enums.GuestNotificationType;
 import lombok.RequiredArgsConstructor;
-import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
-@Profile("postgresql")
 @RequiredArgsConstructor
 public class GuestNotificationRepository {
 
@@ -31,5 +31,24 @@ public class GuestNotificationRepository {
         ON CONFLICT (guest_id, type, source_id) DO NOTHING
         """, Map.of("guestId", guestId, "type", type.name(), "sourceId", sourceId,
         "createdAt", createdAt.atOffset(ZoneOffset.UTC)));
+  }
+
+  public Optional<Instant> markRead(long guestId, long notificationId, Instant now) {
+    var parameters = Map.of("guestId", guestId, "id", notificationId, "now", now.atOffset(ZoneOffset.UTC));
+
+    // 소유권과 만료 여부를 확인하면서 최초 읽음 시각을 한 번만 저장한다.
+    var updated = jdbc.query("""
+        UPDATE guest_notification
+        SET read_at = GREATEST(created_at, :now)
+        WHERE id = :id AND guest_id = :guestId AND expires_at > :now AND read_at IS NULL
+        RETURNING read_at
+        """, parameters, (row, index) -> row.getObject("read_at", OffsetDateTime.class).toInstant());
+
+    // 재요청이나 다른 탭이 먼저 저장한 경우에는 기존 시각을 그대로 반환한다.
+    return updated.stream().findFirst().or(() -> jdbc.query("""
+        SELECT read_at FROM guest_notification
+        WHERE id = :id AND guest_id = :guestId AND expires_at > :now AND read_at IS NOT NULL
+        """, parameters, (row, index) -> row.getObject("read_at", OffsetDateTime.class).toInstant())
+        .stream().findFirst());
   }
 }

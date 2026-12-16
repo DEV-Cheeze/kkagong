@@ -1,8 +1,11 @@
 package kkagong.be.domain.notification.controller;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -11,7 +14,11 @@ import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
@@ -51,6 +58,7 @@ class GuestNotificationQueryPostgresIntegrationTest {
   private static final String SCHEMA = "notification_query_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/notifications";
   private static final String UNREAD_PATH = PATH + "/unread-count";
+  private static final String MARK_READ_PATH = PATH + "/{notificationId}/read";
   private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-17T01:00:00Z");
 
   @Autowired
@@ -177,6 +185,56 @@ class GuestNotificationQueryPostgresIntegrationTest {
         .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(0));
     mvc.perform(get(PATH).cookie(guest.cookie()).param("page", "-1")).andExpect(status().isBadRequest());
     mvc.perform(get(PATH).cookie(guest.cookie()).param("size", "101")).andExpect(status().isBadRequest());
+  }
+
+  @Test
+  @DisplayName("두 탭에서 같은 알림을 읽어도 한 번만 반영하고 재요청에는 최초 읽음 시각을 반환한다")
+  void marksOwnedNotificationReadAndPreservesReadAtOnRetry() throws Exception {
+    var guest = signUp("알림 읽는 게스트");
+    var firstReadAt = NOW.minusMinutes(30);
+    long alreadyRead = insertNotification(guest.id(), "REPORT_RECEIVED", 1, NOW.minusHours(1), firstReadAt);
+    long unread = insertNotification(guest.id(), "REPORT_RECEIVED", 2, NOW.minusDays(90).plusNanos(1000), null);
+    mvc.perform(get(UNREAD_PATH).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(1));
+
+    var bothTabs = new CyclicBarrier(2);
+    Callable<Void> tab = () -> {
+      bothTabs.await(5, SECONDS);
+      mvc.perform(put(MARK_READ_PATH, unread).cookie(guest.cookie()))
+          .andExpect(status().isOk()).andExpect(jsonPath("$.data.notificationId").value(unread))
+          .andExpect(jsonPath("$.data.readAt").value(NOW.toInstant().toString()));
+      return null;
+    };
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      for (var result : executor.invokeAll(List.of(tab, tab), 10, SECONDS)) {
+        result.get();
+      }
+    }
+
+    mvc.perform(put(MARK_READ_PATH, alreadyRead).cookie(guest.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.readAt").value(firstReadAt.toInstant().toString()));
+    mvc.perform(get(PATH).cookie(guest.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications[0].readAt").value(firstReadAt.toInstant().toString()))
+        .andExpect(jsonPath("$.data.notifications[1].readAt").value(NOW.toInstant().toString()));
+    mvc.perform(get(UNREAD_PATH).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(0));
+  }
+
+  @Test
+  @DisplayName("미인증 요청은 401이며 타인·없는·만료된 알림은 모두 404다")
+  void rejectsReadForUnauthenticatedOrUnavailableNotifications() throws Exception {
+    var owner = signUp("알림 수신자");
+    var other = signUp("다른 게스트");
+    long unread = insertNotification(owner.id(), "REPORT_RECEIVED", 1, NOW.minusMinutes(1), null);
+    long expired = insertNotification(owner.id(), "REPORT_RECEIVED", 2, NOW.minusDays(90), null);
+
+    mvc.perform(put(MARK_READ_PATH, unread)).andExpect(status().isUnauthorized());
+    mvc.perform(put(MARK_READ_PATH, unread).cookie(other.cookie())).andExpect(status().isNotFound());
+    mvc.perform(put(MARK_READ_PATH, expired).cookie(owner.cookie())).andExpect(status().isNotFound());
+    mvc.perform(put(MARK_READ_PATH, Long.MAX_VALUE).cookie(owner.cookie())).andExpect(status().isNotFound());
+
+    assertThat(jdbc.queryForList("SELECT read_at FROM guest_notification WHERE id IN (?, ?) ORDER BY id",
+        OffsetDateTime.class, unread, expired)).containsExactly(null, null);
   }
 
   private long insertNotification(long guestId, String type, long sourceId, OffsetDateTime createdAt,
