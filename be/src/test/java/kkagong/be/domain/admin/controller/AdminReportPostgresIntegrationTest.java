@@ -7,6 +7,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -78,6 +79,7 @@ class AdminReportPostgresIntegrationTest {
   private static final String PATH = "/api/v1/admin/reports";
   private static final String DETAIL_PATH = PATH + "/{reportId}";
   private static final String ASSIGNMENT_PATH = DETAIL_PATH + "/assignee";
+  private static final String REVIEW_PATH = DETAIL_PATH + "/review";
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_LOGIN_ID = "report-initial-admin";
   private static final String OPERATOR_PASSWORD = "report-test-password";
@@ -407,6 +409,116 @@ class AdminReportPostgresIntegrationTest {
         .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_NOT_FOUND.getMessage()));
   }
 
+  @ParameterizedTest
+  @EnumSource(OperatorRole.class)
+  @DisplayName("담당 관리자와 매니저는 요청한 검토 필드만 수정하거나 null로 비울 수 있다")
+  void updatesOnlyProvidedReviewFieldsAsAssignee(OperatorRole role) throws Exception {
+    long reportId = insertReport(signUp("검토 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    String loginId = role == OperatorRole.ADMIN ? ADMIN_LOGIN_ID : "report-review-assignee";
+    if (role == OperatorRole.MANAGER) {
+      registerManager(loginId);
+    }
+    var session = login(loginId);
+    var csrf = readCsrf(session);
+    mvc.perform(assignToSelf(session, csrf, reportId)).andExpect(status().isOk());
+    seedReviewText(reportId);
+
+    // 두 필드 모두 기존 값이 있는 상태에서 한 필드씩 수정하고 DB의 상태와 생략한 필드를 확인한다.
+    mvc.perform(patchReview(session, csrf, reportId, """
+        {"internalReview": "수정된 내부 판단"}
+        """)).andExpect(status().isOk()).andExpect(jsonPath("$.data").value(nullValue()));
+    assertThat(readReview(reportId))
+        .isEqualTo(new StoredReview(ReportStatus.UNDER_REVIEW, "수정된 내부 판단", PUBLIC_RESULT));
+
+    mvc.perform(patchReview(session, csrf, reportId, """
+        {"publicResult": null}
+        """)).andExpect(status().isOk());
+    assertThat(readReview(reportId))
+        .isEqualTo(new StoredReview(ReportStatus.UNDER_REVIEW, "수정된 내부 판단", null));
+
+    mvc.perform(patchReview(session, csrf, reportId, """
+        {"publicResult": "수정된 결과 문구"}
+        """)).andExpect(status().isOk());
+    assertThat(readReview(reportId))
+        .isEqualTo(new StoredReview(ReportStatus.UNDER_REVIEW, "수정된 내부 판단", "수정된 결과 문구"));
+
+    mvc.perform(patchReview(session, csrf, reportId, """
+        {"internalReview": null}
+        """)).andExpect(status().isOk());
+    assertThat(readReview(reportId))
+        .isEqualTo(new StoredReview(ReportStatus.UNDER_REVIEW, null, "수정된 결과 문구"));
+  }
+
+  @Test
+  @DisplayName("현재 담당자가 아닌 관리자와 매니저의 검토 수정은 403이고 저장된 내용이 유지된다")
+  void rejectsReviewUpdateFromNonAssignees() throws Exception {
+    long reportId = insertReport(signUp("검토 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RECEIVED, CREATED_AT);
+    String ownerLogin = "report-review-owner";
+    String otherLogin = "report-review-other";
+    registerManager(ownerLogin);
+    registerManager(otherLogin);
+    var owner = login(ownerLogin);
+    mvc.perform(assignToSelf(owner, readCsrf(owner), reportId)).andExpect(status().isOk());
+    seedReviewText(reportId);
+
+    var admin = login(ADMIN_LOGIN_ID);
+    var otherManager = login(otherLogin);
+    String body = """
+        {"internalReview": "비담당 수정"}
+        """;
+    mvc.perform(patchReview(admin, readCsrf(admin), reportId, body)).andExpect(status().isForbidden());
+    mvc.perform(patchReview(otherManager, readCsrf(otherManager), reportId, body)).andExpect(status().isForbidden());
+    assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.UNDER_REVIEW, INTERNAL_REVIEW, PUBLIC_RESULT));
+  }
+
+  @Test
+  @DisplayName("검토 수정의 CSRF 누락과 다른 세션 토큰은 403이고 저장된 내용이 유지된다")
+  void rejectsReviewUpdateWithoutMatchingCsrf() throws Exception {
+    long reportId = insertReport(signUp("검토 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.UNDER_REVIEW, CREATED_AT);
+    seedReviewText(reportId);
+    var admin = login(ADMIN_LOGIN_ID);
+    readCsrf(admin);
+    var otherSessionCsrf = readCsrf(new MockHttpSession());
+    String body = """
+        {"publicResult": null}
+        """;
+
+    mvc.perform(patchReview(admin, reportId, body)).andExpect(status().isForbidden());
+    mvc.perform(patchReview(admin, otherSessionCsrf, reportId, body)).andExpect(status().isForbidden());
+    assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.UNDER_REVIEW, INTERNAL_REVIEW, PUBLIC_RESULT));
+  }
+
+  @Test
+  @DisplayName("담당자가 처리 완료된 신고를 수정하면 409이고 확정된 내용이 유지된다")
+  void rejectsReviewUpdateForResolvedReport() throws Exception {
+    long reportId = insertReport(signUp("검토 대상"), INCIDENT_NICKNAME,
+        ReportType.BUG_ABUSE, ReportStatus.RESOLVED, CREATED_AT);
+    seedReviewText(reportId);
+    var admin = login(ADMIN_LOGIN_ID);
+
+    mvc.perform(patchReview(admin, readCsrf(admin), reportId, """
+        {"internalReview": null, "publicResult": "완료 후 수정"}
+        """))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_REVIEW_CONFLICT.getMessage()));
+    assertThat(readReview(reportId)).isEqualTo(new StoredReview(ReportStatus.RESOLVED, INTERNAL_REVIEW, PUBLIC_RESULT));
+  }
+
+  @Test
+  @DisplayName("없는 신고의 검토 수정을 요청하면 404를 반환한다")
+  void rejectsReviewUpdateForMissingReport() throws Exception {
+    var admin = login(ADMIN_LOGIN_ID);
+
+    mvc.perform(patchReview(admin, readCsrf(admin), Long.MAX_VALUE, """
+        {"internalReview": "검토 내용"}
+        """))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.message").value(ErrorCode.REPORT_NOT_FOUND.getMessage()));
+  }
+
   private long signUp(String nickname) {
     String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
     return authService.validateToken(token);
@@ -466,6 +578,27 @@ class AdminReportPostgresIntegrationTest {
 
   private MockHttpServletRequestBuilder assignToSelf(MockHttpSession session, CsrfHeader csrf, long reportId) {
     return put(ASSIGNMENT_PATH, reportId).secure(true).session(session).header(csrf.name(), csrf.token());
+  }
+
+  private MockHttpServletRequestBuilder patchReview(MockHttpSession session, long reportId, String body) {
+    return patch(REVIEW_PATH, reportId).secure(true).session(session).contentType(MediaType.APPLICATION_JSON).content(body);
+  }
+
+  private MockHttpServletRequestBuilder patchReview(MockHttpSession session, CsrfHeader csrf, long reportId, String body) {
+    return patchReview(session, reportId, body).header(csrf.name(), csrf.token());
+  }
+
+  private void seedReviewText(long reportId) {
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE report SET internal_review = ?, public_result = ? WHERE id = ?
+        """, INTERNAL_REVIEW, PUBLIC_RESULT, reportId));
+  }
+
+  private StoredReview readReview(long reportId) {
+    return jdbc.queryForObject("""
+        SELECT status, internal_review, public_result FROM report WHERE id = ?
+        """, (row, index) -> new StoredReview(ReportStatus.valueOf(row.getString("status")),
+        row.getString("internal_review"), row.getString("public_result")), reportId);
   }
 
   private Instant assertAssignmentResponse(MvcResult result, long reportId, long operatorId) throws Exception {
@@ -541,5 +674,8 @@ class AdminReportPostgresIntegrationTest {
   }
 
   private record StoredAssignment(ReportStatus status, Long assigneeOperatorId, Instant assignedAt) {
+  }
+
+  private record StoredReview(ReportStatus status, String internalReview, String publicResult) {
   }
 }

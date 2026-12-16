@@ -3,13 +3,16 @@ package kkagong.be.domain.admin.service;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.Set;
+import kkagong.be.domain.admin.dto.request.AdminReportReviewRequest;
 import kkagong.be.domain.admin.dto.response.AdminReportAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse.CurrentTarget;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
+import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.report.entity.Report;
 import kkagong.be.domain.report.enums.ReportStatus;
 import kkagong.be.domain.report.enums.ReportType;
 import kkagong.be.domain.report.repository.ReportRepository;
@@ -71,19 +74,36 @@ public class AdminReportService {
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public AdminReportAssignmentResponse assignToSelf(long reportId, long operatorId, long sessionVersion) {
-    // 신고 행을 커밋까지 잠가 다음 배정 요청이 앞선 요청의 처리 결과를 읽도록 한다.
-    var report = reports.findByIdForUpdate(reportId)
-        .orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
-
-    // 행 잠금을 기다리는 사이 운영자 계정이나 세션 버전이 무효화됐는지 확인한다.
-    var operator = operatorAccounts.findById(operatorId)
-        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion)
-        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+    var report = lockReport(reportId);
+    var operator = requireSessionOperator(operatorId, sessionVersion);
 
     // 최초 응답과 재조회한 배정 시각이 일치하도록 DB와 같은 마이크로초 정밀도를 사용한다.
     report.assignTo(operator, clock.instant().truncatedTo(ChronoUnit.MICROS));
     return new AdminReportAssignmentResponse(report.getReportId(), report.getStatus(),
         report.getAssignee().getOperatorId(), report.getAssignedAt());
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public void updateReview(long reportId, long operatorId, long sessionVersion, AdminReportReviewRequest request) {
+    var report = lockReport(reportId);
+    var operator = requireSessionOperator(operatorId, sessionVersion);
+
+    // 생략한 필드는 잠금 획득 후 읽은 최신 값을 유지하고, 전달된 필드는 null까지 반영한다.
+    String internalReview = request.isInternalReviewPresent() ? request.getInternalReview() : report.getInternalReview();
+    String publicResult = request.isPublicResultPresent() ? request.getPublicResult() : report.getPublicResult();
+    report.updateReview(operator, internalReview, publicResult);
+  }
+
+  private Report lockReport(long reportId) {
+    // 배정과 검토 저장에 같은 행 잠금을 사용하고 트랜잭션이 끝날 때까지 유지한다.
+    return reports.findByIdForUpdate(reportId).orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
+  }
+
+  private OperatorAccount requireSessionOperator(long operatorId, long sessionVersion) {
+    // 행 잠금을 기다리는 사이 운영자 계정이나 세션 버전이 무효화됐는지 확인한다.
+    return operatorAccounts.findById(operatorId)
+        .filter(account -> account.isEnabled() && account.getSessionVersion() == sessionVersion)
+        .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
   }
 
   private CurrentTarget findCurrentTarget(Long guestId) {

@@ -112,8 +112,7 @@ public class Report extends BaseEntity {
 
   public void assignTo(OperatorAccount operator, Instant assignedAt) {
     // 현재 담당자가 다시 요청하면 저장된 배정 시각과 상태를 유지한다.
-    Long operatorId = Objects.requireNonNull(operator.getOperatorId());
-    if (assignee != null && operatorId.equals(assignee.getOperatorId())) {
+    if (isAssignedTo(operator)) {
       return;
     }
 
@@ -126,5 +125,24 @@ public class Report extends BaseEntity {
     this.assignedAt = Objects.requireNonNull(assignedAt);
     this.assignee = operator;
     this.status = ReportStatus.UNDER_REVIEW;
+  }
+
+  public void updateReview(OperatorAccount operator, String internalReview, String publicResult) {
+    // 관리자와 매니저 모두 현재 담당자인 경우에만 검토 내용을 수정할 수 있다.
+    if (!isAssignedTo(operator)) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+    if (status != ReportStatus.UNDER_REVIEW) {
+      throw new ErrorException(ErrorCode.REPORT_REVIEW_CONFLICT);
+    }
+
+    // 내부 판단과 결과 문구를 저장하고 검토 중 상태를 유지한다.
+    this.internalReview = internalReview;
+    this.publicResult = publicResult;
+  }
+
+  private boolean isAssignedTo(OperatorAccount operator) {
+    Long operatorId = Objects.requireNonNull(operator.getOperatorId());
+    return assignee != null && operatorId.equals(assignee.getOperatorId());
   }
 }

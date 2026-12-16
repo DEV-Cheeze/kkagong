@@ -1,5 +1,6 @@
 package kkagong.be.domain.admin.controller;
 
+import kkagong.be.domain.admin.dto.request.AdminReportReviewRequest;
 import kkagong.be.domain.admin.dto.response.AdminReportAssignmentResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportDetailResponse;
 import kkagong.be.domain.admin.dto.response.AdminReportListResponse;
@@ -11,8 +12,10 @@ import kkagong.be.global.security.OperatorPrincipal;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -49,5 +52,13 @@ public class AdminReportController {
       @AuthenticationPrincipal OperatorPrincipal operator, @PathVariable("reportId") long reportId) {
     // 운영 세션으로 인증된 본인을 담당자로 배정한다.
     return ApiResponse.ok(adminReports.assignToSelf(reportId, operator.getOperatorId(), operator.getSessionVersion()));
+  }
+
+  @PatchMapping("/{reportId}/review")
+  public ApiResponse<Void> updateReview(@AuthenticationPrincipal OperatorPrincipal operator,
+      @PathVariable("reportId") long reportId, @RequestBody AdminReportReviewRequest request) {
+    // 인증된 운영자와 요청에 포함된 검토 필드를 서비스로 넘긴다.
+    adminReports.updateReview(reportId, operator.getOperatorId(), operator.getSessionVersion(), request);
+    return ApiResponse.ok_noContent();
   }
 }
