@@ -35,6 +35,8 @@ public class SecurityConfig {
 
   private static final String MANAGER_ACTIVATION_PATH = "/api/v1/guests/me/manager-activation";
   private static final String INQUIRY_ATTACHMENT_PATH = "/api/v1/inquiries/{inquiryId}/attachments/{attachmentId}";
+  private static final String NOTICES_PATH = "/api/v1/notices";
+  private static final String NOTICE_PATH = NOTICES_PATH + "/{noticeId}";
 
   private final AuthService authService;
 
@@ -84,6 +86,9 @@ public class SecurityConfig {
             // 첨부 경로는 일반 IP 차단을 거친 뒤 GET과 HEAD 모두 쿠키 인증을 요구한다.
             .requestMatchers(HttpMethod.GET, INQUIRY_ATTACHMENT_PATH).authenticated()
             .requestMatchers(HttpMethod.HEAD, INQUIRY_ATTACHMENT_PATH).authenticated()
+            // 공지 읽기는 쿠키 없이 허용하되 게스트 인증과 기존 IP 차단·서비스 제한 필터를 거친다.
+            .requestMatchers(HttpMethod.GET, NOTICES_PATH, NOTICE_PATH).permitAll()
+            .requestMatchers(HttpMethod.HEAD, NOTICES_PATH, NOTICE_PATH).permitAll()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()
