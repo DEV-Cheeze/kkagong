@@ -2,8 +2,12 @@ package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
 import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionDecisionResponse;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionListResponse;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionListResponse.Proposal;
+import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionListResponse.Target;
 import kkagong.be.domain.admin.dto.response.AdminEvidenceRetentionProposalResponse;
 import kkagong.be.domain.admin.entity.CaseEvidenceAudit;
+import kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.CaseEvidenceRetentionBuilder;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
@@ -12,6 +16,7 @@ import kkagong.be.domain.admin.enums.OperatorRole;
 import kkagong.be.domain.admin.repository.CaseEvidenceAuditRepository;
 import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository;
 import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository.CaseReference;
+import kkagong.be.domain.admin.repository.CaseEvidenceRetentionRepository.ProposalRow;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.inquiry.entity.Inquiry;
 import kkagong.be.domain.inquiry.repository.InquiryAttachmentRepository;
@@ -20,6 +25,7 @@ import kkagong.be.domain.report.repository.ReportRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +35,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class AdminEvidenceRetentionService {
 
+  private static final int MAX_PAGE_SIZE = 100;
+
   private final InquiryRepository inquiries;
   private final InquiryAttachmentRepository attachments;
   private final ReportRepository reports;
@@ -36,6 +44,32 @@ public class AdminEvidenceRetentionService {
   private final CaseEvidenceRetentionRepository retentions;
   private final CaseEvidenceAuditRepository evidenceAudits;
   private final Clock clock;
+
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  public AdminEvidenceRetentionListResponse getPendingProposals(OperatorRole role, int page, int size) {
+    if (role != OperatorRole.ADMIN) {
+      throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+    if (page < 0 || size < 1 || size > MAX_PAGE_SIZE || (long) page * size > Integer.MAX_VALUE) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    // 같은 스냅샷에서 대기 목록과 전체 건수를 읽는다.
+    var result = retentions.findAvailableProposals(Decision.PROPOSED, PageRequest.of(page, size))
+        .map(row -> new Proposal(row.getRetentionId(), proposalTarget(row), row.getProposalReason(), row.getProposedAt()));
+    return new AdminEvidenceRetentionListResponse(result.getContent(), result.getNumber(), result.getSize(),
+        result.getTotalElements(), result.getTotalPages());
+  }
+
+  private Target proposalTarget(ProposalRow row) {
+    if (row.getAttachmentId() != null) {
+      return new Target(EvidenceType.INQUIRY_ATTACHMENT, row.getInquiryId(), row.getAttachmentId());
+    }
+    if (row.getReportId() != null) {
+      return new Target(EvidenceType.REPORT_ORIGINAL, row.getReportId(), row.getReportId());
+    }
+    return new Target(EvidenceType.INQUIRY_ORIGINAL, row.getInquiryId(), row.getInquiryId());
+  }
 
   public AdminEvidenceRetentionProposalResponse proposeInquiry(long inquiryId, long operatorId, long sessionVersion,
       String reason) {

@@ -45,6 +45,7 @@ public class AdminSecurityConfig {
   private static final String INQUIRY_ATTACHMENT_PATH = "/api/v1/admin/inquiries/{inquiryId}/attachments/{attachmentId}";
   private static final String INQUIRY_ASSIGNEE_PATH = "/api/v1/admin/inquiries/{inquiryId}/assignee";
   private static final String INQUIRY_ASSIGNEE_CANDIDATES_PATH = "/api/v1/admin/inquiries/assignee-candidates";
+  private static final String RETENTION_PROPOSALS_PATH = "/api/v1/admin/retention-proposals";
   private static final String NOTICES_PATH = "/api/v1/admin/notices";
   private static final String NOTICE_PATH = NOTICES_PATH + "/{noticeId}";
 
@@ -115,8 +116,10 @@ public class AdminSecurityConfig {
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/inquiries/{inquiryId}/retention-proposals",
                 INQUIRY_ATTACHMENT_PATH + "/retention-proposals", "/api/v1/admin/reports/{reportId}/retention-proposals")
                 .hasRole("MANAGER")
-            // 보관 승인·반려는 운영 세션의 CSRF를 검증한 관리자에게만 허용한다.
-            .requestMatchers(HttpMethod.POST, "/api/v1/admin/retention-proposals/{retentionId}/decision")
+            // 보관 제안 조회와 결정은 관리자만 허용하고, 결정 요청에는 CSRF를 적용한다.
+            .requestMatchers(HttpMethod.GET, RETENTION_PROPOSALS_PATH).hasRole("ADMIN")
+            .requestMatchers(HttpMethod.HEAD, RETENTION_PROPOSALS_PATH).hasRole("ADMIN")
+            .requestMatchers(HttpMethod.POST, RETENTION_PROPOSALS_PATH + "/{retentionId}/decision")
                 .hasRole("ADMIN")
             // 제재 적용은 운영 세션과 CSRF를 검증하고 서비스에서 역할과 신고 범위를 확인한다.
             .requestMatchers(HttpMethod.POST, "/api/v1/admin/guests/{guestId}/sanctions")
