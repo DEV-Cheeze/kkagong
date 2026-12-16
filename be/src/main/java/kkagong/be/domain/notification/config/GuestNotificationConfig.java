@@ -31,4 +31,13 @@ public class GuestNotificationConfig {
     scheduler.setThreadNamePrefix("guest-sanction-expiration-");
     return scheduler;
   }
+
+  @Bean
+  public TaskScheduler guestNotificationCleanupTaskScheduler() {
+    // 삭제 쿼리의 대기가 제재 만료 판정이나 타이머 실행을 지연시키지 않게 한다.
+    var scheduler = new ThreadPoolTaskScheduler();
+    scheduler.setPoolSize(1);
+    scheduler.setThreadNamePrefix("guest-notification-cleanup-");
+    return scheduler;
+  }
 }

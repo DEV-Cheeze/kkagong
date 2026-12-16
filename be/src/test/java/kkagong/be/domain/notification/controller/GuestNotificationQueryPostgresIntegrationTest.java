@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.notification.service.GuestNotificationCleanupScheduler;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -46,7 +47,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = {
     "spring.jpa.show-sql=false",
     "kkagong.guest.expiration-cleanup-cron=-",
-    "kkagong.guest.access-ip-cleanup-cron=-"
+    "kkagong.guest.access-ip-cleanup-cron=-",
+    "kkagong.notification.expiration-cleanup-cron=-"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
@@ -75,6 +77,9 @@ class GuestNotificationQueryPostgresIntegrationTest {
 
   @Autowired
   private AuthService authService;
+
+  @Autowired
+  private GuestNotificationCleanupScheduler notificationCleanup;
 
   @TestConfiguration(proxyBeanMethods = false)
   static class FixedClockConfig {
@@ -235,6 +240,22 @@ class GuestNotificationQueryPostgresIntegrationTest {
 
     assertThat(jdbc.queryForList("SELECT read_at FROM guest_notification WHERE id IN (?, ?) ORDER BY id",
         OffsetDateTime.class, unread, expired)).containsExactly(null, null);
+  }
+
+  @Test
+  @DisplayName("만료 배치는 생성 후 90일 직전 알림을 보존하고 정확히 90일부터 삭제한다")
+  void deletesNotificationsAtOrPastNinetyDays() {
+    var guest = signUp("알림 만료 대상");
+    var cutoff = NOW.minusDays(90);
+    long justBeforeExpiry = insertNotification(guest.id(), "REPORT_RECEIVED", 1, cutoff.plusNanos(1000), null);
+    insertNotification(guest.id(), "REPORT_RECEIVED", 2, cutoff, null);
+    // 읽음 시각이 최근이어도 보관 기한은 생성 시각부터 계산한다.
+    insertNotification(guest.id(), "REPORT_RECEIVED", 3, cutoff.minusNanos(1000), NOW.minusMinutes(1));
+
+    notificationCleanup.deleteExpiredNotifications();
+
+    assertThat(jdbc.queryForList("SELECT id FROM guest_notification WHERE guest_id = ?", Long.class, guest.id()))
+        .containsExactly(justBeforeExpiry);
   }
 
   private long insertNotification(long guestId, String type, long sourceId, OffsetDateTime createdAt,

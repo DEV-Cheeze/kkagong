@@ -51,4 +51,11 @@ public class GuestNotificationRepository {
         """, parameters, (row, index) -> row.getObject("read_at", OffsetDateTime.class).toInstant())
         .stream().findFirst());
   }
+
+  @Transactional
+  public void deleteExpired(Instant cutoff) {
+    // 읽음 여부와 관계없이 생성 시각으로 산출된 만료 기한에 도달한 알림만 삭제한다.
+    jdbc.update("DELETE FROM guest_notification WHERE expires_at <= :cutoff",
+        Map.of("cutoff", cutoff.atOffset(ZoneOffset.UTC)));
+  }
 }
