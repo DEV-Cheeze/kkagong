@@ -47,6 +47,10 @@ public interface CaseEvidenceRetentionRepository extends JpaRepository<CaseEvide
 
   Optional<CaseEvidenceRetention> findByReport_ReportIdAndDecision(long reportId, Decision decision);
 
+  Optional<CaseEvidenceRetention> findByInquiry_InquiryIdAndDecision(long inquiryId, Decision decision);
+
+  Optional<CaseEvidenceRetention> findByInquiryAttachment_AttachmentIdAndDecision(long attachmentId, Decision decision);
+
   interface CaseReference {
 
     Long getInquiryId();

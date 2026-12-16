@@ -101,7 +101,7 @@ public class AdminInquiryQueryRepository {
         """ + INQUIRY_WITH_PARTICIPANTS + """
         LEFT JOIN case_evidence_retention original_retention
           ON original_retention.inquiry_id = i.id AND original_retention.decision = 'APPROVED'
-        LEFT JOIN inquiry_attachment attachment ON attachment.inquiry_id = i.id
+        LEFT JOIN inquiry_attachment attachment ON attachment.inquiry_id = i.id AND attachment.purge_started_at IS NULL
         LEFT JOIN case_evidence_retention attachment_retention
           ON attachment_retention.inquiry_attachment_id = attachment.id AND attachment_retention.decision = 'APPROVED'
         WHERE i.id = :inquiryId

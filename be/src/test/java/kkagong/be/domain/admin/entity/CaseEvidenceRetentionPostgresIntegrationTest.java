@@ -6,10 +6,17 @@ import static kkagong.be.domain.admin.entity.CaseEvidenceAudit.EvidenceType.REPO
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,22 +25,27 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.CaseEvidenceRetentionBuilder;
 import kkagong.be.domain.admin.entity.CaseEvidenceRetention.Decision;
 import kkagong.be.domain.admin.repository.AdminInquiryQueryRepository;
 import kkagong.be.domain.admin.repository.AdminReportQueryRepository;
+import kkagong.be.domain.admin.repository.CaseEvidencePurgeRepository;
 import kkagong.be.domain.admin.service.AdminDailyFocusService;
 import kkagong.be.domain.admin.service.AdminInquiryService;
 import kkagong.be.domain.admin.service.AdminReportService;
 import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates;
 import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates.Material;
 import kkagong.be.domain.admin.service.CaseEvidencePurgePlanner;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeScheduler;
+import kkagong.be.domain.admin.service.CaseEvidencePurgeWriter;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.inquiry.entity.Inquiry;
 import kkagong.be.domain.inquiry.entity.InquiryAttachment;
 import kkagong.be.domain.inquiry.enums.InquiryStatus;
+import kkagong.be.domain.inquiry.service.S3InquiryAttachmentStorage;
 import kkagong.be.domain.report.entity.Report;
 import kkagong.be.domain.report.enums.ReportResultType;
 import kkagong.be.domain.report.enums.ReportStatus;
@@ -54,6 +66,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -62,16 +75,27 @@ import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectVersionsRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectVersionsResponse;
+import software.amazon.awssdk.services.s3.model.ObjectVersion;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.paginators.ListObjectVersionsIterable;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
 @DataJpaTest(showSql = false, properties = {
     "spring.flyway.enabled=true",
-    "spring.jpa.hibernate.ddl-auto=validate"
+    "spring.jpa.hibernate.ddl-auto=validate",
+    "kkagong.inquiry.s3.bucket=case-evidence-test"
 })
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 @Import({GuestDeletionService.class, CaseEvidencePurgePlanner.class, AdminInquiryService.class, AdminReportService.class,
-    AdminInquiryQueryRepository.class, AdminReportQueryRepository.class})
+    AdminInquiryQueryRepository.class, AdminReportQueryRepository.class, CaseEvidencePurgeRepository.class,
+    CaseEvidencePurgeWriter.class, S3InquiryAttachmentStorage.class})
 @MockitoBean(types = {AdminDailyFocusService.class, RoomManager.class})
 @RecordApplicationEvents
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -107,6 +131,14 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
   private AdminReportService adminReports;
   @Autowired
   private ApplicationEvents applicationEvents;
+  @Autowired
+  private CaseEvidencePurgeRepository purgeRepository;
+  @Autowired
+  private CaseEvidencePurgeWriter purgeWriter;
+  @Autowired
+  private S3InquiryAttachmentStorage attachmentStorage;
+  @MockitoBean(name = "inquiryS3Client")
+  private S3Client s3;
   @MockitoBean
   private Clock clock;
 
@@ -510,6 +542,137 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
     assertThat(purgeCandidates()).containsExactlyInAnyOrderElementsOf(expected);
   }
 
+  @Test
+  @DisplayName("V29에서 확정된 원문 파기는 사건 정보와 기존 승인 감사 이력을 보존한다")
+  void purgesOriginalsAndPreservesCaseMetadataAndAudit() {
+    assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '29'", Boolean.class))
+        .isTrue();
+    var fixture = transaction().execute(ignored -> {
+      var cases = insertCompletedCases(jdbc);
+      var inquiry = entityManager.getReference(Inquiry.class, cases.inquiryId());
+      var approval = proposalBy(persistManager()).inquiry(inquiry).build();
+      approval.decide(entityManager.getReference(OperatorAccount.class, cases.adminId()), true,
+          APPROVAL_REASON, DECIDED_AT);
+      persistProposal(approval);
+      var audit = CaseEvidenceAudit.approved(approval);
+      entityManager.persist(audit);
+      return Map.entry(cases, audit.getId());
+    });
+    var cases = fixture.getKey();
+    Instant now = RESOLVED_AT.plus(RETENTION_PERIOD);
+    when(clock.instant()).thenReturn(now);
+    assertThat(guestDeletion.deleteGuest(cases.authorId())).isTrue();
+    var inquiryBefore = jdbc.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.inquiryId());
+    var reportBefore = jdbc.queryForMap("SELECT * FROM report WHERE id = ?", cases.reportId());
+    String auditQuery = "SELECT * FROM case_evidence_audit WHERE id = ?";
+    var approvalBefore = jdbc.queryForMap(auditQuery, fixture.getValue());
+    var inquiry = new Material(INQUIRY_ORIGINAL, cases.inquiryId(), cases.inquiryId());
+    var report = new Material(REPORT_ORIGINAL, cases.reportId(), cases.reportId());
+    assertThat(purgeCandidates()).containsExactlyInAnyOrder(inquiry, report);
+
+    purgeWriter.purgeInquiryOriginal(inquiry);
+    purgeWriter.purgeReportOriginal(report);
+    purgeWriter.purgeInquiryOriginal(inquiry);
+    purgeWriter.purgeReportOriginal(report);
+
+    // 전체 행을 비교해 파기하는 필드 외에 사건 번호·상태·담당자·처리 시각이 바뀌지 않았는지 확인한다.
+    List.of("title", "body", "public_answer", "internal_memo").forEach(field -> inquiryBefore.put(field, null));
+    inquiryBefore.put("original_purged_at", Timestamp.from(now));
+    List.of("description", "room_id", "target_nickname", "public_task_title", "internal_review", "public_result")
+        .forEach(field -> reportBefore.put(field, null));
+    reportBefore.put("original_purged_at", Timestamp.from(now));
+    assertThat(jdbc.queryForMap("SELECT * FROM inquiry WHERE id = ?", cases.inquiryId())).isEqualTo(inquiryBefore);
+    assertThat(jdbc.queryForMap("SELECT * FROM report WHERE id = ?", cases.reportId())).isEqualTo(reportBefore);
+    assertThat(jdbc.queryForMap(auditQuery, fixture.getValue())).isEqualTo(approvalBefore);
+    assertPurgeAudit(inquiry, now);
+    assertPurgeAudit(report, now);
+  }
+
+  @Test
+  @DisplayName("S3 삭제 실패 시 첨부와 재시도 상태가 유지되고 삭제 성공 뒤에만 DB 행과 감사가 반영된다")
+  void retriesFailedS3PurgeBeforeDeletingAttachmentRow() {
+    var cases = persistCasesForPurge(Decision.APPROVED);
+    // 같은 클래스의 기존 사례보다 먼저 종결해 이번 스케줄러 실행 범위를 이번 사례로 제한한다.
+    Instant completedAt = ANSWERED_AT.minusSeconds(60);
+    completeCases(cases, completedAt);
+    Instant now = completedAt.plusSeconds(10);
+    when(clock.instant()).thenReturn(now);
+    assertThat(guestDeletion.deleteGuest(cases.guestId())).isTrue();
+
+    long failedId = cases.rejectedFileId();
+    String failedKey = (String) attachmentRow(failedId).get("object_key");
+    String approvedKey = (String) attachmentRow(cases.approvedFileId()).get("object_key");
+    var failed = new Material(INQUIRY_ATTACHMENT, cases.inquiryId(), failedId);
+    when(s3.listObjectVersionsPaginator(any(ListObjectVersionsRequest.class)))
+        .thenAnswer(call -> new ListObjectVersionsIterable(s3, call.getArgument(0)));
+    when(s3.listObjectVersions(any(ListObjectVersionsRequest.class))).thenAnswer(call -> {
+      ListObjectVersionsRequest request = call.getArgument(0);
+      return ListObjectVersionsResponse.builder().versions(
+          ObjectVersion.builder().key(request.prefix()).versionId("stored-version").build(),
+          ObjectVersion.builder().key(request.prefix() + "-other").versionId("other-version").build()).build();
+    });
+    var deleted = DeleteObjectResponse.builder().build();
+    when(s3.deleteObject(any(DeleteObjectRequest.class))).thenReturn(deleted);
+    when(s3.deleteObject(argThat((DeleteObjectRequest request) -> request != null && failedKey.equals(request.key()))))
+        .thenThrow(S3Exception.builder().statusCode(503).message("temporary object deletion failure").build())
+        .thenAnswer(call -> {
+          assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+          assertThat(attachmentRow(failedId).get("purge_started_at")).isNotNull();
+          return deleted;
+        });
+    var purgeScheduler = new CaseEvidencePurgeScheduler(purgeRepository, purgeWriter, attachmentStorage,
+        mock(TaskScheduler.class), clock);
+
+    purgeScheduler.purgeDueEvidence();
+
+    assertThat(attachmentRow(failedId)).containsEntry("object_key", failedKey)
+        .containsEntry("purge_started_at", Timestamp.from(now));
+    assertThat(purgeAudits(failed)).isEmpty();
+    assertThat(attachmentExists(cases.unreviewedFileId())).isFalse();
+    assertThat(attachmentExists(cases.approvedFileId())).isTrue();
+
+    Instant retriedAt = now.plusSeconds(60);
+    when(clock.instant()).thenReturn(retriedAt);
+    purgeScheduler.purgeDueEvidence();
+    purgeScheduler.purgeDueEvidence();
+
+    assertThat(attachmentExists(failedId)).isFalse();
+    assertPurgeAudit(failed, retriedAt);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM case_evidence_retention WHERE inquiry_attachment_id = ?",
+        Long.class, failedId)).isZero();
+    assertThat(attachmentExists(cases.approvedFileId())).isTrue();
+    verify(s3, times(2)).deleteObject(argThat((DeleteObjectRequest request) -> request != null
+        && failedKey.equals(request.key()) && "stored-version".equals(request.versionId())));
+    verify(s3, never()).deleteObject(argThat((DeleteObjectRequest request) -> request != null
+        && (approvedKey.equals(request.key()) || "other-version".equals(request.versionId()))));
+  }
+
+  private Map<String, Object> attachmentRow(long attachmentId) {
+    return jdbc.queryForMap("SELECT * FROM inquiry_attachment WHERE id = ?", attachmentId);
+  }
+
+  private boolean attachmentExists(long attachmentId) {
+    return jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM inquiry_attachment WHERE id = ?)", Boolean.class,
+        attachmentId);
+  }
+
+  private List<Map<String, Object>> purgeAudits(Material material) {
+    return jdbc.queryForList("""
+        SELECT case_id, actor_operator_id, actor_role, reason, created_at, expires_at FROM case_evidence_audit
+        WHERE evidence_type = ? AND evidence_id = ? AND action = 'PURGE'
+        """, material.type().name(), material.evidenceId());
+  }
+
+  private void assertPurgeAudit(Material material, Instant purgedAt) {
+    var createdAt = purgedAt.atOffset(ZoneOffset.UTC);
+    assertThat(purgeAudits(material)).singleElement().satisfies(audit -> {
+      assertThat(audit).containsEntry("case_id", material.caseId()).containsEntry("actor_operator_id", null)
+          .containsEntry("actor_role", null).containsEntry("created_at", Timestamp.from(purgedAt))
+          .containsEntry("expires_at", Timestamp.from(createdAt.plusYears(1).toInstant()));
+      assertThat((String) audit.get("reason")).isNotBlank();
+    });
+  }
+
   private CasesForPurge persistCasesForPurge(Decision originalDecision) {
     return transaction().execute(ignored -> {
       var guest = persistGuest("삭제할 게스트");
@@ -542,8 +705,12 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
   }
 
   private void completeCases(CasesForPurge cases) {
+    completeCases(cases, ANSWERED_AT);
+  }
+
+  private void completeCases(CasesForPurge cases, Instant completedAt) {
     // 두 사건의 보관 만료 시각을 같은 경계에서 검증할 수 있게 완료 시각을 맞춘다.
-    when(clock.instant()).thenReturn(ANSWERED_AT);
+    when(clock.instant()).thenReturn(completedAt);
     adminInquiries.confirmAnswer(cases.inquiryId(), cases.managerId(), cases.sessionVersion());
     adminReports.resolve(cases.reportId(), cases.managerId(), cases.sessionVersion(), ReportResultType.NO_ACTION);
   }
@@ -651,8 +818,8 @@ class CaseEvidenceRetentionPostgresIntegrationTest {
     long targetGuestId = insertLegacyGuest(jdbc, "완료 신고 대상");
     long adminId = jdbc.queryForObject("""
         INSERT INTO operator_account (login_id, password_hash, role)
-        VALUES ('case-evidence-v28-admin', 'fixture-password-hash', 'ADMIN') RETURNING id
-        """, Long.class);
+        VALUES (?, 'fixture-password-hash', 'ADMIN') RETURNING id
+        """, Long.class, "case-evidence-admin-" + UUID.randomUUID());
     var assignedAt = PROPOSED_AT.atOffset(ZoneOffset.UTC);
     long inquiryId = jdbc.queryForObject("""
         INSERT INTO inquiry (guest_id, assignee_operator_id, status, title, body, public_answer, internal_memo,

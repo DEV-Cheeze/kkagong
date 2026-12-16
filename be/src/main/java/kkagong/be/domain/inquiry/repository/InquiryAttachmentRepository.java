@@ -29,6 +29,7 @@ public interface InquiryAttachmentRepository extends JpaRepository<InquiryAttach
       WHERE a.attachmentId = :attachmentId
         AND a.inquiry.inquiryId = :inquiryId
         AND a.inquiry.guest.guestId = :guestId
+        AND a.purgeStartedAt IS NULL
       """)
   Optional<InquiryAttachment> findOwnedAttachment(@Param("guestId") Long guestId, @Param("inquiryId") Long inquiryId,
       @Param("attachmentId") Long attachmentId);
@@ -41,6 +42,7 @@ public interface InquiryAttachmentRepository extends JpaRepository<InquiryAttach
       FROM Inquiry i
       LEFT JOIN i.assignee assignee
       LEFT JOIN InquiryAttachment attachment ON attachment.inquiry = i AND attachment.attachmentId = :attachmentId
+        AND attachment.purgeStartedAt IS NULL
       LEFT JOIN CaseEvidenceRetention retention
         ON retention.inquiryAttachment = attachment AND retention.decision = :decision
       WHERE i.inquiryId = :inquiryId

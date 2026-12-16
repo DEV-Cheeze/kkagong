@@ -85,6 +85,18 @@ public class CaseEvidenceAudit {
     this.createdAt = approval.getDecidedAt();
   }
 
+  public static CaseEvidenceAudit purged(EvidenceType evidenceType, long caseId, long evidenceId, Instant purgedAt) {
+    // 자동 파기 감사에는 자료 식별 번호와 시각만 남기고 원문, 파일명, S3 키는 기록하지 않는다.
+    var audit = new CaseEvidenceAudit();
+    audit.evidenceType = evidenceType;
+    audit.caseId = caseId;
+    audit.evidenceId = evidenceId;
+    audit.action = Action.PURGE;
+    audit.reason = "삭제 계정의 완료 사건 자료 보관 요건 미충족 또는 기한 만료";
+    audit.createdAt = purgedAt;
+    return audit;
+  }
+
   public enum EvidenceType {
     INQUIRY_ORIGINAL,
     REPORT_ORIGINAL,

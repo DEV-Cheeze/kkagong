@@ -41,6 +41,7 @@ public class AdminEvidenceRetentionService {
       String reason) {
     // 문의를 잠근 상태에서 담당자를 확인하고 원문 한 건을 제안한다.
     var inquiry = lockAssignedInquiry(inquiryId, operatorId, sessionVersion);
+    requireUnpurgedOriginal(inquiry.getOriginalPurgedAt() == null);
     var proposal = proposalBy(operatorId, reason).inquiry(inquiry).build();
     return saveProposal(proposal, retentions.existsByInquiry_InquiryId(inquiryId));
   }
@@ -50,6 +51,7 @@ public class AdminEvidenceRetentionService {
     lockAssignedInquiry(inquiryId, operatorId, sessionVersion);
     // 첨부 ID와 문의 ID가 함께 일치하는 파일을 선택해 파일별로 제안한다.
     var attachment = attachments.findByInquiry_InquiryIdAndAttachmentId(inquiryId, attachmentId)
+        .filter(file -> file.getPurgeStartedAt() == null)
         .orElseThrow(() -> new ErrorException(ErrorCode.INQUIRY_ATTACHMENT_NOT_FOUND));
     var proposal = proposalBy(operatorId, reason).inquiryAttachment(attachment).build();
     return saveProposal(proposal, retentions.existsByInquiryAttachment_AttachmentId(attachmentId));
@@ -62,6 +64,7 @@ public class AdminEvidenceRetentionService {
     var report = reports.findByIdForUpdate(reportId)
         .orElseThrow(() -> new ErrorException(ErrorCode.REPORT_NOT_FOUND));
     requireAssignee(report.getAssignee(), operatorId);
+    requireUnpurgedOriginal(report.getOriginalPurgedAt() == null);
     var proposal = proposalBy(operatorId, reason).report(report).build();
     return saveProposal(proposal, retentions.existsByReport_ReportId(reportId));
   }
@@ -79,6 +82,9 @@ public class AdminEvidenceRetentionService {
     lockCase(source);
     var proposal = retentions.findByIdForUpdate(retentionId)
         .orElseThrow(() -> new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_NOT_FOUND));
+
+    // 파기 처리와 같은 사건 락 안에서 원문과 파일을 다시 확인해 파기 중인 자료의 재승인을 막는다.
+    requireAvailableEvidence(proposal);
 
     // 제안 행이 잠긴 뒤 최초 결정만 저장하고, 기한은 기존 사건 완료 시각으로 계산한다.
     if (!proposal.decide(administrator, decision == Decision.APPROVED, reason, clock.instant())) {
@@ -125,6 +131,22 @@ public class AdminEvidenceRetentionService {
   private void requireAssignee(OperatorAccount assignee, long operatorId) {
     if (assignee == null || !assignee.getOperatorId().equals(operatorId)) {
       throw new ErrorException(ErrorCode.FORBIDDEN);
+    }
+  }
+
+  private void requireAvailableEvidence(CaseEvidenceRetention proposal) {
+    if (proposal.getInquiry() != null) {
+      requireUnpurgedOriginal(proposal.getInquiry().getOriginalPurgedAt() == null);
+    } else if (proposal.getReport() != null) {
+      requireUnpurgedOriginal(proposal.getReport().getOriginalPurgedAt() == null);
+    } else if (proposal.getInquiryAttachment().getPurgeStartedAt() != null) {
+      throw new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_NOT_FOUND);
+    }
+  }
+
+  private void requireUnpurgedOriginal(boolean originalAvailable) {
+    if (!originalAvailable) {
+      throw new ErrorException(ErrorCode.CASE_EVIDENCE_RETENTION_NOT_FOUND);
     }
   }
 
