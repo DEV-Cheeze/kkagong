@@ -67,6 +67,7 @@ import tools.jackson.databind.ObjectMapper;
 class AdminNoticePostgresIntegrationTest {
 
   private static final String PATH = "/api/v1/admin/notices";
+  private static final String PUBLIC_PATH = "/api/v1/notices";
   private static final String AUTH_PATH = "/api/v1/admin/auth";
   private static final String SCHEMA = "admin_notice_test_" + UUID.randomUUID().toString().replace("-", "");
   private static final String POSTGRES_URL = System.getenv("GUEST_DELETION_POSTGRES_URL");
@@ -262,6 +263,77 @@ class AdminNoticePostgresIntegrationTest {
         .andExpect(jsonPath("$.data.firstPublishedAt").value(FIRST_PUBLISHED_AT.toString()));
     assertThat(jdbc.queryForObject("SELECT first_published_at FROM notice WHERE id = ?", OffsetDateTime.class, noticeId))
         .isEqualTo(FIRST_PUBLISHED_AT.atOffset(ZoneOffset.UTC));
+  }
+
+  @Test
+  @DisplayName("관리자 공지 변경이 공개 목록·상세에 반영되고 재게시 후에도 최초 게시순이 유지된다")
+  void reflectsAdminNoticeLifecycleInPublicReads() throws Exception {
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    // 먼저 등록한 비교 공지를 나중에 게시해 공지 ID와 최초 게시 시각의 정렬 순서를 다르게 만든다.
+    long laterPublishedNoticeId = createNotice(admin, csrf, """
+        {"title":"다른 공지","body":"비교 공지 본문"}
+        """);
+    long noticeId = createNotice(admin, csrf, CREATE_BODY);
+    String publicDetailPath = PUBLIC_PATH + "/" + noticeId;
+
+    assertPublicNoticeOrder();
+    mvc.perform(get(publicDetailPath).secure(true)).andExpect(status().isNotFound());
+
+    changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+    assertPublicNoticeOrder(noticeId)
+        .andExpect(jsonPath("$.data.notices[0].title").value("이용 공지"));
+    assertPublicNoticeDetail(publicDetailPath, "이용 공지", "공지 본문", FIRST_PUBLISHED_AT);
+
+    Instant laterPublishedAt = FIRST_PUBLISHED_AT.plusSeconds(60);
+    doReturn(laterPublishedAt).when(clock).instant();
+    changeStatus(admin, csrf, laterPublishedNoticeId, "PUBLISHED").andExpect(status().isOk());
+    assertPublicNoticeOrder(laterPublishedNoticeId, noticeId);
+
+    doReturn(FIRST_PUBLISHED_AT.plusSeconds(90)).when(clock).instant();
+    mvc.perform(withCsrf(patch(PATH + "/{noticeId}", noticeId), admin, csrf)
+            .contentType(MediaType.APPLICATION_JSON).content("""
+                {"title":"수정한 공지","body":"수정한 공지 본문"}
+                """))
+        .andExpect(status().isOk());
+    assertPublicNoticeOrder(laterPublishedNoticeId, noticeId)
+        .andExpect(jsonPath("$.data.notices[1].title").value("수정한 공지"));
+    assertPublicNoticeDetail(publicDetailPath, "수정한 공지", "수정한 공지 본문", FIRST_PUBLISHED_AT);
+
+    changeStatus(admin, csrf, noticeId, "DRAFT").andExpect(status().isOk());
+    assertPublicNoticeOrder(laterPublishedNoticeId);
+    mvc.perform(get(publicDetailPath).secure(true)).andExpect(status().isNotFound());
+
+    // 비교 공지보다 늦게 재게시해도 최초 게시 시각이 더 이른 공지는 뒤에 표시된다.
+    doReturn(FIRST_PUBLISHED_AT.plusSeconds(120)).when(clock).instant();
+    changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+    assertPublicNoticeOrder(laterPublishedNoticeId, noticeId)
+        .andExpect(jsonPath("$.data.notices[0].firstPublishedAt").value(laterPublishedAt.toString()))
+        .andExpect(jsonPath("$.data.notices[1].firstPublishedAt").value(FIRST_PUBLISHED_AT.toString()))
+        .andExpect(jsonPath("$.data.notices[1].title").value("수정한 공지"));
+    assertPublicNoticeDetail(publicDetailPath, "수정한 공지", "수정한 공지 본문", FIRST_PUBLISHED_AT);
+
+    mvc.perform(withCsrf(delete(PATH + "/{noticeId}", noticeId), admin, csrf)).andExpect(status().isNoContent());
+    assertPublicNoticeOrder(laterPublishedNoticeId);
+    mvc.perform(get(publicDetailPath).secure(true)).andExpect(status().isNotFound());
+  }
+
+  private ResultActions assertPublicNoticeOrder(long... noticeIds) throws Exception {
+    var response = mvc.perform(get(PUBLIC_PATH).secure(true)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.totalElements").value(noticeIds.length))
+        .andExpect(jsonPath("$.data.notices.length()").value(noticeIds.length));
+    for (int index = 0; index < noticeIds.length; index++) {
+      response.andExpect(jsonPath("$.data.notices[" + index + "].noticeId").value(noticeIds[index]));
+    }
+    return response;
+  }
+
+  private void assertPublicNoticeDetail(String path, String title, String body, Instant firstPublishedAt)
+      throws Exception {
+    mvc.perform(get(path).secure(true)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.title").value(title))
+        .andExpect(jsonPath("$.data.body").value(body))
+        .andExpect(jsonPath("$.data.firstPublishedAt").value(firstPublishedAt.toString()));
   }
 
   private long createNotice(MockHttpSession admin, CsrfHeader csrf, String body) throws Exception {
