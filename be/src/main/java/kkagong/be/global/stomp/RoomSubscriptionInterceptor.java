@@ -3,7 +3,7 @@ package kkagong.be.global.stomp;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import kkagong.be.domain.sanction.service.SharedRoomRestrictionService;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
 import lombok.RequiredArgsConstructor;
@@ -30,7 +30,7 @@ public class RoomSubscriptionInterceptor implements ExecutorChannelInterceptor {
   private static final String ROOM_TOPIC_PREFIX = "/topic/rooms/";
   private final RoomManager roomManager;
   private final ObjectProvider<SimpleBrokerMessageHandler> simpleBroker;
-  private final SharedRoomRestrictionService sharedRoomRestrictions;
+  private final GuestRestrictionService restrictions;
   private final Map<String, Map<String, RoomParticipant>> subscriptionsBySession =
       new ConcurrentHashMap<>();
 
@@ -74,9 +74,9 @@ public class RoomSubscriptionInterceptor implements ExecutorChannelInterceptor {
         || !(authentication.getPrincipal() instanceof Long guestId)) {
       throw new AccessDeniedException("방 구독에는 게스트 인증이 필요합니다.");
     }
-    synchronized (sharedRoomRestrictions.lockFor(guestId)) {
+    synchronized (restrictions.lockFor(guestId)) {
       // 제한 중에는 방 구독 프레임만 중단해 개인 구독이 연결된 소켓을 유지한다.
-      if (sharedRoomRestrictions.isActive(guestId)) {
+      if (restrictions.isSharedRoomRestricted(guestId)) {
         return false;
       }
       // 배정 확인과 구독 등록을 같은 락으로 묶어 강제 퇴장과 순서를 맞춘다.

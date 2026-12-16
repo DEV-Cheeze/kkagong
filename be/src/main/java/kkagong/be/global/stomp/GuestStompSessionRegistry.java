@@ -19,6 +19,8 @@ import java.util.function.Predicate;
 import kkagong.be.domain.admin.event.IpAddressBlocked;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
+import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.security.GuestIpBlockFilter;
 import kkagong.be.global.security.GuestIpBlockFilter.StompClientIp;
 import kkagong.be.global.stomp.event.FirstGuestSessionConnected;
@@ -59,12 +61,15 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
   private static final String REVOKED_ATTRIBUTE =
       GuestStompSessionRegistry.class.getName() + ".revoked";
   private static final CloseStatus IP_BLOCK_CLOSE_STATUS = CloseStatus.POLICY_VIOLATION.withReason("IP_BLOCKED");
+  private static final CloseStatus RESTRICTION_CLOSE_STATUS =
+      CloseStatus.POLICY_VIOLATION.withReason("FULL_SERVICE_RESTRICTED");
 
   private final ApplicationEventPublisher events;
   private final Clock clock;
   private final GuestRepository guestRepository;
   private final RoomSubscriptionInterceptor roomSubscriptions;
   private final Optional<IpBlockRepository> ipBlocks;
+  private final GuestRestrictionService restrictions;
   private final ConcurrentMap<Long, Map<String, SessionActivity>> sessionsByGuestId =
       new ConcurrentHashMap<>();
   private final ConcurrentMap<Long, Map<String, WebSocketSession>> socketsByGuestId =
@@ -78,6 +83,13 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     if (guestId == null) {
       return;
     }
+    // 새 소켓 등록과 기존 소켓 폐기를 같은 게스트 락에서 처리한다.
+    synchronized (restrictions.lockFor(guestId)) {
+      registerAuthenticatedSocket(guestId, socket);
+    }
+  }
+
+  private void registerAuthenticatedSocket(long guestId, WebSocketSession socket) {
     socketsByGuestId.compute(guestId, (id, sockets) -> {
       if (!socket.isOpen()) {
         return sockets;
@@ -87,6 +99,12 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       return current;
     });
     if (!socket.isOpen()) {
+      return;
+    }
+
+    // 핸드셰이크가 통과한 뒤 전체 제한이 커밋된 경우에도 소켓의 STOMP 등록을 막는다.
+    if (restrictions.isFullServiceRestricted(guestId)) {
+      closeRestrictedSockets(guestId, candidate -> candidate == socket);
       return;
     }
 
@@ -140,6 +158,17 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       return null;
     });
     closeRevokedSockets(revokedSockets, CloseStatus.POLICY_VIOLATION);
+  }
+
+  public void closeForFullServiceRestriction(long guestId) {
+    closeRestrictedSockets(guestId, socket -> true);
+  }
+
+  private void closeRestrictedSockets(long guestId, Predicate<WebSocketSession> matches) {
+    // 큐에 들어간 프레임부터 무효화하고 소켓을 종료해 브로커의 구독도 해제한다.
+    List<WebSocketSession> revokedSockets = new ArrayList<>();
+    markRevokedSockets(guestId, matches, SocketRevocation.FULL_SERVICE_RESTRICTED, revokedSockets);
+    closeRevokedSockets(revokedSockets, RESTRICTION_CLOSE_STATUS);
   }
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -335,6 +364,11 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     if (!hasValidSocketAuthentication(sessionId)) {
       throw new AccessDeniedException("STOMP 게스트 인증이 만료되었습니다.");
     }
+    // 기존 탭의 종료 처리가 대기 중이어도 새 연결·구독·메시지 전송은 허용하지 않는다.
+    if ((type == SimpMessageType.CONNECT || type == SimpMessageType.SUBSCRIBE || type == SimpMessageType.MESSAGE)
+        && restrictions.isFullServiceRestricted(guestId)) {
+      throw new AccessDeniedException(ErrorCode.FULL_SERVICE_RESTRICTED.getMessage());
+    }
     if (type == SimpMessageType.CONNECT) {
       return message;
     }
@@ -405,9 +439,9 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       if (sessions == null) {
         return null;
       }
-      // 자료 삭제로 닫힌 소켓은 유예를 생략한다. IP 차단으로 닫힌 마지막 탭에는 일반 단절 처리를 적용한다.
+      // 삭제와 전체 제한은 각각의 커밋 후 처리에서 상태를 다룬다. IP 차단은 일반 단절을 적용한다.
       SessionActivity closing = sessions.get(sessionId);
-      if (closing != null && closing.attributes().getAttribute(REVOKED_ATTRIBUTE) == SocketRevocation.GUEST_DELETED) {
+      if (closing != null && closing.skipsDisconnectRecovery()) {
         sessions.remove(sessionId);
         return sessions.isEmpty() ? null : sessions;
       }
@@ -425,7 +459,7 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     var iterator = sessions.values().iterator();
     while (iterator.hasNext()) {
       SessionActivity activity = iterator.next();
-      if (activity.attributes().getAttribute(REVOKED_ATTRIBUTE) == SocketRevocation.GUEST_DELETED) {
+      if (activity.skipsDisconnectRecovery()) {
         iterator.remove();
         continue;
       }
@@ -461,6 +495,11 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       return attributes.getAttribute(REVOKED_ATTRIBUTE) == null
           && now.isBefore(lastSignalAt.plus(INACTIVITY_TIMEOUT));
     }
+
+    boolean skipsDisconnectRecovery() {
+      Object revocation = attributes.getAttribute(REVOKED_ATTRIBUTE);
+      return revocation == SocketRevocation.GUEST_DELETED || revocation == SocketRevocation.FULL_SERVICE_RESTRICTED;
+    }
   }
 
   private record SocketAuthentication(long guestId, Instant expiresAt) {
@@ -468,6 +507,7 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
 
   private enum SocketRevocation {
     GUEST_DELETED,
+    FULL_SERVICE_RESTRICTED,
     IP_BLOCKED
   }
 }

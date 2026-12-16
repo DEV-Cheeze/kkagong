@@ -22,6 +22,7 @@ import static org.mockito.Mockito.verify;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import java.lang.reflect.Type;
+import java.net.HttpCookie;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -124,6 +125,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.WebSocketSession;
@@ -155,6 +157,7 @@ class RoomStompIntegrationTest {
   private static final String TIMER_URL = "/api/v1/timer";
   private static final String TODOS_URL = "/api/v1/todos";
   private static final String FOCUS_SUMMARY_URL = "/api/v1/guests/me/focus-summary";
+  private static final String INQUIRIES_URL = "/api/v1/inquiries";
   private static final Instant NOW = Instant.parse("2026-12-07T00:00:00Z");
   private static final LocalDate SEOUL_TODAY = LocalDate.ofInstant(NOW, ZoneId.of("Asia/Seoul"));
 
@@ -2129,6 +2132,191 @@ class RoomStompIntegrationTest {
   }
 
   @Test
+  void pausesAndSettlesFullServiceRestrictionAtCommitAndClosesBothTabs() throws Exception {
+    StompSession viewer = joinRoom(signUp("전체제한관찰")).session;
+    GuestSession guest = signUp("전체제한대상");
+    StompSession firstTab = joinRoom(guest).session;
+    StompSession secondTab = openSession(guest);
+    awaitConnectedTabs(guest, 2);
+    RoomParticipant seat = roomManager.findParticipation(guest.guestId()).orElseThrow();
+    long roomId = seat.roomId();
+    BlockingQueue<SessionDisconnectEvent> closures = observeHandledDisconnects(guest);
+    BlockingQueue<Runnable> endCallbacks = new LinkedBlockingQueue<>();
+    ScheduledFuture<?> reservation = holdInitialFocusEnd(endCallbacks);
+    TimerState running = startFocus(guest);
+    Runnable oldEnd = endCallbacks.poll();
+    assertThat(oldEnd).isNotNull();
+    JsonFrames viewerEvents = subscribeToRoom(viewer, roomId);
+    subscribeToRoom(firstTab, roomId);
+    subscribeToRoom(secondTab, roomId);
+
+    Instant appliedAt = NOW.plusSeconds(15);
+    Instant committedAt = NOW.plusSeconds(45);
+    Instant expiresAt = NOW.plus(Duration.ofHours(1));
+    doReturn(appliedAt).when(roomTestClock).instant();
+    TimerState alreadySettled = focusSettlementService.settle(guest.guestId(), appliedAt).orElseThrow();
+    OperatorAccount admin = createSanctionAdmin();
+    TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+    Runnable assertBeforeCommit = () -> {
+      assertThat(timerStore.find(guest.guestId())).contains(alreadySettled);
+      assertThat(visitStore.findVisitByGuestId(guest.guestId())).isEqualTo(15_000L);
+      assertThat(roomManager.findParticipation(guest.guestId())).contains(seat);
+      assertThat(roomSubscriptionCount(roomId)).isEqualTo(3);
+      verify(reservation, never()).cancel(false);
+    };
+
+    transaction.executeWithoutResult(status -> {
+      applySanction(guest, admin, GuestSanctionType.FULL_SERVICE_RESTRICTION, expiresAt);
+      assertBeforeCommit.run();
+      status.setRollbackOnly();
+    });
+    assertBeforeCommit.run();
+    assertThat(getData(TIMER_URL, guest).path("status").asString()).isEqualTo("RUNNING");
+
+    transaction.executeWithoutResult(status -> {
+      var applied = applySanction(guest, admin, GuestSanctionType.FULL_SERVICE_RESTRICTION, expiresAt);
+      assertThat(applied.appliedAt()).isEqualTo(appliedAt);
+      assertBeforeCommit.run();
+      // 제재 저장 시각과 실제 커밋 확인 시각을 다르게 두어 정산 경계를 검증한다.
+      doReturn(committedAt).when(roomTestClock).instant();
+    });
+
+    TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
+    DailyFocusId focusId = new DailyFocusId(guest.guestId(), SEOUL_TODAY);
+    assertThat(paused.status()).isEqualTo(TimerState.Status.PAUSED);
+    assertThat(paused.intervalId()).isEqualTo(running.intervalId());
+    assertThat(paused.pausedRemainingMs()).isEqualTo(Duration.between(committedAt, running.endsAt()).toMillis());
+    assertThat(visitStore.findVisitByGuestId(guest.guestId())).isEqualTo(45_000L);
+    assertThat(visitStore.findDailyFocusByKey(focusId)).isEqualTo(45_000L);
+    verify(reservation).cancel(false);
+
+    await("전체 제한 커밋 후 두 탭 종료").atMost(5, SECONDS).untilAsserted(() -> {
+      assertThat(firstTab.isConnected()).isFalse();
+      assertThat(secondTab.isConnected()).isFalse();
+      assertThat(closures.stream().map(SessionDisconnectEvent::getSessionId).distinct().toList()).hasSize(2);
+    });
+    assertThat(closures).allSatisfy(event ->
+        assertThat(event.getCloseStatus().getCode()).isEqualTo(CloseStatus.POLICY_VIOLATION.getCode()));
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+    assertThat(roomSubscriptionCount(roomId)).isOne();
+    JsonNode left = viewerEvents.next("전체 제한 커밋 후 방 퇴장 통지");
+    assertThat(left.path("type").asString()).isEqualTo("ROOM_MEMBER_LEFT");
+    assertThat(left.path("data").path("participationId").asString()).isEqualTo(seat.participationId().toString());
+
+    for (String path : List.of(TIMER_URL, TODOS_URL, FOCUS_SUMMARY_URL, roomStateUrl(roomId))) {
+      assertFullServiceRestricted(send("GET", path, null, guest), expiresAt);
+    }
+    assertFullServiceRestricted(send("POST", TIMER_URL + "/actions", """
+        {"action":"RESUME","intervalId":"%s"}
+        """.formatted(running.intervalId()), guest), expiresAt);
+    HttpResponse<String> revisit = send("POST", "/api/v1/guests/me", null, guest);
+    assertFullServiceRestricted(revisit, expiresAt);
+    assertThat(revisit.headers().firstValue(HttpHeaders.SET_COOKIE)).isEmpty();
+    assertFullServiceStompHandshakeDenied(guest);
+
+    // 취소 전에 실행 큐에 들어간 예약과 다음 정산이 뒤늦게 도착해도 누적이 늘지 않는다.
+    Instant afterOldEnd = running.endsAt().plusMillis(1);
+    doReturn(afterOldEnd).when(roomTestClock).instant();
+    oldEnd.run();
+    focusSettlementService.settle(guest.guestId(), afterOldEnd);
+    assertThat(timerStore.find(guest.guestId())).contains(paused);
+    assertThat(visitStore.findVisitByGuestId(guest.guestId())).isEqualTo(45_000L);
+    assertThat(visitStore.findDailyFocusByKey(focusId)).isEqualTo(45_000L);
+    verify(reservation, times(1)).cancel(false);
+  }
+
+  @Test
+  void allowsOwnInquiryAndSelfDeletionDuringFullServiceRestriction() throws Exception {
+    GuestSession guest = signUp("전체제한문의");
+    GuestSession other = signUp("전체제한문의타인");
+    OperatorAccount admin = createSanctionAdmin();
+    var sanction = applySanction(guest, admin, GuestSanctionType.FULL_SERVICE_RESTRICTION, null);
+    assertFullServiceRestricted(send("GET", TIMER_URL, null, guest), null);
+
+    long inquiryId = submitInquiry(guest);
+    long otherInquiryId = submitInquiry(other);
+    String answer = "공동 카페 이용 제한을 확인했습니다.";
+    assertThat(jdbcTemplate.update("""
+        update inquiry
+        set status = 'ANSWERED', public_answer = ?, assignee_operator_id = ?, assigned_at = ?, answered_at = ?
+        where id = ?
+        """, answer, admin.getOperatorId(), NOW.atOffset(ZoneOffset.UTC), NOW.atOffset(ZoneOffset.UTC), inquiryId))
+        .isOne();
+    JsonNode list = getData(INQUIRIES_URL, guest).path("inquiries");
+    assertThat(list.size()).isOne();
+    assertThat(list.path(0).path("inquiryId").asLong()).isEqualTo(inquiryId);
+    JsonNode detail = getData(INQUIRIES_URL + "/" + inquiryId, guest);
+    assertThat(detail.path("status").asString()).isEqualTo("ANSWERED");
+    assertThat(detail.path("publicAnswer").asString()).isEqualTo(answer);
+    assertThat(detail.path("answeredAt").asString()).isEqualTo(NOW.toString());
+    assertThat(send("GET", INQUIRIES_URL + "/" + otherInquiryId, null, guest).statusCode()).isEqualTo(404);
+    assertThat(send("GET", INQUIRIES_URL + "/" + inquiryId, null, null).statusCode()).isEqualTo(401);
+
+    // Hibernate가 만든 H2 제약에 V2·V22·V25의 삭제 규칙을 적용해 실제 삭제 요청을 실행한다.
+    setH2GuestDeleteRule("guest_setting", "CASCADE");
+    setH2GuestDeleteRule("inquiry", "SET NULL");
+    setH2GuestDeleteRule("guest_sanction", "SET NULL");
+    assertThat(send("DELETE", "/api/v1/guests/me", null, null).statusCode()).isEqualTo(401);
+    HttpResponse<String> deletion = send("DELETE", "/api/v1/guests/me", null, guest);
+    assertNoContent(deletion);
+    HttpCookie expiredCookie = HttpCookie.parse(deletion.headers().firstValue(HttpHeaders.SET_COOKIE)
+        .orElseThrow()).getFirst();
+    assertThat(expiredCookie.getName()).isEqualTo("guestId");
+    assertThat(expiredCookie.getValue()).isEmpty();
+    assertThat(expiredCookie.getMaxAge()).isZero();
+    assertThat(jdbcTemplate.queryForList("select guest_id from guest where guest_id in (?, ?)", Long.class,
+        guest.guestId(), other.guestId())).containsExactly(other.guestId());
+    assertThat(jdbcTemplate.queryForObject("select guest_id from inquiry where id = ?", Long.class, inquiryId))
+        .isNull();
+    assertThat(jdbcTemplate.queryForObject("select guest_id from guest_sanction where id = ?", Long.class,
+        sanction.sanctionId())).isNull();
+    assertThat(send("GET", INQUIRIES_URL + "/" + inquiryId, null, guest).statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  void resumesManuallyAtFullServiceRestrictionExpiryWhileSharedRoomRestrictionRemains() throws Exception {
+    GuestSession guest = signUp("전체제한만료");
+    RoomConnection tab = joinRoom(guest);
+    holdInitialFocusEnd(new LinkedBlockingQueue<>());
+    TimerState running = startFocus(guest);
+    OperatorAccount admin = createSanctionAdmin();
+    applySanction(guest, admin, GuestSanctionType.SHARED_ROOM_RESTRICTION, null);
+
+    Instant committedAt = NOW.plusSeconds(45);
+    // 일반 단절 보관 기한보다 오래 제한해도 제재로 일시정지한 구간은 보존돼야 한다.
+    Instant expiresAt = committedAt.plus(Duration.ofHours(25));
+    doReturn(committedAt).when(roomTestClock).instant();
+    applySanction(guest, admin, GuestSanctionType.FULL_SERVICE_RESTRICTION, expiresAt);
+    await("전체 제한 후 기존 탭 종료").atMost(5, SECONDS).until(() -> !tab.session.isConnected());
+
+    doReturn(expiresAt.minusNanos(1)).when(roomTestClock).instant();
+    assertFullServiceRestricted(send("GET", TIMER_URL, null, guest), expiresAt);
+    doReturn(expiresAt).when(roomTestClock).instant();
+    RoomConnection reconnected = connect(guest);
+    JsonNode timer = getData(TIMER_URL, guest);
+    long remainingMs = Duration.between(committedAt, running.endsAt()).toMillis();
+    assertThat(timer.path("status").asString()).isEqualTo("PAUSED");
+    assertThat(timer.path("intervalId").asString()).isEqualTo(running.intervalId().toString());
+    assertThat(timer.path("remainingMs").asLong()).isEqualTo(remainingMs);
+    assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
+    assertSharedRoomJoinDenied(reconnected);
+    assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
+
+    HttpResponse<String> resume = send("POST", TIMER_URL + "/actions", """
+        {"action":"RESUME","intervalId":"%s"}
+        """.formatted(running.intervalId()), guest);
+    assertThat(resume.statusCode()).isEqualTo(200);
+    TimerState resumed = timerStore.find(guest.guestId()).orElseThrow();
+    assertThat(resumed.status()).isEqualTo(TimerState.Status.RUNNING);
+    assertThat(resumed.intervalId()).isEqualTo(running.intervalId());
+    assertThat(resumed.runningSince()).isEqualTo(expiresAt);
+    assertThat(resumed.endsAt()).isEqualTo(expiresAt.plusMillis(remainingMs));
+    assertThat(getData(TODOS_URL, guest).path("todos").isArray()).isTrue();
+    awaitSubscriptionProbe(reconnected.session);
+    assertSharedRoomJoinDenied(reconnected);
+  }
+
+  @Test
   void publishesRoomJoinAndLeaveOncePerSubscribedTab() throws Exception {
     GuestSession observer = signUp("입퇴장관찰자");
     GuestSession visitor = signUp("입퇴장참여자");
@@ -2259,6 +2447,69 @@ class RoomStompIntegrationTest {
     JsonNode denied = tab.nextResult();
     assertThat(denied.path("code").asInt()).isEqualTo(403);
     assertThat(denied.path("message").asString()).isEqualTo(ErrorCode.SHARED_ROOM_RESTRICTED.getMessage());
+  }
+
+  private void assertFullServiceRestricted(HttpResponse<String> response, Instant expiresAt) {
+    assertThat(response.statusCode()).as("%s %s", response.request().method(), response.uri()).isEqualTo(403);
+    JsonNode notice = objectMapper.readTree(response.body()).path("data");
+    assertThat(notice.path("reasonCode").asString()).isEqualTo(ErrorCode.FULL_SERVICE_RESTRICTED.name());
+    if (expiresAt == null) {
+      assertThat(notice.path("expiresAt").isNull()).isTrue();
+    } else {
+      assertThat(notice.path("expiresAt").asString()).isEqualTo(expiresAt.toString());
+    }
+  }
+
+  private void assertFullServiceStompHandshakeDenied(GuestSession guest) {
+    var rejected = http.newWebSocketBuilder().subprotocols("v12.stomp")
+        .header(HttpHeaders.COOKIE, guest.cookie())
+        .buildAsync(URI.create("ws://localhost:" + port + "/ws-stomp"), new WebSocket.Listener() {})
+        .thenAccept(WebSocket::abort);
+    assertThatThrownBy(() -> rejected.get(5, SECONDS))
+        .hasCauseInstanceOf(WebSocketHandshakeException.class)
+        .satisfies(error -> assertThat(
+            ((WebSocketHandshakeException) error.getCause()).getResponse().statusCode()).isEqualTo(403));
+  }
+
+  private long submitInquiry(GuestSession guest) throws Exception {
+    String boundary = "inquiry-" + UUID.randomUUID();
+    String body = """
+        --%s
+        Content-Disposition: form-data; name="title"
+
+        Service access
+        --%s
+        Content-Disposition: form-data; name="body"
+
+        Please check my restriction.
+        --%s--
+        """.formatted(boundary, boundary, boundary).replace("\n", "\r\n");
+    HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + INQUIRIES_URL))
+        .timeout(Duration.ofSeconds(10))
+        .header(HttpHeaders.COOKIE, guest.cookie())
+        .header(HttpHeaders.CONTENT_TYPE, "multipart/form-data; boundary=" + boundary)
+        .POST(HttpRequest.BodyPublishers.ofString(body))
+        .build();
+    HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+    assertThat(response.statusCode()).isEqualTo(201);
+    JsonNode data = objectMapper.readTree(response.body()).path("data");
+    assertThat(data.path("status").asString()).isEqualTo("RECEIVED");
+    return data.path("inquiryId").asLong();
+  }
+
+  private void setH2GuestDeleteRule(String table, String rule) {
+    String constraint = jdbcTemplate.queryForObject("""
+        select t.constraint_name
+        from information_schema.table_constraints t
+        join information_schema.key_column_usage k
+          on k.constraint_schema = t.constraint_schema and k.constraint_name = t.constraint_name
+        where t.table_schema = current_schema and lower(t.table_name) = ? and lower(k.column_name) = 'guest_id'
+          and t.constraint_type = 'FOREIGN KEY'
+        """, String.class, table);
+    jdbcTemplate.execute("alter table %s drop constraint \"%s\"".formatted(table, constraint));
+    jdbcTemplate.execute("""
+        alter table %s add constraint "%s" foreign key (guest_id) references guest(guest_id) on delete %s
+        """.formatted(table, constraint, rule));
   }
 
   private int roomSubscriptionCount(long roomId) {

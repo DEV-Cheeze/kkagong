@@ -1,6 +1,7 @@
 package kkagong.be.domain.sanction.repository;
 
 import java.time.OffsetDateTime;
+import java.util.Optional;
 import kkagong.be.domain.sanction.entity.GuestSanction;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -21,4 +22,19 @@ public interface GuestSanctionRepository extends JpaRepository<GuestSanction, Lo
       )
       """, nativeQuery = true)
   boolean hasActiveSharedRoomRestriction(@Param("guestId") long guestId, @Param("now") OffsetDateTime now);
+
+  // 중첩된 전체 제한 중 가장 늦게 끝나는 제한을 안내한다. 무기한 제한이 있으면 이를 우선한다.
+  @Query(value = """
+      SELECT *
+      FROM guest_sanction
+      WHERE guest_id = :guestId
+        AND type = 'FULL_SERVICE_RESTRICTION'
+        AND applied_at <= :now
+        AND released_at IS NULL
+        AND (expires_at IS NULL OR expires_at > :now)
+      ORDER BY expires_at DESC NULLS FIRST, id DESC
+      LIMIT 1
+      """, nativeQuery = true)
+  Optional<GuestSanction> findActiveFullServiceRestriction(@Param("guestId") long guestId,
+      @Param("now") OffsetDateTime now);
 }

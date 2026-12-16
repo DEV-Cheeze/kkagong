@@ -40,6 +40,7 @@ import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.domain.timer.entity.TimerSettings;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.domain.timer.entity.TimerState.Phase;
@@ -434,7 +435,8 @@ class FocusSettlementSchedulerTest {
         new TaskService(timerStore, clock, publisher, settings, taskManager, settlementService,
             sessionRegistry);
     TimerService timerService =
-        new TimerService(timerStore, taskManager, clock, taskService, publisher, settlementService);
+        new TimerService(timerStore, taskManager, clock, taskService, publisher, settlementService,
+            mock(GuestRestrictionService.class));
 
     CountDownLatch saveWaiting = new CountDownLatch(1);
     CountDownLatch failSave = new CountDownLatch(1);

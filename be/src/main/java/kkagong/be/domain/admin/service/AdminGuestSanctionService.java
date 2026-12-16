@@ -16,6 +16,7 @@ import kkagong.be.domain.report.repository.ReportRepository;
 import kkagong.be.domain.sanction.entity.GuestSanction;
 import kkagong.be.domain.sanction.entity.GuestSanctionAudit;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
+import kkagong.be.domain.sanction.event.FullServiceRestrictionApplied;
 import kkagong.be.domain.sanction.event.RoomKickApplied;
 import kkagong.be.domain.sanction.event.SharedRoomRestrictionApplied;
 import kkagong.be.domain.sanction.repository.GuestSanctionAuditRepository;
@@ -90,11 +91,15 @@ public class AdminGuestSanctionService {
     sanctionAudits.save(new GuestSanctionAudit(sanction, operator.getOperatorId(), operator.getRole(),
         GuestSanctionAudit.Action.APPLY, request.reason(), appliedAt));
 
-    // 방에 영향을 주는 조치는 적용 감사까지 커밋된 뒤 집행한다.
-    if (sanction.getType() == GuestSanctionType.ROOM_KICK) {
-      events.publishEvent(new RoomKickApplied(guestId, sanction.getTargetParticipationId()));
-    } else if (sanction.getType() == GuestSanctionType.SHARED_ROOM_RESTRICTION) {
-      events.publishEvent(new SharedRoomRestrictionApplied(guestId));
+    // 좌석 반납과 타이머 일시정지는 적용 감사까지 커밋된 뒤 수행한다.
+    switch (sanction.getType()) {
+      case ROOM_KICK -> events.publishEvent(new RoomKickApplied(guestId, sanction.getTargetParticipationId()));
+      case SHARED_ROOM_RESTRICTION -> events.publishEvent(new SharedRoomRestrictionApplied(guestId));
+      case FULL_SERVICE_RESTRICTION ->
+          events.publishEvent(new FullServiceRestrictionApplied(guestId, sanction.getExpiresAt()));
+      case WARNING -> {
+        // 경고의 전달은 알림 처리에 연결한다.
+      }
     }
     return new AdminGuestSanctionResponse(sanction.getSanctionId(), guestId, request.reportId(),
         sanction.getType(), sanction.getAppliedAt(), sanction.getExpiresAt(), sanction.getTargetParticipationId());

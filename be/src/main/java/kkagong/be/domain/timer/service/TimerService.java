@@ -7,8 +7,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import kkagong.be.domain.guest.service.FocusSettlementService;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.domain.timer.dto.request.TimerActionRequest;
 import kkagong.be.domain.timer.dto.response.TimerInfoResponse;
 import kkagong.be.domain.timer.entity.TimerState;
@@ -36,6 +39,7 @@ public class TimerService {
   private final TaskService taskService;
   private final TimerStatePublisher publisher;
   private final FocusSettlementService focusSettlementService;
+  private final GuestRestrictionService restrictions;
 
   public void action(Long guestId, TimerActionRequest request){
     TimerAction action = request.action();
@@ -56,7 +60,7 @@ public class TimerService {
     UUID newIntervalId = UUID.randomUUID();
     AtomicBoolean intervalExpired = new AtomicBoolean();
 
-    inMemoryTimerStore.update(guestId, current -> {
+    updateFromGuestRequest(guestId, current -> {
       TimerState state = current.orElseGet(() -> taskService.readyFocus(guestId, 0));
 
       // 늦은 조작보다 현재 구간의 자연 종료를 먼저 반영한다.
@@ -102,7 +106,7 @@ public class TimerService {
     AtomicBoolean pausedNow = new AtomicBoolean();
     AtomicBoolean intervalExpired = new AtomicBoolean();
 
-    inMemoryTimerStore.update(guestId, current -> {
+    updateFromGuestRequest(guestId, current -> {
       TimerState state = current.orElseThrow(() -> new ErrorException(ErrorCode.TIMER_INTERVAL_MISMATCH));
       if (state.isDue(now)) {
         intervalExpired.set(true);
@@ -140,15 +144,9 @@ public class TimerService {
 
     // 기존 타이머의 게스트 락 안에서 처리해 종료 예약이나 수동 조작이 사이에 끼어들지 않게 한다.
     inMemoryTimerStore.updateIfPresent(guestId, current -> {
-      TimerState state = completeExpiredIntervals(guestId, current, disconnectedAt);
-      changed.set(state != current);
-
-      // 자동 전환으로 실행을 시작한 구간도 단절 시각에서 멈춘다. 대기·일시정지 상태는 그대로 쓴다.
-      if (state.status() == Status.RUNNING) {
-        changed.set(true);
-        return pauseRunningTimer(guestId, state, disconnectedAt);
-      }
-      return state;
+      TimerState paused = pauseAt(guestId, current, disconnectedAt);
+      changed.set(paused != current);
+      return paused;
     }, updated -> {
       // 좌석·방문 유예와 별개로 단절 시각부터 기존 타이머를 보관한다.
       inMemoryTimerStore.retainForRecovery(guestId, disconnectedAt.plus(TIMER_RECOVERY_WINDOW));
@@ -168,6 +166,18 @@ public class TimerService {
   public void recoverOnFirstConnection(FirstGuestSessionConnected event) {
     // 기한 안에 복구한 PAUSED 상태는 그대로 두고 사용자의 RESUME 요청을 기다린다.
     inMemoryTimerStore.recoverOnReconnect(event.guestId());
+  }
+
+  public void pauseForFullServiceRestriction(long guestId, Instant committedAt) {
+    // 단절 복구 기한과 별개로 잔여시간을 보존한다. 이용이 다시 허용되면 같은 구간을 수동으로 재개한다.
+    inMemoryTimerStore.updateIfPresent(guestId, current -> pauseAt(guestId, current, committedAt),
+        updated -> taskManager.cancelEndTask(guestId));
+  }
+
+  private TimerState pauseAt(long guestId, TimerState current, Instant pausedAt) {
+    // 이미 끝난 구간을 먼저 반영한다. 자동 전환으로 시작한 구간도 같은 기준 시각에 멈춘다.
+    TimerState state = completeExpiredIntervals(guestId, current, pausedAt);
+    return state.status() == Status.RUNNING ? pauseRunningTimer(guestId, state, pausedAt) : state;
   }
 
   private TimerState pauseRunningTimer(Long guestId, TimerState state, Instant pausedAt) {
@@ -195,7 +205,7 @@ public class TimerService {
 
     Instant now = taskService.checkSessionInactivity(guestId);
     AtomicBoolean intervalExpired = new AtomicBoolean();
-    inMemoryTimerStore.update(guestId, current -> {
+    updateFromGuestRequest(guestId, current -> {
       TimerState state = current.orElseThrow(() -> new ErrorException(ErrorCode.TIMER_INTERVAL_MISMATCH));
       if (state.isDue(now)) {
         intervalExpired.set(true);
@@ -238,7 +248,7 @@ public class TimerService {
 
     Instant now = taskService.checkSessionInactivity(guestId);
     AtomicBoolean intervalExpired = new AtomicBoolean();
-    inMemoryTimerStore.update(guestId, current -> {
+    updateFromGuestRequest(guestId, current -> {
       TimerState state = current.orElseThrow(
           () -> new ErrorException(ErrorCode.TIMER_INTERVAL_MISMATCH));
       if (state.isDue(now)) {
@@ -320,7 +330,7 @@ public class TimerService {
     Instant now = taskService.checkSessionInactivity(guestId);
     AtomicBoolean intervalExpired = new AtomicBoolean();
 
-    inMemoryTimerStore.update(guestId, current -> {
+    updateFromGuestRequest(guestId, current -> {
       TimerState state = current.orElseThrow(
           () -> new ErrorException(ErrorCode.TIMER_INTERVAL_MISMATCH));
       // 종료 시각에 도달했다면 기존 구간의 자연 종료를 먼저 저장한다.
@@ -348,6 +358,17 @@ public class TimerService {
       rejectExpiredAction(guestId, updated, intervalExpired.get());
       taskService.publishRunning(guestId, updated, updated.runningSince());
     });
+  }
+
+  private void updateFromGuestRequest(Long guestId, Function<Optional<TimerState>, TimerState> change,
+      Consumer<TimerState> afterSave) {
+    inMemoryTimerStore.update(guestId, current -> {
+      // HTTP 인증 뒤 타이머 락을 기다리는 사이 전체 제한이 커밋됐을 수 있다.
+      if (restrictions.isFullServiceRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.FULL_SERVICE_RESTRICTED);
+      }
+      return change.apply(current);
+    }, afterSave);
   }
 
   private void rejectExpiredAction(Long guestId, TimerState next, boolean intervalExpired) {

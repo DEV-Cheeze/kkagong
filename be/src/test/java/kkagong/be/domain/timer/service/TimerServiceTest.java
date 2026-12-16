@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
 import kkagong.be.domain.guest.service.FocusSettlementService;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.domain.timer.entity.TimerDurations;
 import kkagong.be.domain.timer.dto.response.TimerNext;
 import kkagong.be.domain.timer.entity.TimerSettings;
@@ -52,7 +53,8 @@ class TimerServiceTest {
       new TaskService(store, clock, publisher, guestSettingRepository, taskManager,
           focusSettlementService, mock(GuestStompSessionRegistry.class));
   private final TimerService service =
-      new TimerService(store, taskManager, clock, taskService, publisher, focusSettlementService);
+      new TimerService(store, taskManager, clock, taskService, publisher, focusSettlementService,
+          mock(GuestRestrictionService.class));
 
   @BeforeEach
   void useDefaultTimerSettings() {

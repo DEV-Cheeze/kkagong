@@ -20,7 +20,7 @@ import kkagong.be.domain.room.event.GuestProfileChanged;
 import kkagong.be.domain.room.repository.RoomStateRepository;
 import kkagong.be.domain.sanction.event.RoomKickApplied;
 import kkagong.be.domain.sanction.event.SharedRoomRestrictionApplied;
-import kkagong.be.domain.sanction.service.SharedRoomRestrictionService;
+import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -50,13 +50,16 @@ public class RoomService {
   private final SimpMessagingTemplate messagingTemplate;
   private final GuestStompSessionRegistry sessions;
   private final RoomSubscriptionInterceptor roomSubscriptions;
-  private final SharedRoomRestrictionService sharedRoomRestrictions;
+  private final GuestRestrictionService restrictions;
   private final Clock clock;
 
   public RoomInfoResponse joinRoom(long guestId) {
-    synchronized (sharedRoomRestrictions.lockFor(guestId)) {
+    synchronized (restrictions.lockFor(guestId)) {
       // 커밋 후 반납과 순서를 맞추되, 제한 조회 중에는 방 전체 락을 잡지 않는다.
-      if (sharedRoomRestrictions.isActive(guestId)) {
+      if (restrictions.isFullServiceRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.FULL_SERVICE_RESTRICTED);
+      }
+      if (restrictions.isSharedRoomRestricted(guestId)) {
         throw new ErrorException(ErrorCode.SHARED_ROOM_RESTRICTED);
       }
       // 배정 저장과 통지 발행을 같은 락으로 묶어 반납 통지와 순서가 뒤바뀌는 일을 막는다.
@@ -115,13 +118,17 @@ public class RoomService {
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   public void onSharedRoomRestrictionApplied(SharedRoomRestrictionApplied event) {
     long guestId = event.guestId();
-    synchronized (sharedRoomRestrictions.lockFor(guestId)) {
+    synchronized (restrictions.lockFor(guestId)) {
       // 처리가 지연됐다면 제한이 여전히 유효한지 확인하고, 만료·해제 뒤의 배정을 보호한다.
-      if (sharedRoomRestrictions.isActive(guestId)) {
-        synchronized (roomManager) {
-          roomManager.findParticipation(guestId).ifPresent(this::leaveRoomAndRemoveSubscriptions);
-        }
+      if (restrictions.isSharedRoomRestricted(guestId)) {
+        removeCurrentRoomAccess(guestId);
       }
+    }
+  }
+
+  public void removeCurrentRoomAccess(long guestId) {
+    synchronized (roomManager) {
+      roomManager.findParticipation(guestId).ifPresent(this::leaveRoomAndRemoveSubscriptions);
     }
   }
 

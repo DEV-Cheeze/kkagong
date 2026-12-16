@@ -55,6 +55,7 @@ public enum ErrorCode {
   ROOM_CAPACITY_REACHED(HttpStatus.CONFLICT, "공동 좌석이 가득 찼습니다. 개인 모드로 계속하거나 잠시 후 다시 시도해 주세요."),
   ROOM_ACCESS_DENIED(HttpStatus.FORBIDDEN, "현재 참여 중인 방만 조회할 수 있습니다."),
   SHARED_ROOM_RESTRICTED(HttpStatus.FORBIDDEN, "공동 카페 이용이 제한되었습니다."),
+  FULL_SERVICE_RESTRICTED(HttpStatus.FORBIDDEN, "운영 정책에 따라 서비스 이용이 제한되었습니다."),
   TODO_LOCK_TIMEOUT(HttpStatus.CONFLICT, "다른 할 일 변경을 처리 중입니다. 잠시 후 다시 시도해 주세요."),
   TODO_DAILY_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "하루에 미완료 할 일을 최대 30개까지 등록할 수 있습니다."),
   TODO_DETAILS_CONFLICT(HttpStatus.CONFLICT, "다른 탭에서 할 일을 먼저 수정했습니다. 최신 내용을 확인한 뒤 다시 저장해 주세요."),
