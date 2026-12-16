@@ -37,6 +37,7 @@ public class SecurityConfig {
   private static final String INQUIRY_ATTACHMENT_PATH = "/api/v1/inquiries/{inquiryId}/attachments/{attachmentId}";
   private static final String NOTICES_PATH = "/api/v1/notices";
   private static final String NOTICE_PATH = NOTICES_PATH + "/{noticeId}";
+  private static final String NOTICE_LIKE_PATH = NOTICE_PATH + "/like";
 
   private final AuthService authService;
 
@@ -89,6 +90,9 @@ public class SecurityConfig {
             // 공지 읽기는 쿠키 없이 허용하되 게스트 인증과 기존 IP 차단·서비스 제한 필터를 거친다.
             .requestMatchers(HttpMethod.GET, NOTICES_PATH, NOTICE_PATH).permitAll()
             .requestMatchers(HttpMethod.HEAD, NOTICES_PATH, NOTICE_PATH).permitAll()
+            // 좋아요 등록·취소에는 기존 접근 제한과 게스트 쿠키 인증을 모두 적용한다.
+            .requestMatchers(HttpMethod.PUT, NOTICE_LIKE_PATH).authenticated()
+            .requestMatchers(HttpMethod.DELETE, NOTICE_LIKE_PATH).authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()

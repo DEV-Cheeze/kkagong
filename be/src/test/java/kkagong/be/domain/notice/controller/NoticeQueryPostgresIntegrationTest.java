@@ -1,8 +1,10 @@
 package kkagong.be.domain.notice.controller;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -12,6 +14,9 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
@@ -26,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.ActiveProfiles;
@@ -54,6 +60,7 @@ class NoticeQueryPostgresIntegrationTest {
   private static final String SCHEMA = "notice_query_" + UUID.randomUUID().toString().replace("-", "");
   private static final String PATH = "/api/v1/notices";
   private static final String DETAIL_PATH = PATH + "/{noticeId}";
+  private static final String LIKE_PATH = DETAIL_PATH + "/like";
   private static final String BLOCKED_IP = "192.0.2.31";
   private static final String TITLE = "운영 공지";
   private static final String BODY = "서비스 이용에 참고해 주세요.";
@@ -164,8 +171,8 @@ class NoticeQueryPostgresIntegrationTest {
     insertLike(noticeId, likedGuest.guestId());
     insertLike(noticeId, signUp("두 번째 좋아요 독자").guestId());
 
-    assertLikeState(noticeId, likedGuest, true);
-    assertLikeState(noticeId, anotherGuest, false);
+    assertLikeState(noticeId, likedGuest, 2, true);
+    assertLikeState(noticeId, anotherGuest, 2, false);
   }
 
   @Test
@@ -189,10 +196,7 @@ class NoticeQueryPostgresIntegrationTest {
   void blocksNoticeReadsFromBlockedIpWithAndWithoutCookie() throws Exception {
     long noticeId = insertNotice(TITLE, NoticeStatus.PUBLISHED, PUBLISHED_AT);
     var guest = signUp("차단 IP 독자");
-    transaction().executeWithoutResult(ignored -> jdbc.update("""
-        INSERT INTO ip_block (ip_address, started_at, expires_at)
-        VALUES (CAST(? AS inet), CURRENT_TIMESTAMP - INTERVAL '1 minute', CURRENT_TIMESTAMP + INTERVAL '1 hour')
-        """, BLOCKED_IP));
+    blockTestIp();
 
     for (String path : List.of(PATH, PATH + "/" + noticeId)) {
       mvc.perform(get(path).with(fromAddress(BLOCKED_IP))).andExpect(status().isForbidden())
@@ -203,12 +207,133 @@ class NoticeQueryPostgresIntegrationTest {
     }
   }
 
-  private void assertLikeState(long noticeId, GuestSession guest, boolean liked) throws Exception {
+  @Test
+  @DisplayName("같은 쿠키로 좋아요 등록·취소를 반복해도 전체 수는 한 번씩만 바뀐다")
+  void repeatsLikeAndUnlikeWithoutAffectingAnotherGuest() throws Exception {
+    long noticeId = insertNotice(TITLE, NoticeStatus.PUBLISHED, PUBLISHED_AT);
+    var guest = signUp("좋아요 독자");
+    var other = signUp("다른 독자");
+    insertLike(noticeId, other.guestId());
+
+    assertLikeChange(HttpMethod.PUT, noticeId, guest, 2, true);
+    assertLikeChange(HttpMethod.PUT, noticeId, guest, 2, true);
+    assertThat(likeOwners(noticeId)).containsExactlyInAnyOrder(guest.guestId(), other.guestId());
+    assertLikeState(noticeId, guest, 2, true);
+
+    assertLikeChange(HttpMethod.DELETE, noticeId, guest, 1, false);
+    assertLikeChange(HttpMethod.DELETE, noticeId, guest, 1, false);
+    assertThat(likeOwners(noticeId)).containsExactly(other.guestId());
+    assertLikeState(noticeId, guest, 1, false);
+    assertLikeState(noticeId, other, 1, true);
+  }
+
+  @Test
+  @DisplayName("같은 게스트의 두 탭에서 동시에 등록·취소해도 전체 수는 한 번씩만 바뀐다")
+  void appliesConcurrentLikesAndUnlikesOnlyOnce() throws Exception {
+    long noticeId = insertNotice(TITLE, NoticeStatus.PUBLISHED, PUBLISHED_AT);
+    var guest = signUp("두 탭 독자");
+    var other = signUp("다른 독자");
+    insertLike(noticeId, other.guestId());
+
+    assertConcurrentLikeChanges(HttpMethod.PUT, noticeId, guest, 2, true);
+    assertThat(likeOwners(noticeId)).containsExactlyInAnyOrder(guest.guestId(), other.guestId());
+    assertLikeState(noticeId, guest, 2, true);
+
+    assertConcurrentLikeChanges(HttpMethod.DELETE, noticeId, guest, 1, false);
+    assertThat(likeOwners(noticeId)).containsExactly(other.guestId());
+    assertLikeState(noticeId, guest, 1, false);
+    assertLikeState(noticeId, other, 1, true);
+  }
+
+  @Test
+  @DisplayName("좋아요 등록·취소는 유효한 게스트 쿠키와 게시 상태를 요구한다")
+  void requiresValidCookieAndPublishedNoticeForLikes() throws Exception {
+    long noticeId = insertNotice(TITLE, NoticeStatus.PUBLISHED, PUBLISHED_AT);
+    long draftId = insertNotice("게시 전 초안", NoticeStatus.DRAFT, null);
+    long unpublishedId = insertNotice("게시를 내린 공지", NoticeStatus.DRAFT, PUBLISHED_AT);
+    var guest = signUp("공지 독자");
+    insertLike(unpublishedId, guest.guestId());
+
+    for (HttpMethod method : List.of(HttpMethod.PUT, HttpMethod.DELETE)) {
+      mvc.perform(request(method, LIKE_PATH, noticeId)).andExpect(status().isUnauthorized());
+      mvc.perform(request(method, LIKE_PATH, noticeId).cookie(new Cookie("guestId", "invalid")))
+          .andExpect(status().isUnauthorized());
+      for (long hiddenNoticeId : List.of(draftId, unpublishedId, Long.MAX_VALUE)) {
+        mvc.perform(request(method, LIKE_PATH, hiddenNoticeId).cookie(guest.cookie())).andExpect(status().isNotFound());
+      }
+    }
+
+    assertThat(likeOwners(noticeId)).isEmpty();
+    assertThat(likeOwners(draftId)).isEmpty();
+    assertThat(likeOwners(unpublishedId)).containsExactly(guest.guestId());
+  }
+
+  @Test
+  @DisplayName("전체 서비스 제한과 IP 차단은 좋아요 변경을 거부하고 공동 카페 제한은 허용한다")
+  void enforcesServiceRestrictionAndIpBlockOnLikes() throws Exception {
+    long noticeId = insertNotice(TITLE, NoticeStatus.PUBLISHED, PUBLISHED_AT);
+    var restricted = signUp("전체 제한 게스트");
+    var sharedRoomRestricted = signUp("공동 카페 제한 게스트");
+    var blocked = signUp("차단 IP 독자");
+    insertLike(noticeId, restricted.guestId());
+    insertRestriction(restricted.guestId(), GuestSanctionType.FULL_SERVICE_RESTRICTION);
+    insertRestriction(sharedRoomRestricted.guestId(), GuestSanctionType.SHARED_ROOM_RESTRICTION);
+    blockTestIp();
+
+    for (HttpMethod method : List.of(HttpMethod.PUT, HttpMethod.DELETE)) {
+      mvc.perform(request(method, LIKE_PATH, noticeId).cookie(restricted.cookie()))
+          .andExpect(status().isForbidden()).andExpect(jsonPath("$.data.reasonCode").value("FULL_SERVICE_RESTRICTED"));
+      mvc.perform(request(method, LIKE_PATH, noticeId).cookie(blocked.cookie()).with(fromAddress(BLOCKED_IP)))
+          .andExpect(status().isForbidden()).andExpect(jsonPath("$.data.reasonCode").value("IP_BLOCKED"));
+      assertThat(likeOwners(noticeId)).containsExactly(restricted.guestId());
+    }
+
+    assertLikeChange(HttpMethod.PUT, noticeId, sharedRoomRestricted, 2, true);
+    assertLikeChange(HttpMethod.DELETE, noticeId, sharedRoomRestricted, 1, false);
+    assertThat(likeOwners(noticeId)).containsExactly(restricted.guestId());
+  }
+
+  private void assertConcurrentLikeChanges(HttpMethod method, long noticeId, GuestSession guest,
+      int count, boolean liked) throws Exception {
+    var startTogether = new CyclicBarrier(2);
+    Callable<Void> tabRequest = () -> {
+      // 같은 쿠키를 가진 두 탭이 출발점에 모인 뒤 요청을 보낸다.
+      startTogether.await(5, SECONDS);
+      assertLikeChange(method, noticeId, guest, count, liked);
+      return null;
+    };
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      for (var result : executor.invokeAll(List.of(tabRequest, tabRequest), 10, SECONDS)) {
+        result.get();
+      }
+    }
+  }
+
+  private void assertLikeChange(HttpMethod method, long noticeId, GuestSession guest, int count, boolean liked)
+      throws Exception {
+    mvc.perform(request(method, LIKE_PATH, noticeId).cookie(guest.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.noticeId").value(noticeId))
+        .andExpect(jsonPath("$.data.likeCount").value(count))
+        .andExpect(jsonPath("$.data.likedByMe").value(liked));
+  }
+
+  private void assertLikeState(long noticeId, GuestSession guest, int count, boolean liked) throws Exception {
     mvc.perform(get(PATH).cookie(guest.cookie())).andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.notices[0].likeCount").value(2))
+        .andExpect(jsonPath("$.data.notices[0].likeCount").value(count))
         .andExpect(jsonPath("$.data.notices[0].likedByMe").value(liked));
     mvc.perform(get(DETAIL_PATH, noticeId).cookie(guest.cookie())).andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.likeCount").value(2)).andExpect(jsonPath("$.data.likedByMe").value(liked));
+        .andExpect(jsonPath("$.data.likeCount").value(count)).andExpect(jsonPath("$.data.likedByMe").value(liked));
+  }
+
+  private List<Long> likeOwners(long noticeId) {
+    return jdbc.queryForList("SELECT guest_id FROM notice_like WHERE notice_id = ?", Long.class, noticeId);
+  }
+
+  private void blockTestIp() {
+    transaction().executeWithoutResult(ignored -> jdbc.update("""
+        INSERT INTO ip_block (ip_address, started_at, expires_at)
+        VALUES (CAST(? AS inet), CURRENT_TIMESTAMP - INTERVAL '1 minute', CURRENT_TIMESTAMP + INTERVAL '1 hour')
+        """, BLOCKED_IP));
   }
 
   private long insertNotice(String title, NoticeStatus status, OffsetDateTime firstPublishedAt) {
