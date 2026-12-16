@@ -4,6 +4,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.notification.enums.GuestNotificationType;
 import kkagong.be.domain.notification.event.GuestNotificationRequested;
@@ -58,9 +60,14 @@ public class GuestSanctionReleaseNotifier {
         .filter(now::isBefore).orElse(now);
     pending.forEach(sanction -> sanction.observeManualRelease(observedAt));
 
-    // 이 사이 자체 기한에 도달한 조치는 자동 만료가 처리한다. 수동 해제는 남은 후보 중 가장 강한 조치를 본다.
-    pending.stream().filter(sanction -> sanction.getExpiresAt() == null || observedAt.isBefore(sanction.getExpiresAt()))
-        .findFirst().ifPresent(ended -> recordReleaseIfAccessImproves(guestId, ended, observedAt, false));
+    // 같은 시각의 수동 해제와 자동 만료를 함께 처리해 중간 이용 범위가 알림으로 남지 않게 한다.
+    var expired = markExpirationsChecked(guestId, observedAt);
+    var manuallyEnded = pending.stream()
+        .filter(sanction -> sanction.getExpiresAt() == null || observedAt.isBefore(sanction.getExpiresAt()));
+    Stream.concat(expired.stream(), manuallyEnded)
+        .reduce((first, second) -> GuestAccessScope.forSanction(first.getType())
+            .allowsMoreThan(GuestAccessScope.forSanction(second.getType())) ? second : first)
+        .ifPresent(ended -> recordReleaseIfAccessImproves(guestId, ended, observedAt));
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -71,22 +78,20 @@ public class GuestSanctionReleaseNotifier {
     }
     // 해제가 커밋되기 전에 대기한 배치도 커밋 확인 시각을 확정한 뒤 과거 만료 시점의 범위를 비교한다.
     observePendingManualReleasesUnderGuestLock(guestId);
-    var expired = sanctions.findUncheckedExpirations(guestId, expiresAt);
-    if (expired.isEmpty()) {
-      return;
-    }
-
     // 같은 시각의 만료를 한 번에 처리하고 가장 강한 제한 하나를 알림의 원본으로 삼는다.
-    expired.forEach(GuestSanction::markExpirationChecked);
-    recordReleaseIfAccessImproves(guestId, expired.getFirst(), expiresAt, true);
+    markExpirationsChecked(guestId, expiresAt).stream().findFirst()
+        .ifPresent(ended -> recordReleaseIfAccessImproves(guestId, ended, expiresAt));
   }
 
-  private void recordReleaseIfAccessImproves(long guestId, GuestSanction ended, Instant at, boolean expiration) {
-    // 늦게 실행된 만료 배치도 실제 만료 시각에 유효했던 제한을 기준으로 판단한다.
-    // 같은 시각의 수동 해제는 만료 다음에 비교해 해제 알림을 중복 발행하지 않는다.
-    Instant releaseCutoff = expiration ? at.minus(1, ChronoUnit.MICROS) : at;
-    var remaining = sanctions.findRemainingRestrictionTypes(guestId, ended.getSanctionId(),
-        at, releaseCutoff, STRONGEST_ONLY).stream().findFirst()
+  private List<GuestSanction> markExpirationsChecked(long guestId, Instant at) {
+    var expired = sanctions.findUncheckedExpirations(guestId, at);
+    expired.forEach(GuestSanction::markExpirationChecked);
+    return expired;
+  }
+
+  private void recordReleaseIfAccessImproves(long guestId, GuestSanction ended, Instant at) {
+    // 늦게 실행된 만료 배치도 해당 시각에 끝난 제한을 모두 제외한 뒤 이용 범위를 계산한다.
+    var remaining = sanctions.findRemainingRestrictionTypes(guestId, at, STRONGEST_ONLY).stream().findFirst()
         .map(GuestAccessScope::forSanction).orElse(GuestAccessScope.FULL_ACCESS);
     if (!remaining.allowsMoreThan(GuestAccessScope.forSanction(ended.getType()))) {
       return;

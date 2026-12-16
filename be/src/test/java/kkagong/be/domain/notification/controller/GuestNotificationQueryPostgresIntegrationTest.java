@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -223,6 +225,30 @@ class GuestNotificationQueryPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.notifications[1].readAt").value(NOW.toInstant().toString()));
     mvc.perform(get(UNREAD_PATH).cookie(guest.cookie()))
         .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(0));
+  }
+
+  @Test
+  @DisplayName("같은 쿠키로 재방문해도 최초 읽음 시각과 미확인 수가 유지된다")
+  void preservesReadStateAndUnreadCountAfterRevisit() throws Exception {
+    var guest = signUp("알림 재방문");
+    // 이전 방문의 읽음 시각을 준비해 재방문 시각으로 덮어쓰는 경우도 검출한다.
+    var firstReadAt = NOW.minusDays(1);
+    long readId = insertNotification(guest.id(), "REPORT_RECEIVED", 1, firstReadAt.minusMinutes(5), firstReadAt);
+    long unreadId = insertNotification(guest.id(), "REPORT_RECEIVED", 2, NOW.minusMinutes(5), null);
+    mvc.perform(get(UNREAD_PATH).secure(true).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(1));
+
+    mvc.perform(post("/api/v1/guests/me").secure(true).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andExpect(cookie().value(guest.cookie().getName(), guest.cookie().getValue()));
+
+    mvc.perform(get(PATH).secure(true).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.notifications.length()").value(2))
+        .andExpect(jsonPath("$.data.notifications[0].notificationId").value(unreadId))
+        .andExpect(jsonPath("$.data.notifications[0].readAt").value(nullValue()))
+        .andExpect(jsonPath("$.data.notifications[1].notificationId").value(readId))
+        .andExpect(jsonPath("$.data.notifications[1].readAt").value(firstReadAt.toInstant().toString()));
+    mvc.perform(get(UNREAD_PATH).secure(true).cookie(guest.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(1));
   }
 
   @Test

@@ -55,17 +55,16 @@ public interface GuestSanctionRepository extends JpaRepository<GuestSanction, Lo
 
   @Query("""
       SELECT s.type FROM GuestSanction s
-      WHERE s.guest.guestId = :guestId AND s.sanctionId <> :endedSanctionId
+      WHERE s.guest.guestId = :guestId
         AND s.type IN (kkagong.be.domain.sanction.enums.GuestSanctionType.FULL_SERVICE_RESTRICTION,
                        kkagong.be.domain.sanction.enums.GuestSanctionType.SHARED_ROOM_RESTRICTION)
         AND s.appliedAt <= :at AND (s.expiresAt IS NULL OR s.expiresAt > :at)
-        AND (s.releaseObservedAt IS NULL OR s.releaseObservedAt > :releaseCutoff)
+        AND (s.releaseObservedAt IS NULL OR s.releaseObservedAt > :at)
       ORDER BY CASE WHEN s.type = kkagong.be.domain.sanction.enums.GuestSanctionType.FULL_SERVICE_RESTRICTION
           THEN 0 ELSE 1 END
       """)
   List<GuestSanctionType> findRemainingRestrictionTypes(@Param("guestId") long guestId,
-      @Param("endedSanctionId") long endedSanctionId, @Param("at") Instant at,
-      @Param("releaseCutoff") Instant releaseCutoff, Pageable pageable);
+      @Param("at") Instant at, Pageable pageable);
 
   @Query("""
       SELECT DISTINCT s.guest.guestId FROM GuestSanction s

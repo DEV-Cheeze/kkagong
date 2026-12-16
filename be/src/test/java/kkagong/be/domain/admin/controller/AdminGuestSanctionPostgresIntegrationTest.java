@@ -12,6 +12,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -24,7 +25,9 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
@@ -48,6 +51,7 @@ import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.notification.GuestNotificationTestSupport;
+import kkagong.be.domain.notification.service.GuestNotificationCleanupScheduler;
 import kkagong.be.domain.sanction.entity.GuestSanctionAudit.Action;
 import kkagong.be.domain.sanction.enums.GuestAccessScope;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
@@ -89,6 +93,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -168,6 +173,9 @@ class AdminGuestSanctionPostgresIntegrationTest {
 
   @Autowired
   private GuestSanctionExpirationScheduler expirationScheduler;
+
+  @Autowired
+  private GuestNotificationCleanupScheduler notificationCleanup;
 
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
@@ -432,35 +440,8 @@ class AdminGuestSanctionPostgresIntegrationTest {
     long automatic = createSanction(admin, csrf, guestId, sanctionBody(expiringType, EXPIRES_AT, null)).sanctionId();
     notifications.assertOnlyRecipient(SANCTION_APPLIED, automatic, guestId);
 
-    var releaseWritten = new CompletableFuture<Integer>();
-    var allowCommit = new CountDownLatch(1);
     Instant committedAt = EXPIRES_AT.plusSeconds(1);
-    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
-    try (var executor = Executors.newFixedThreadPool(2)) {
-      var release = executor.submit(() -> transaction().executeWithoutResult(ignored -> {
-        assertThatCode(() -> releaseSanction(admin, csrf, guestId, manual)).doesNotThrowAnyException();
-        // 서비스 호출은 끝났지만 바깥 트랜잭션의 게스트 행 잠금은 유지된다.
-        releaseWritten.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
-        assertThatCode(() -> assertThat(allowCommit.await(15, SECONDS)).isTrue()).doesNotThrowAnyException();
-      }));
-      try {
-        int releaseBackend = releaseWritten.get(8, SECONDS);
-        doReturn(committedAt).when(sanctionTestClock).instant();
-        var expiration = executor.submit(expirationScheduler::notifyExpiredRestrictions);
-        // 만료 배치가 실행돼 수동 해제의 게스트 행 잠금을 실제로 기다리는지 확인한다.
-        await().atMost(Duration.ofSeconds(8)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid)))
-            """, Boolean.class, releaseBackend)));
-        mvc.perform(get(TIMER_PATH).secure(true).cookie(guest.cookie())).andExpect(status().isForbidden());
-        notifications.assertNoNotification(SANCTION_RELEASED, guestId);
-
-        allowCommit.countDown();
-        release.get(8, SECONDS);
-        expiration.get(8, SECONDS);
-      } finally {
-        allowCommit.countDown();
-      }
-    }
+    releaseWithExpirationWaiting(guest, admin, csrf, manual, committedAt, status().isForbidden());
 
     expirationScheduler.notifyExpiredRestrictions();
     assertReleasedSanction(manual, RELEASED_AT);
@@ -470,6 +451,26 @@ class AdminGuestSanctionPostgresIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.notifications[0].type").value(SANCTION_RELEASED.name()))
         .andExpect(jsonPath("$.data.notifications[0].source.accessScopeAfterRelease").value(FULL_ACCESS.name()));
+  }
+
+  @Test
+  @DisplayName("전체 제한 자동 만료와 공동 카페 제한 수동 해제가 동시에 반영되면 전체 이용 가능만 알린다")
+  void notifiesOnlyFullAccessForManualReleaseAndExpirationAtSameTime() throws Exception {
+    var guest = signUpGuest("동시 해제 알림");
+    long guestId = guest.guestId();
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long full = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.FULL_SERVICE_RESTRICTION, EXPIRES_AT, null)).sanctionId();
+    long shared = createSanction(admin, csrf, guestId,
+        sanctionBody(GuestSanctionType.SHARED_ROOM_RESTRICTION, null, null)).sanctionId();
+    notifications.assertOnlyRecipient(SANCTION_APPLIED, shared, guestId);
+
+    releaseWithExpirationWaiting(guest, admin, csrf, shared, EXPIRES_AT, status().isOk());
+    expirationScheduler.notifyExpiredRestrictions();
+
+    assertReleaseNotification(guestId, full, FULL_ACCESS, EXPIRES_AT);
+    assertThat(releaseNotificationSources(guestId)).containsExactly(full);
   }
 
   @Test
@@ -577,6 +578,39 @@ class AdminGuestSanctionPostgresIntegrationTest {
     }
     releaseSanction(admin, csrf, guestId, sanction.sanctionId());
     assertReleasedSanction(sanction.sanctionId(), RELEASED_AT);
+  }
+
+  @Test
+  @DisplayName("90일 만료 배치가 알림을 삭제한 뒤에도 유효한 전체 서비스 제한은 403으로 안내한다")
+  void keepsRestrictionNoticeAfterAppliedNotificationExpires() throws Exception {
+    var guest = signUpGuest("장기 제한 안내");
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    Instant notificationExpiresAt = APPLIED_AT.plus(90, ChronoUnit.DAYS);
+    Instant sanctionExpiresAt = notificationExpiresAt.plus(1, ChronoUnit.DAYS);
+
+    // 게스트 보관 기한을 연장해 알림이 만료되는 시점에도 본인 쿠키로 인증할 수 있게 한다.
+    var retentionExpiresAt = LocalDateTime.ofInstant(sanctionExpiresAt.plus(1, ChronoUnit.DAYS), ZoneId.systemDefault());
+    mvc.perform(patch("/api/v1/admin/guests/{guestId}/retention", guest.guestId()).secure(true).session(admin)
+            .header(csrf.name(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(Map.of("expiresAt", retentionExpiresAt, "reason", "보관 기한 연장"))))
+        .andExpect(status().isOk());
+
+    long sanctionId = createSanction(admin, csrf, guest.guestId(),
+        sanctionBody(GuestSanctionType.FULL_SERVICE_RESTRICTION, sanctionExpiresAt, null)).sanctionId();
+    notifications.assertOnlyRecipient(SANCTION_APPLIED, sanctionId, guest.guestId());
+
+    doReturn(notificationExpiresAt).when(sanctionTestClock).instant();
+    notificationCleanup.deleteExpiredNotifications();
+    notifications.assertNoNotification(SANCTION_APPLIED, guest.guestId());
+
+    mvc.perform(get(TIMER_PATH).secure(true).cookie(guest.cookie())).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.message").value(ErrorCode.FULL_SERVICE_RESTRICTED.getMessage()))
+        .andExpect(jsonPath("$.data.reasonCode").value(ErrorCode.FULL_SERVICE_RESTRICTED.name()))
+        .andExpect(jsonPath("$.data.expiresAt").value(sanctionExpiresAt.toString()));
+
+    doReturn(sanctionExpiresAt).when(sanctionTestClock).instant();
+    mvc.perform(get(TIMER_PATH).secure(true).cookie(guest.cookie())).andExpect(status().isOk());
   }
 
   @Test
@@ -896,6 +930,38 @@ class AdminGuestSanctionPostgresIntegrationTest {
         .andReturn().getResponse();
     return objectMapper.treeToValue(objectMapper.readTree(response.getContentAsByteArray()).path("data"),
         AdminGuestSanctionReleaseResponse.class);
+  }
+
+  private void releaseWithExpirationWaiting(GuestSession guest, MockHttpSession admin, CsrfHeader csrf,
+      long sanctionId, Instant committedAt, ResultMatcher timerStatusBeforeCommit) throws Exception {
+    var releaseWritten = new CompletableFuture<Integer>();
+    var allowCommit = new CountDownLatch(1);
+    doReturn(RELEASED_AT).when(sanctionTestClock).instant();
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var release = executor.submit(() -> transaction().executeWithoutResult(ignored -> {
+        assertThatCode(() -> releaseSanction(admin, csrf, guest.guestId(), sanctionId)).doesNotThrowAnyException();
+        // 서비스 호출은 끝났지만 바깥 트랜잭션의 게스트 행 잠금은 유지된다.
+        releaseWritten.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+        assertThatCode(() -> assertThat(allowCommit.await(15, SECONDS)).isTrue()).doesNotThrowAnyException();
+      }));
+      try {
+        int releaseBackend = releaseWritten.get(8, SECONDS);
+        doReturn(committedAt).when(sanctionTestClock).instant();
+        var expiration = executor.submit(expirationScheduler::notifyExpiredRestrictions);
+        // 만료 배치가 수동 해제 트랜잭션의 게스트 행 잠금을 기다리는지 확인한다.
+        await().atMost(Duration.ofSeconds(8)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid)))
+            """, Boolean.class, releaseBackend)));
+        mvc.perform(get(TIMER_PATH).secure(true).cookie(guest.cookie())).andExpect(timerStatusBeforeCommit);
+        notifications.assertNoNotification(SANCTION_RELEASED, guest.guestId());
+
+        allowCommit.countDown();
+        release.get(8, SECONDS);
+        expiration.get(8, SECONDS);
+      } finally {
+        allowCommit.countDown();
+      }
+    }
   }
 
   private MockHttpServletRequestBuilder releaseRequest(MockHttpSession session, long guestId, long sanctionId,

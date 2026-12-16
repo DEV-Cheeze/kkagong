@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -112,7 +113,8 @@ import tools.jackson.databind.ObjectMapper;
     "server.address=127.0.0.1",
     "spring.jpa.show-sql=false",
     "kkagong.guest.expiration-cleanup-cron=-",
-    "kkagong.guest.access-ip-cleanup-cron=-"
+    "kkagong.guest.access-ip-cleanup-cron=-",
+    "kkagong.notification.expiration-cleanup-cron=-"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
@@ -128,6 +130,7 @@ class GuestDeletionPostgresIntegrationTest {
   private static final String ADMIN_AUTH_PATH = "/api/v1/admin/auth";
   private static final String ADMIN_DELETION_PATH = "/api/v1/admin/guests/{guestId}";
   private static final String PUBLIC_NOTICES_PATH = "/api/v1/notices";
+  private static final String NOTIFICATIONS_PATH = "/api/v1/notifications";
   private static final String ADMIN_LOGIN_ID = "deletion-initial-admin";
   private static final String OPERATOR_PASSWORD = "deletion-test-password";
   private static final String DELETION_REASON = "운영 정책 위반 자료 삭제";
@@ -345,6 +348,51 @@ class GuestDeletionPostgresIntegrationTest {
     assertThat(jdbcTemplate.queryForList("SELECT guest_id FROM notice_like WHERE notice_id = ?",
         Long.class, noticeId)).containsExactly(otherGuestId);
     assertPublicNoticeLikes(noticeId, otherGuestCookie, 1);
+  }
+
+  @ParameterizedTest(name = "{0} 후 본인 알림 정리")
+  @EnumSource(DeletionPath.class)
+  @DisplayName("게스트 삭제 경로마다 해당 게스트의 읽은 알림과 미확인 알림만 삭제된다")
+  void allDeletionPathsRemoveOnlyDeletedGuestsNotifications(DeletionPath path) throws Exception {
+    LocalDateTime now = LocalDateTime.now();
+    long guestId = createGuestWithOwnedRows(path == DeletionPath.INACTIVITY_EXPIRATION
+        ? now.minusMinutes(1) : now.plusDays(1));
+    long otherGuestId = createGuestWithOwnedRows(now.plusDays(1));
+    var otherGuestCookie = issueGuestCookie(otherGuestId);
+    var readAt = NOW.minus(1, ChronoUnit.HOURS).atOffset(ZoneOffset.UTC);
+    var createdAt = readAt.minusMinutes(5);
+
+    // 두 게스트에 같은 원본 키의 읽은 알림과 미확인 알림을 각각 준비한다.
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      for (long recipientId : List.of(guestId, otherGuestId)) {
+        jdbcTemplate.update("""
+            INSERT INTO guest_notification (guest_id, type, source_id, created_at, read_at)
+            VALUES (?, 'REPORT_RECEIVED', 1, ?, ?), (?, 'REPORT_RECEIVED', 2, ?, NULL)
+            """, recipientId, createdAt, readAt, recipientId, createdAt);
+      }
+    });
+    assertThat(notificationIds(guestId)).hasSize(2);
+    var otherNotificationIds = notificationIds(otherGuestId);
+    assertThat(otherNotificationIds).hasSize(2);
+
+    deleteThrough(path, guestId);
+
+    assertThat(guestRepository.existsById(guestId)).isFalse();
+    assertThat(notificationIds(guestId)).isEmpty();
+    assertThat(notificationIds(otherGuestId)).isEqualTo(otherNotificationIds);
+    mvc.perform(get(NOTIFICATIONS_PATH).secure(true).cookie(otherGuestCookie))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.notifications.length()").value(2))
+        .andExpect(jsonPath("$.data.notifications[0].notificationId").value(otherNotificationIds.get(0)))
+        .andExpect(jsonPath("$.data.notifications[0].readAt").value(nullValue()))
+        .andExpect(jsonPath("$.data.notifications[1].notificationId").value(otherNotificationIds.get(1)))
+        .andExpect(jsonPath("$.data.notifications[1].readAt").value(readAt.toInstant().toString()));
+    mvc.perform(get(NOTIFICATIONS_PATH + "/unread-count").secure(true).cookie(otherGuestCookie))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.unreadCount").value(1));
+  }
+
+  private List<Long> notificationIds(long guestId) {
+    return jdbcTemplate.queryForList("SELECT id FROM guest_notification WHERE guest_id = ? ORDER BY id DESC",
+        Long.class, guestId);
   }
 
   private void assertPublicNoticeLikes(long noticeId, Cookie cookie, int count) throws Exception {
