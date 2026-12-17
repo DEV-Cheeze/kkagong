@@ -65,8 +65,8 @@ public class ReportSubmissionService {
     Instant occurredAt;
     synchronized (roomManager) {
       // 조회 도중 퇴장하거나 재입장한 경우를 걸러내고 당시의 참여와 시각을 확정한다.
-      if (!reporter.equals(roomManager.findParticipation(reporterGuestId).orElse(null))
-          || !target.equals(roomManager.findParticipation(targetGuestId).orElse(null))) {
+      if (!reporter.sameParticipation(roomManager.findParticipation(reporterGuestId).orElse(null))
+          || !target.sameParticipation(roomManager.findParticipation(targetGuestId).orElse(null))) {
         throw new ErrorException(ErrorCode.FORBIDDEN);
       }
       occurredAt = clock.instant();

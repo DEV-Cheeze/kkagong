@@ -4,6 +4,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
@@ -69,15 +70,40 @@ public class RoomManager {
     if (participantsByGuestId.containsKey(participant.guestId())) {
       throw new IllegalStateException("이미 좌석을 배정받은 게스트입니다.");
     }
-    boolean occupied = participantsByGuestId.values().stream()
-        .anyMatch(current -> current.roomId() == participant.roomId()
-            && current.seatIndex() == participant.seatIndex());
-    if (occupied) {
+    if (isSeatOccupied(participant.roomId(), participant.seatIndex())) {
       throw new IllegalStateException("이미 배정된 좌석입니다.");
     }
 
     checkOccupancyLimit();
     participantsByGuestId.put(participant.guestId(), participant);
+  }
+
+  public synchronized RoomParticipant moveSeat(long guestId, UUID participationId,
+      int seatIndex) {
+    RoomParticipant current = findParticipation(guestId)
+        .filter(seated -> participationId.equals(seated.participationId()))
+        .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+    Room room = requireRoom(current.roomId());
+    if (seatIndex < 0 || seatIndex >= room.getSettings().maxParticipants()) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    if (current.seatIndex() == seatIndex) {
+      return current;
+    }
+    if (isSeatOccupied(current.roomId(), seatIndex)) {
+      throw new ErrorException(ErrorCode.ROOM_SEAT_OCCUPIED);
+    }
+
+    // 빈자리 확인과 배정 교체를 하나의 락에서 완료해 이동 전 자리를 바로 비운다.
+    RoomParticipant moved = new RoomParticipant(current.participationId(), current.guestId(),
+        current.roomId(), seatIndex, current.joinedAt());
+    participantsByGuestId.put(current.guestId(), moved);
+    return moved;
+  }
+
+  private boolean isSeatOccupied(long roomId, int seatIndex) {
+    return participantsByGuestId.values().stream()
+        .anyMatch(current -> current.roomId() == roomId && current.seatIndex() == seatIndex);
   }
 
   public synchronized Optional<RoomParticipant> removeParticipation(long guestId) {

@@ -136,7 +136,7 @@ public class RoomStateService {
 
   private boolean isCurrentParticipation(RoomParticipant participant) {
     return roomManager.findParticipation(participant.guestId())
-        .filter(participant::equals)
+        .filter(participant::sameParticipation)
         .isPresent();
   }
 }
