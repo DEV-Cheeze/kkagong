@@ -40,6 +40,7 @@ public class SecurityConfig {
   private static final String NOTICE_LIKE_PATH = NOTICE_PATH + "/like";
   private static final String NOTIFICATIONS_PATH = "/api/v1/notifications";
   private static final String COMPLETION_CALENDAR_PATH = "/api/v1/todos/completion-records/calendar";
+  private static final String PARTICIPANT_PROFILE_PATH = "/api/v1/rooms/{roomId}/participants/{participationId}/profile";
 
   private final AuthService authService;
 
@@ -131,8 +132,8 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.HEAD, "/api/v1/rooms/me").authenticated()
             .requestMatchers(HttpMethod.DELETE, "/api/v1/rooms/me").authenticated()
             // 방 상태의 GET과 HEAD는 쿠키 인증을 거친 뒤 컨트롤러에서 방 배정을 확인한다.
-            .requestMatchers(HttpMethod.GET, "/api/v1/rooms/{roomId}/state").authenticated()
-            .requestMatchers(HttpMethod.HEAD, "/api/v1/rooms/{roomId}/state").authenticated()
+            .requestMatchers(HttpMethod.GET, "/api/v1/rooms/{roomId}/state", PARTICIPANT_PROFILE_PATH).authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/rooms/{roomId}/state", PARTICIPANT_PROFILE_PATH).authenticated()
             .requestMatchers(HttpMethod.GET, "/ws-stomp").authenticated()
             .anyRequest().permitAll()
         )

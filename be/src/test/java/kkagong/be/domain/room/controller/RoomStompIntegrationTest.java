@@ -48,6 +48,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.LongPredicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -63,6 +64,7 @@ import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
+import kkagong.be.domain.guest.service.GuestSettingService;
 import kkagong.be.domain.guest.service.InMemoryVisitStore;
 import kkagong.be.domain.room.service.RoomService;
 import kkagong.be.domain.sanction.enums.GuestSanctionType;
@@ -116,9 +118,11 @@ import org.springframework.messaging.simp.user.SimpUser;
 import org.springframework.messaging.simp.user.SimpUserRegistry;
 import org.springframework.messaging.support.AbstractMessageChannel;
 import org.springframework.messaging.support.ChannelInterceptor;
+import org.springframework.messaging.support.ExecutorSubscribableChannel;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -180,6 +184,9 @@ class RoomStompIntegrationTest {
   @Autowired
   private JdbcTemplate jdbcTemplate;
 
+  @Autowired
+  private GuestSettingService guestSettingService;
+
   @MockitoSpyBean
   private RoomManager roomManager;
 
@@ -207,11 +214,7 @@ class RoomStompIntegrationTest {
 
   @Autowired
   @Qualifier("clientInboundChannel")
-  private AbstractMessageChannel inboundChannel;
-
-  @Autowired
-  @Qualifier("clientInboundChannelExecutor")
-  private ThreadPoolTaskExecutor clientInboundExecutor;
+  private ExecutorSubscribableChannel inboundChannel;
 
   @Autowired
   private InMemoryTimerStore timerStore;
@@ -1451,6 +1454,68 @@ class RoomStompIntegrationTest {
   }
 
   @Test
+  void participantNotebookKeepsTaskSharingIndependentAndChecksTheCurrentSeat() throws Exception {
+    GuestSession viewer = signUp("공책조회자");
+    GuestSession owner = signUp("공책소유자");
+    GuestSession solo = signUp("공책개인모드");
+    joinRoom(viewer);
+    joinRoom(owner);
+    RoomParticipant seat = roomManager.findParticipation(owner.guestId()).orElseThrow();
+    String path = "/api/v1/rooms/" + seat.roomId() + "/participants/"
+        + seat.participationId() + "/profile";
+
+    // 공개 목록에 항목이 없으면 빈 배열과 0건으로 내려간다.
+    JsonNode empty = getData(path, viewer).path("todayTasks");
+    assertThat(empty.path("incomplete").isEmpty()).isTrue();
+    assertThat(empty.path("completedCount").asInt()).isZero();
+
+    long completed = createAndSelectTodo(owner, "오늘 완료");
+    assertThat(send("PUT", TODOS_URL + "/" + completed + "/completion", null, owner).statusCode())
+        .isEqualTo(200);
+    createAndSelectTodo(owner, "오늘 미완료");
+    createAndSelectTodo(owner, "현재 비공개 후보");
+    assertThat(send("POST", TIMER_URL + "/actions", """
+        {"action":"START"}
+        """, owner).statusCode()).isEqualTo(200);
+    doReturn(NOW.plusSeconds(8)).when(roomTestClock).instant();
+
+    JsonNode publicProfile = getData(path, viewer);
+    assertThat(publicProfile.path("profile").path("nickname").asString()).isEqualTo("공책소유자");
+    assertThat(publicProfile.path("timer").path("status").asString()).isEqualTo("RUNNING");
+    assertThat(publicProfile.path("visitStartedAt").asString()).isEqualTo(NOW.toString());
+    assertThat(publicProfile.path("visitFocusMs").asLong()).isEqualTo(8_000L);
+    assertThat(publicProfile.path("currentTaskTitle").asString()).isEqualTo("현재 비공개 후보");
+    JsonNode today = publicProfile.path("todayTasks");
+    assertThat(today.path("incompleteCount").asInt()).isEqualTo(1);
+    assertThat(today.path("incomplete").get(0).path("title").asString()).isEqualTo("오늘 미완료");
+    assertThat(today.path("completedCount").asInt()).isEqualTo(1);
+    assertThat(today.path("completed").get(0).path("title").asString()).isEqualTo("오늘 완료");
+
+    setTaskSharing(owner, false);
+    JsonNode listOnly = getData(path, viewer);
+    assertThat(listOnly.has("currentTaskTitle")).isFalse();
+    assertThat(listOnly.path("todayTasks")).isEqualTo(today);
+
+    assertThat(send("PATCH", DISPLAY_SETTINGS_URL,
+        """
+        {"shareCurrentTask":true,"shareTodayTasks":false}
+        """, owner).statusCode()).isEqualTo(200);
+    JsonNode currentOnly = getData(path, viewer);
+    assertThat(currentOnly.path("shareTodayTasks").asBoolean()).isFalse();
+    assertThat(currentOnly.has("todayTasks")).isFalse();
+    assertThat(currentOnly.path("currentTaskTitle").asString()).isEqualTo("현재 비공개 후보");
+    HttpResponse<String> revisit = send("POST", "/api/v1/guests/me", null, owner);
+    assertThat(objectMapper.readTree(revisit.body()).path("data").path("guestSettings")
+        .path("shareTodayTasks").asBoolean()).isFalse();
+
+    assertThat(send("HEAD", path, null, null).statusCode()).isEqualTo(401);
+    assertThat(send("GET", path, null, solo).statusCode()).isEqualTo(403);
+    assertNoContent(send("DELETE", ROOM_MEMBERSHIP_URL, null, owner));
+    joinRoom(owner);
+    assertThat(send("GET", path, null, viewer).statusCode()).isEqualTo(403);
+  }
+
+  @Test
   void exposesSharedTaskTitleDuringPauseAndBreak() throws Exception {
     GuestSession viewer = signUp("휴식제목조회자");
     GuestSession owner = signUp("휴식제목소유자");
@@ -1560,6 +1625,8 @@ class RoomStompIntegrationTest {
 
       // 같은 할 일이 여전히 선택되어 있고, 다시 공개하면 제목을 조회할 수 있다.
       setTaskSharing(owner, true);
+      assertTaskSharingUpdate(viewerEvents.next("현재 할 일 공개 ON 통지"), participant, true, true);
+      assertThat(statesAtPublication.poll()).isEqualTo(new CommittedTaskState(true, todoId));
       assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
 
       assertNoContent(send("DELETE", TODOS_URL + "/current", null, owner));
@@ -1591,6 +1658,69 @@ class RoomStompIntegrationTest {
       assertThat(viewerEvents.messages).as("완료·삭제 후 추가 제목 제거 통지").isEmpty();
       assertThat(statesAtPublication).isEmpty();
       assertThat(outsideEvents.messages).as("다른 방 제목 제거 통지").isEmpty();
+    } finally {
+      brokerChannel.removeInterceptor(commitProbe);
+    }
+  }
+
+  @Test
+  void publishesCommittedTaskSharingOnlyToTheCurrentRoom() throws Exception {
+    GuestSession owner = signUp("공책통지소유자");
+    GuestSession viewer = signUp("공책통지같은방");
+    RoomUpdateSubscriptions subscriptions = subscribeToRoomUpdates(owner, viewer, signUp("공책통지다른방"));
+    RoomParticipant participant = subscriptions.participant();
+    String notebookPath = "/api/v1/rooms/" + participant.roomId() + "/participants/"
+        + participant.participationId() + "/profile";
+    createAndSelectTodo(owner);
+    setTaskSharing(owner, false);
+    assertTitleRemoval(subscriptions.sameRoomEvents().next("현재 할 일 공개 OFF 통지"), participant);
+
+    BlockingQueue<List<Boolean>> committedSettings = new LinkedBlockingQueue<>();
+    ChannelInterceptor commitProbe = observeCommittedRoomUpdate(participant.roomId(),
+        () -> jdbcTemplate.queryForObject("""
+            SELECT share_current_task, share_today_tasks FROM guest_setting WHERE guest_id = ?
+            """, (row, index) -> List.of(row.getBoolean(1), row.getBoolean(2)), owner.guestId()),
+        committedSettings);
+    brokerChannel.addInterceptor(commitProbe);
+    try {
+      new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+        guestSettingService.updateTaskSharing(owner.guestId(), true, false);
+        assertThat(committedSettings).isEmpty();
+        status.setRollbackOnly();
+      });
+      awaitSubscriptionProbe(subscriptions.sameRoomTab());
+      assertThat(subscriptions.sameRoomEvents().messages).as("롤백 시 통지").isEmpty();
+      JsonNode unchanged = getData(notebookPath, viewer);
+      assertThat(unchanged.path("shareCurrentTask").asBoolean()).isFalse();
+      assertThat(unchanged.path("shareTodayTasks").asBoolean()).isTrue();
+
+      assertThat(send("PATCH", DISPLAY_SETTINGS_URL, """
+          {"shareCurrentTask":true,"shareTodayTasks":false}
+          """, owner).statusCode()).isEqualTo(200);
+      JsonNode first = subscriptions.sameRoomEvents().next("현재 할 일 공개 ON·오늘 목록 공개 OFF 통지");
+      assertTaskSharingUpdate(first, participant, true, false);
+      assertThat(committedSettings.poll()).isEqualTo(List.of(true, false));
+      JsonNode currentOnly = getData(notebookPath, viewer);
+      assertThat(currentOnly.path("currentTaskTitle").asString()).isEqualTo("집중할 일");
+      assertThat(currentOnly.has("todayTasks")).isFalse();
+
+      assertThat(send("PATCH", DISPLAY_SETTINGS_URL, """
+          {"shareTodayTasks":true}
+          """, owner).statusCode()).isEqualTo(200);
+      JsonNode second = subscriptions.sameRoomEvents().next("오늘 목록 공개 ON 통지");
+      assertTaskSharingUpdate(second, participant, true, true);
+      assertThat(second.path("revision").asLong()).isEqualTo(first.path("revision").asLong() + 1);
+      assertThat(committedSettings.poll()).isEqualTo(List.of(true, true));
+      assertThat(getData(notebookPath, viewer).path("todayTasks").isObject()).isTrue();
+
+      assertThat(send("PATCH", DISPLAY_SETTINGS_URL, """
+          {"shareTodayTasks":true}
+          """, owner).statusCode()).isEqualTo(200);
+      awaitSubscriptionProbe(subscriptions.sameRoomTab());
+      awaitSubscriptionProbe(subscriptions.otherRoomTab());
+      assertThat(committedSettings).isEmpty();
+      assertThat(subscriptions.sameRoomEvents().messages).as("중복 공개 설정 통지").isEmpty();
+      assertThat(subscriptions.otherRoomEvents().messages).as("다른 방 공개 설정 통지").isEmpty();
     } finally {
       brokerChannel.removeInterceptor(commitProbe);
     }
@@ -2599,15 +2729,19 @@ class RoomStompIntegrationTest {
       return invocation.callRealMethod();
     }).when(roomService).joinRoom(longThat(matchesGuest::test));
 
-    int originalPoolSize = clientInboundExecutor.getCorePoolSize();
-    // 실행 환경의 CPU 수와 관계없이 모든 요청이 동시에 배정을 기다릴 수 있게 한다.
-    clientInboundExecutor.setCorePoolSize(Math.max(originalPoolSize, connections.size()));
+    // 실제 수신 채널의 풀을 테스트 동안만 확장해 모든 입장 요청이 동시에 대기하게 한다.
+    var executor = inboundChannel.getExecutor();
+    ThreadPoolExecutor pool = executor instanceof ThreadPoolTaskScheduler scheduler
+        ? scheduler.getScheduledThreadPoolExecutor()
+        : ((ThreadPoolTaskExecutor) executor).getThreadPoolExecutor();
+    int originalPoolSize = pool.getCorePoolSize();
+    pool.setCorePoolSize(Math.max(originalPoolSize, connections.size()));
     try {
       connections.forEach(RoomConnection::requestJoin);
       assertThat(requestsArrived.await(5, SECONDS)).as("동시에 대기 중인 입장 요청").isTrue();
     } finally {
       startAssignment.countDown();
-      clientInboundExecutor.setCorePoolSize(originalPoolSize);
+      pool.setCorePoolSize(originalPoolSize);
     }
   }
 
@@ -2834,6 +2968,17 @@ class RoomStompIntegrationTest {
 
   private void assertTitleRemoval(JsonNode event, RoomParticipant participant) {
     assertThat(roomMemberUpdateData(event, participant).path("currentTaskTitle").isNull()).isTrue();
+  }
+
+  private void assertTaskSharingUpdate(JsonNode event, RoomParticipant participant,
+      boolean shareCurrentTask, boolean shareTodayTasks) {
+    JsonNode data = roomMemberUpdateData(event, participant);
+    assertThat(data.path("shareCurrentTask").isBoolean()).isTrue();
+    assertThat(data.path("shareCurrentTask").asBoolean()).isEqualTo(shareCurrentTask);
+    assertThat(data.path("shareTodayTasks").isBoolean()).isTrue();
+    assertThat(data.path("shareTodayTasks").asBoolean()).isEqualTo(shareTodayTasks);
+    assertThat(data.has("currentTaskTitle")).isFalse();
+    assertThat(data.has("todayTasks")).isFalse();
   }
 
   private JsonNode roomMemberUpdateData(JsonNode event, RoomParticipant participant) {

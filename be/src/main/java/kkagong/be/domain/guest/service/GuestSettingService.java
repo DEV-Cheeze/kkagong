@@ -4,7 +4,7 @@ import jakarta.transaction.Transactional;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.entity.GuestSetting;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
-import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
+import kkagong.be.domain.room.event.GuestTaskSharingChanged;
 import kkagong.be.domain.timer.entity.TimerSettings;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -74,12 +74,14 @@ public class GuestSettingService {
     // 기존 설정 행 락을 사용해 여러 탭의 설정 변경을 순차적으로 반영한다.
     GuestSetting setting = guestSettingRepository.findByGuestId(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
-    boolean wasSharing = setting.isShareCurrentTask();
+    boolean sharedCurrentTask = setting.isShareCurrentTask();
+    boolean sharedTodayTasks = setting.isShareTodayTasks();
     setting.changeTaskSharing(shareCurrentTask, shareTodayTasks);
 
-    // 공개를 끈 변경만 제목 제거 이벤트로 등록한다. 방 통지는 커밋 성공 후에 발행한다.
-    if (wasSharing && !setting.isShareCurrentTask()) {
-      events.publishEvent(new CurrentTaskTitleHidden(guestId));
+    // 같은 요청에서 두 설정을 바꿔도 커밋 후 통지를 한 번만 예약한다.
+    if (sharedCurrentTask != setting.isShareCurrentTask()
+        || sharedTodayTasks != setting.isShareTodayTasks()) {
+      events.publishEvent(new GuestTaskSharingChanged(guestId));
     }
     return setting;
   }

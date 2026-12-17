@@ -1,7 +1,9 @@
 package kkagong.be.domain.room.controller;
 
+import java.util.UUID;
 import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
 import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
+import kkagong.be.domain.room.dto.response.RoomParticipantProfileResponse;
 import kkagong.be.domain.room.dto.response.RoomStateResponse;
 import kkagong.be.domain.room.service.RoomService;
 import kkagong.be.domain.room.service.RoomStateService;
@@ -45,5 +47,13 @@ public class RoomController {
     recoveryService.expireDueGraces();
     // URL의 방 번호에 대한 접근 권한은 쿠키로 인증된 게스트의 배정으로 판정한다.
     return ApiResponse.ok(roomStateService.getRoomState(guestId, roomId));
+  }
+
+  @GetMapping("/{roomId}/participants/{participationId}/profile")
+  public ApiResponse<RoomParticipantProfileResponse> getParticipantProfile(
+      @AuthenticationPrincipal Long guestId, @PathVariable("roomId") long roomId,
+      @PathVariable("participationId") UUID participationId) {
+    recoveryService.expireGraceIfDue(guestId);
+    return ApiResponse.ok(roomStateService.getParticipantProfile(guestId, roomId, participationId));
   }
 }

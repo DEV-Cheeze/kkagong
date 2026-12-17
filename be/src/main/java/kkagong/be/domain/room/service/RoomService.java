@@ -4,12 +4,14 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import kkagong.be.domain.room.dto.response.RoomInfoResponse;
@@ -17,7 +19,9 @@ import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
 import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
 import kkagong.be.domain.room.event.CurrentTaskTitleHidden;
 import kkagong.be.domain.room.event.GuestProfileChanged;
+import kkagong.be.domain.room.event.GuestTaskSharingChanged;
 import kkagong.be.domain.room.repository.RoomStateRepository;
+import kkagong.be.domain.room.repository.RoomStateRepository.TaskSharing;
 import kkagong.be.domain.sanction.event.RoomKickApplied;
 import kkagong.be.domain.sanction.event.SharedRoomRestrictionApplied;
 import kkagong.be.domain.sanction.service.GuestRestrictionService;
@@ -154,21 +158,43 @@ public class RoomService {
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   public void onGuestProfileChanged(GuestProfileChanged event) {
-    // 방에 있는 상태에서만 공개 프로필을 조회하고 커밋 결과를 통지한다.
-    roomManager.findParticipation(event.guestId()).ifPresent(this::publishCommittedProfile);
+    roomManager.findParticipation(event.guestId()).ifPresent(participant ->
+        publishCommittedMemberUpdate(participant,
+            () -> roomStateRepository.findPublicProfile(participant.guestId())
+                .map(profile -> Map.of("participationId", participant.participationId(),
+                    "profile", profile))));
   }
 
-  private void publishCommittedProfile(RoomParticipant participant) {
-    // 같은 참여의 프로필 조회와 발행 순서를 유지해 겹친 저장의 이전 값이 뒤늦게 전달되지 않게 한다.
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  public void onGuestTaskSharingChanged(GuestTaskSharingChanged event) {
+    roomManager.findParticipation(event.guestId()).ifPresent(participant ->
+        publishCommittedMemberUpdate(participant,
+            () -> roomStateRepository.findTaskSharing(participant.guestId())
+                .map(sharing -> taskSharingUpdate(participant.participationId(), sharing))));
+  }
+
+  private Map<String, Object> taskSharingUpdate(UUID participationId, TaskSharing sharing) {
+    Map<String, Object> data = new HashMap<>();
+    data.put("participationId", participationId);
+    data.put("shareCurrentTask", sharing.getShareCurrentTask());
+    data.put("shareTodayTasks", sharing.getShareTodayTasks());
+    if (!sharing.getShareCurrentTask()) {
+      // 이전에 수신한 공개 제목은 지운다. 공개된 항목은 공책 API에서 조회한다.
+      data.put("currentTaskTitle", null);
+    }
+    return data;
+  }
+
+  private void publishCommittedMemberUpdate(RoomParticipant participant,
+      Supplier<Optional<?>> readData) {
+    // 같은 참여의 조회와 발행을 직렬화하고 커밋된 최신 값을 DTO로 읽는다.
     synchronized (participant) {
-      // 커밋된 프로필 필드를 DTO로 다시 읽어 영속성 컨텍스트의 변경 전 값을 사용하지 않는다.
-      roomStateRepository.findPublicProfile(participant.guestId()).ifPresent(profile -> {
+      readData.get().ifPresent(data -> {
         // DB 조회는 방 락 밖에서 끝낸다. 발행 전에 조회를 시작할 때의 참여가 유효한지 확인한다.
         synchronized (roomManager) {
           if (roomManager.findParticipation(participant.guestId())
               .filter(participant::equals).isPresent()) {
-            publishRoomEvent(roomManager.requireRoom(participant.roomId()), MEMBER_UPDATED,
-                Map.of("participationId", participant.participationId(), "profile", profile));
+            publishRoomEvent(roomManager.requireRoom(participant.roomId()), MEMBER_UPDATED, data);
           }
         }
       });
