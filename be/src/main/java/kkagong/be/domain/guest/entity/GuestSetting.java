@@ -49,6 +49,9 @@ public class GuestSetting extends BaseEntity {
   @Column(name = "share_current_task", nullable = false)
   private boolean shareCurrentTask = true;
 
+  @Column(name = "share_today_tasks", nullable = false)
+  private boolean shareTodayTasks = true;
+
   @Column(name = "preferred_work_pose", nullable = false)
   @Enumerated(EnumType.STRING)
   private WorkPose preferredWorkPose = WorkPose.TYPING;
@@ -72,8 +75,13 @@ public class GuestSetting extends BaseEntity {
     this.guest = guest;
   }
 
-  public void changeTaskSharing(boolean shareCurrentTask) {
-    this.shareCurrentTask = shareCurrentTask;
+  public void changeTaskSharing(Boolean shareCurrentTask, Boolean shareTodayTasks) {
+    if (shareCurrentTask != null) {
+      this.shareCurrentTask = shareCurrentTask;
+    }
+    if (shareTodayTasks != null) {
+      this.shareTodayTasks = shareTodayTasks;
+    }
   }
 
   public void changeAudioSettings(Boolean endSoundEnabled, Boolean masterMuted) {

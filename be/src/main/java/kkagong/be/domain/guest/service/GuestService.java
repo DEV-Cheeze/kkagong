@@ -204,8 +204,12 @@ public class GuestService {
   }
 
   public DisplaySettingsResponse updateDisplaySettings(Long guestId, DisplaySettingsRequest request) {
-    GuestSetting setting = guestSettingService.updateTaskSharing(guestId, request.shareCurrentTask());
-    return new DisplaySettingsResponse(setting.isShareCurrentTask());
+    if (request.shareCurrentTask() == null && request.shareTodayTasks() == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    GuestSetting setting = guestSettingService.updateTaskSharing(guestId, request.shareCurrentTask(),
+        request.shareTodayTasks());
+    return new DisplaySettingsResponse(setting.isShareCurrentTask(), setting.isShareTodayTasks());
   }
 
   @Transactional

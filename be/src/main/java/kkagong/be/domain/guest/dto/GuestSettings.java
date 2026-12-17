@@ -13,7 +13,8 @@ public record GuestSettings(
     boolean shareCurrentTask,
     WorkPose preferredWorkPose,
     boolean endSoundEnabled,
-    boolean masterMuted
+    boolean masterMuted,
+    boolean shareTodayTasks
 ) {
 
   public static GuestSettings from(GuestSetting guestSetting) {
@@ -26,6 +27,7 @@ public record GuestSettings(
         .preferredWorkPose(guestSetting.getPreferredWorkPose())
         .endSoundEnabled(guestSetting.isEndSoundEnabled())
         .masterMuted(guestSetting.isMasterMuted())
+        .shareTodayTasks(guestSetting.isShareTodayTasks())
         .build();
   }
 

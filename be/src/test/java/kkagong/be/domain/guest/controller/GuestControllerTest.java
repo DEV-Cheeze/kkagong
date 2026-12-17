@@ -105,7 +105,7 @@ class GuestControllerTest {
     authenticateGuest();
     GuestMeResponse guestMe = new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
-        new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true));
+        new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true));
     Instant expiresAt = Instant.now().plus(Duration.ofDays(45));
     when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID))
         .thenReturn(new VisitRenewal(guestMe, expiresAt));
