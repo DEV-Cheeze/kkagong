@@ -105,7 +105,8 @@ class GuestControllerTest {
     authenticateGuest();
     GuestMeResponse guestMe = new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
-        new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true));
+        new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true),
+        Long.toString(AUTHENTICATED_GUEST_ID), "아이스 카페라떼");
     Instant expiresAt = Instant.now().plus(Duration.ofDays(45));
     when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID))
         .thenReturn(new VisitRenewal(guestMe, expiresAt));
@@ -117,6 +118,8 @@ class GuestControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.code").value(200))
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("재방문게스트"))
+        .andExpect(jsonPath("$.data.userId").value(Long.toString(AUTHENTICATED_GUEST_ID)))
+        .andExpect(jsonPath("$.data.coffeeName").value("아이스 카페라떼"))
         .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(45))
         .andExpect(cookie().value(COOKIE_NAME, TOKEN))
         .andExpect(result -> {

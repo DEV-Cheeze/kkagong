@@ -6,7 +6,9 @@ import kkagong.be.domain.guest.dto.GuestSettings;
 public record GuestMeResponse(
 
     GuestProfile guestProfile,
-    GuestSettings guestSettings
+    GuestSettings guestSettings,
+    String userId,
+    String coffeeName
 
 ) {
 
