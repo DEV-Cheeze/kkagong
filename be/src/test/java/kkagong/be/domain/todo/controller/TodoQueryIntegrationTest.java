@@ -71,15 +71,14 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties = {
-    "spring.datasource.url=jdbc:h2:mem:todo-query;MODE=PostgreSQL;LOCK_TIMEOUT=10000;"
-        + "INIT=CREATE DOMAIN IF NOT EXISTS TIMESTAMPTZ AS TIMESTAMP WITH TIME ZONE",
+    "spring.datasource.url=jdbc:h2:mem:todo-query;MODE=PostgreSQL;LOCK_TIMEOUT=10000",
     "spring.datasource.driver-class-name=org.h2.Driver",
     "spring.datasource.username=sa",
     "spring.datasource.password=",
     "spring.datasource.hikari.auto-commit=true",
-    "spring.jpa.hibernate.ddl-auto=none",
+    "spring.jpa.hibernate.ddl-auto=create-drop",
     "spring.jpa.show-sql=false",
-    "spring.flyway.enabled=true"
+    "spring.flyway.enabled=false"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -1150,7 +1149,9 @@ class TodoQueryIntegrationTest {
       "spring.datasource.url=${TODO_ORDER_POSTGRES_URL}",
       "spring.datasource.driver-class-name=org.postgresql.Driver",
       "spring.datasource.username=${TODO_ORDER_POSTGRES_USER:postgres}",
-      "spring.datasource.password=${TODO_ORDER_POSTGRES_PASSWORD:}"
+      "spring.datasource.password=${TODO_ORDER_POSTGRES_PASSWORD:}",
+      "spring.jpa.hibernate.ddl-auto=validate",
+      "spring.flyway.enabled=true"
   })
   class PostgresTodo {
 
@@ -1159,6 +1160,47 @@ class TodoQueryIntegrationTest {
 
     @Autowired
     private JdbcTemplate postgresJdbc;
+
+    @Test
+    void countsOwnCompletionsBySeoulDateAcrossTheMonthBoundary() throws Exception {
+      GuestSession guest = signUp(postgresMvc, postgresJdbc, "완료달력게스트");
+      GuestSession other = signUp(postgresMvc, postgresJdbc, "타인완료달력");
+      Instant monthStart = Instant.parse("2026-11-30T15:00:00Z");
+      try {
+        insertCalendarTodo(guest, "이전 달 완료", monthStart.minusSeconds(1));
+        insertCalendarTodo(guest, "이번 달 첫 완료", monthStart);
+        insertCalendarTodo(guest, "이번 달 두 번째 완료", monthStart.plusSeconds(60));
+        insertCalendarTodo(guest, "다음 날 완료", monthStart.plusSeconds(86_400));
+        insertCalendarTodo(other, "다른 게스트 완료", monthStart);
+        insertTodo(postgresJdbc, guest.guestId(), PAST_DATE, 1, "미완료 할 일");
+
+        String calendarUrl = COMPLETION_RECORDS_URL + "/calendar";
+        postgresMvc.perform(get(calendarUrl).secure(true).cookie(guest.cookie()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.month").value("2026-12"))
+            .andExpect(jsonPath("$.data.days.length()").value(31))
+            .andExpect(jsonPath("$.data.days[0].date").value("2026-12-01"))
+            .andExpect(jsonPath("$.data.days[0].completedCount").value(2))
+            .andExpect(jsonPath("$.data.days[1].completedCount").value(1))
+            .andExpect(jsonPath("$.data.days[2].completedCount").value(0));
+        postgresMvc.perform(get(calendarUrl).secure(true).cookie(guest.cookie())
+                .param("month", "2026-11"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.days[29].completedCount").value(1));
+        postgresMvc.perform(get(calendarUrl).secure(true).cookie(guest.cookie())
+                .param("month", "2026-13"))
+            .andExpect(status().isBadRequest());
+        postgresMvc.perform(head(calendarUrl).secure(true)).andExpect(status().isUnauthorized());
+      } finally {
+        postgresJdbc.update("delete from guest where guest_id in (?, ?)", guest.guestId(), other.guestId());
+      }
+    }
+
+    private void insertCalendarTodo(GuestSession guest, String title, Instant completedAt) {
+      UUID createRequestId = insertTodo(postgresJdbc, guest.guestId(), PAST_DATE, 1, title);
+      postgresJdbc.update("update todo set completed_at = ? where guest_id = ? and create_request_id = ?",
+          completedAt.atOffset(ZoneOffset.UTC), guest.guestId(), createRequestId);
+    }
 
     @Test
     void reordersGeneralTodosAndKeepsSelectedTodoInItsSlot() throws Exception {
@@ -1407,8 +1449,9 @@ class TodoQueryIntegrationTest {
       int sortOrder, String title) {
     UUID createRequestId = UUID.randomUUID();
     jdbcTemplate.update("""
-        insert into todo (guest_id, create_request_id, title, planned_date, sort_order)
-        values (?, ?, ?, ?, ?)
+        insert into todo (guest_id, create_request_id, title, planned_date, sort_order,
+                          version, created_at, last_modified_at)
+        values (?, ?, ?, ?, ?, 0, current_timestamp, current_timestamp)
         """, guestId, createRequestId, title, date, sortOrder);
     return createRequestId;
   }
@@ -1481,8 +1524,9 @@ class TodoQueryIntegrationTest {
   private void insertCompletedTodo(long guestId, LocalDate date, int sortOrder, String title,
       Instant completedAt) {
     jdbcTemplate.update("""
-        insert into todo (guest_id, create_request_id, title, planned_date, sort_order, completed_at)
-        values (?, ?, ?, ?, ?, ?)
+        insert into todo (guest_id, create_request_id, title, planned_date, sort_order, completed_at,
+                          version, created_at, last_modified_at)
+        values (?, ?, ?, ?, ?, ?, 0, current_timestamp, current_timestamp)
         """, guestId, UUID.randomUUID(), title, date, sortOrder, completedAt.atOffset(ZoneOffset.UTC));
   }
 
@@ -1492,7 +1536,8 @@ class TodoQueryIntegrationTest {
     long visitFocusMs = 45_000L;
     long todayFocusMs = persistedFocusMs + visitFocusMs;
     jdbcTemplate.update("""
-        insert into daily_focus (guest_id, focus_date, total_focus_ms) values (?, ?, ?)
+        insert into daily_focus (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
+        values (?, ?, ?, current_timestamp, current_timestamp)
         """, session.guestId(), SEOUL_TODAY, persistedFocusMs);
 
     TimerDurations durations = new TimerDurations(25, 5, 15);
@@ -1554,8 +1599,8 @@ class TodoQueryIntegrationTest {
     UUID createRequestId = UUID.randomUUID();
     jdbcTemplate.update("""
         insert into todo (guest_id, create_request_id, title, planned_date, sort_order,
-                          reference_start_time, reference_end_time)
-        values (?, ?, ?, ?, 1, ?, ?)
+                          reference_start_time, reference_end_time, version, created_at, last_modified_at)
+        values (?, ?, ?, ?, 1, ?, ?, 0, current_timestamp, current_timestamp)
         """, guestId, createRequestId, ORIGINAL_TITLE, date,
         REFERENCE_START_TIME, REFERENCE_END_TIME);
     return findStoredTodoId(guestId, createRequestId);

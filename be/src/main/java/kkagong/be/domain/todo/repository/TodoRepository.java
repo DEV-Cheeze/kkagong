@@ -98,4 +98,22 @@ public interface TodoRepository extends JpaRepository<Todo, Long> {
   List<SpecificDateCompletions> getSpecificDateCompletions(@Param("guestId") Long guestId,
       @Param("dayStart") Instant dayStart,
       @Param("nextDayStart") Instant nextDayStart);
+
+  // 완료 시각 범위는 인덱스로 찾고, 해당 행만 서울 날짜별로 집계한다.
+  @Query(value = """
+      SELECT CAST(completed_at AT TIME ZONE 'Asia/Seoul' AS date) AS "completionDate",
+          COUNT(*) AS "completedCount"
+      FROM todo
+      WHERE guest_id = :guestId AND completed_at >= :start AND completed_at < :end
+      GROUP BY CAST(completed_at AT TIME ZONE 'Asia/Seoul' AS date)
+      """, nativeQuery = true)
+  List<CompletionDayCount> countCompletionsByDay(@Param("guestId") long guestId,
+      @Param("start") Instant start, @Param("end") Instant end);
+
+  interface CompletionDayCount {
+
+    LocalDate getCompletionDate();
+
+    long getCompletedCount();
+  }
 }
