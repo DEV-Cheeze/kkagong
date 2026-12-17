@@ -35,6 +35,7 @@ import kkagong.be.domain.guest.entity.id.DailyFocusId;
 import kkagong.be.domain.guest.repository.DailyFocusRepository;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.FocusSettlementScheduler;
+import kkagong.be.domain.guest.service.FocusSettlementService;
 import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.GuestDeleted;
 import kkagong.be.domain.guest.service.GuestDeletionService;
@@ -119,6 +120,9 @@ class GuestSessionIntegrationTest {
 
   @Autowired
   private FocusSettlementScheduler focusSettlementScheduler;
+
+  @Autowired
+  private FocusSettlementService focusSettlementService;
 
   @Autowired
   private FocusSummaryService focusSummaryService;
@@ -1146,6 +1150,62 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.data.focusDate").value("2026-08-02"))
         .andExpect(jsonPath("$.data.todayFocusMs").value(15 * 60_000))
         .andExpect(jsonPath("$.data.visitFocusMs").value(25 * 60_000));
+  }
+
+  @Test
+  void focusHistoryCombinesSavedPendingAndLiveFocusAcrossSeoulMidnight() throws Exception {
+    String nickname = "집중내역게스트";
+    Cookie session = signUp(nickname);
+    long guestId = guestIdOf(nickname);
+    signUp("타인집중내역");
+    long otherId = guestIdOf("타인집중내역");
+    String historyUrl = "/api/v1/guests/me/focus-history";
+    Instant startedAt = Instant.parse("2026-08-01T14:50:00Z");
+    Instant midnight = startedAt.plusSeconds(600);
+    Instant now = midnight.plusSeconds(300);
+    long durationMs = 25 * 60_000L;
+    LocalDate augustFirst = LocalDate.of(2026, 8, 1);
+    String insertFocus = """
+        insert into daily_focus (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
+        values (?, ?, ?, current_timestamp, current_timestamp)
+        """;
+    jdbcTemplate.update(insertFocus, guestId, augustFirst.minusDays(6), 70_000L);
+    jdbcTemplate.update(insertFocus, guestId, augustFirst, 120_000L);
+    jdbcTemplate.update(insertFocus, otherId, augustFirst, 90_000L);
+
+    when(timerClock.instant()).thenReturn(now);
+    timerStore.update(guestId, current -> new TimerState(UUID.randomUUID(),
+        TimerState.Phase.FOCUS, TimerState.Status.RUNNING, durationMs,
+        startedAt, startedAt.plusMillis(durationMs), null, DEFAULT_DURATIONS, 0));
+    focusSettlementService.settle(guestId, midnight);
+
+    mockMvc.perform(get(historyUrl).secure(true).cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.from").value("2026-07-27"))
+        .andExpect(jsonPath("$.data.to").value("2026-08-02"))
+        .andExpect(jsonPath("$.data.dailyFocus.length()").value(7))
+        .andExpect(jsonPath("$.data.dailyFocus[0].focusMs").value(0))
+        .andExpect(jsonPath("$.data.dailyFocus[5].focusMs").value(720_000))
+        .andExpect(jsonPath("$.data.dailyFocus[6].focusMs").value(300_000))
+        .andExpect(jsonPath("$.data.previousDayFocusMs").value(70_000))
+        .andExpect(jsonPath("$.data.periodTotalMs").value(1_020_000))
+        .andExpect(jsonPath("$.data.dailyAverageMs").value(145_714));
+
+    // 저장 트랜잭션이 먼저 커밋되고 캐시 차감이 늦어져도 같은 날짜를 중복 합산하지 않는다.
+    var snapshot = visitStore.selectPersistItems(new DailyFocusId(guestId, augustFirst)).orElseThrow();
+    jdbcTemplate.update("update daily_focus set total_focus_ms = ? where guest_id = ? and focus_date = ?",
+        snapshot.queryRow().totalMs(), guestId, augustFirst);
+    mockMvc.perform(get(historyUrl).secure(true).cookie(session)
+            .param("from", "2026-08-01").param("to", "2026-08-01"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.periodTotalMs").value(720_000));
+
+    mockMvc.perform(head(historyUrl).secure(true)).andExpect(status().isUnauthorized());
+    mockMvc.perform(get(historyUrl).secure(true).cookie(session).param("from", "2026-07-01"))
+        .andExpect(status().isBadRequest());
+    mockMvc.perform(get(historyUrl).secure(true).cookie(session)
+            .param("from", "2026-06-01").param("to", "2026-08-02"))
+        .andExpect(status().isBadRequest());
   }
 
   @Test

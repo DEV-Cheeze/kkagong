@@ -48,7 +48,7 @@ public class FocusSettlementService {
     return settledState;
   }
 
-  private static Map<LocalDate, Long> splitByDate(Instant from, Instant until) {
+  static Map<LocalDate, Long> splitByDate(Instant from, Instant until) {
     Map<LocalDate, Long> focusMsByDate = new LinkedHashMap<>();
     Instant sliceFrom = from;
     long elapsedBeforeSliceMs = 0L;

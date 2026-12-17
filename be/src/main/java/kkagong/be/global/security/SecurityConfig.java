@@ -39,6 +39,7 @@ public class SecurityConfig {
   private static final String NOTICE_PATH = NOTICES_PATH + "/{noticeId}";
   private static final String NOTICE_LIKE_PATH = NOTICE_PATH + "/like";
   private static final String NOTIFICATIONS_PATH = "/api/v1/notifications";
+  private static final String FOCUS_HISTORY_PATH = "/api/v1/guests/me/focus-history";
   private static final String COMPLETION_CALENDAR_PATH = "/api/v1/todos/completion-records/calendar";
 
   private final AuthService authService;
@@ -98,8 +99,8 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.GET, NOTIFICATIONS_PATH, NOTIFICATIONS_PATH + "/unread-count").authenticated()
             .requestMatchers(HttpMethod.HEAD, NOTIFICATIONS_PATH, NOTIFICATIONS_PATH + "/unread-count").authenticated()
             .requestMatchers(HttpMethod.PUT, NOTIFICATIONS_PATH + "/{notificationId}/read").authenticated()
-            .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary").authenticated()
-            .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary").authenticated()
+            .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/focus-summary", FOCUS_HISTORY_PATH).authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/focus-summary", FOCUS_HISTORY_PATH).authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/guests/me/sound-settings").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/guests/me/sound-settings").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/guests/me/sound-settings/{soundCode}").authenticated()
