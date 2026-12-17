@@ -46,7 +46,7 @@ public class FocusSummaryService {
         todayFocusMs += elapsedMs(todayFrom, countedUntil(runningFocus, now));
       }
       return new FocusSummaryResponse(focusDate, todayFocusMs, visitFocusMs,
-          visitStore.hasDiscardedFocus(focusId));
+          visitStore.hasDiscardedFocus(focusId), visitStore.findVisitStartedAt(guestId));
     });
   }
 
