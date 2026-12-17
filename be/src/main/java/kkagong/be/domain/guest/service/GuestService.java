@@ -102,7 +102,9 @@ public class GuestService {
 
     // 쿠키의 남은 시간을 계산할 수 있도록 서버 로컬 시각을 절대 시각으로 바꾼다.
     Instant expiresAt = guest.getExpiresAt().atZone(ZoneId.systemDefault()).toInstant();
-    return new VisitRenewal(new GuestMeResponse(guestProfile, guestSettings), expiresAt);
+    GuestMeResponse response = new GuestMeResponse(guestProfile, guestSettings,
+        guestId.toString(), guestProfile.drinkType().displayName());
+    return new VisitRenewal(response, expiresAt);
   }
 
   private void publishGuestVisit(Guest guest) {
