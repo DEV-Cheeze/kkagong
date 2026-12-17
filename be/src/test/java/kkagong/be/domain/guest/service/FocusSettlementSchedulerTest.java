@@ -368,7 +368,8 @@ class FocusSettlementSchedulerTest {
         await("지난 날짜 캐시 정리의 게스트 락 대기").atMost(Duration.ofSeconds(5)).until(() -> {
           Thread thread = cleanupThread.get();
           var info = thread == null ? null : threadMonitor.getThreadInfo(thread.threadId());
-          return info != null && info.getThreadState() == Thread.State.BLOCKED
+          // ReentrantLock은 대기 스레드를 park하므로 락 소유자와 WAITING 상태를 함께 확인한다.
+          return info != null && info.getThreadState() == Thread.State.WAITING
               && info.getLockOwnerId() == guestLockOwnerId;
         });
 

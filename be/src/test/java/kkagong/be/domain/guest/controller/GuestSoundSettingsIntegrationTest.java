@@ -35,15 +35,15 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties = {
-    "spring.datasource.url=jdbc:h2:mem:guest-sound-settings;MODE=PostgreSQL;LOCK_TIMEOUT=10000;"
-        + "INIT=CREATE DOMAIN IF NOT EXISTS TIMESTAMPTZ AS TIMESTAMP WITH TIME ZONE",
+    "spring.datasource.url=jdbc:h2:mem:guest-sound-settings;MODE=PostgreSQL;LOCK_TIMEOUT=10000",
     "spring.datasource.driver-class-name=org.h2.Driver",
     "spring.datasource.username=sa",
     "spring.datasource.password=",
     "spring.datasource.hikari.auto-commit=true",
-    "spring.jpa.hibernate.ddl-auto=none",
+    // API와 행 잠금은 H2 스키마로 검증하고, 운영 마이그레이션은 PostgreSQL 테스트에서 검증한다.
+    "spring.jpa.hibernate.ddl-auto=create-drop",
     "spring.jpa.show-sql=false",
-    "spring.flyway.enabled=true"
+    "spring.flyway.enabled=false"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")

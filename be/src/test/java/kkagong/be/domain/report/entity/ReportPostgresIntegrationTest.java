@@ -8,6 +8,7 @@ import jakarta.persistence.PersistenceContext;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import kkagong.be.domain.admin.service.CaseEvidencePurgePlanner;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.report.enums.ReportStatus;
@@ -32,6 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +46,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 })
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 @Import(GuestDeletionService.class)
+// 이 JPA 테스트는 삭제 후 참조만 검증하며 자료 파기 판정은 전용 테스트에서 검증한다.
+@MockitoBean(types = CaseEvidencePurgePlanner.class)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class ReportPostgresIntegrationTest {
 
