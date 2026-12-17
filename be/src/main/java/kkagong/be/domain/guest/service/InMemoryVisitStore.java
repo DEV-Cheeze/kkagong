@@ -154,6 +154,16 @@ public class InMemoryVisitStore {
     return focusPersistenceVersionByGuestId.getOrDefault(guestId, 0L);
   }
 
+  long mergePendingFocus(DailyFocusId id, long savedMs) {
+    DailyFocusTotal cached = dailyFocusMsByKey.get(id);
+    if (cached == null || cached.unpersistedMs() == 0L) {
+      return savedMs;
+    }
+    // DB 커밋 뒤 메모리 반영 전이라면 이미 DB에 포함된 정산분을 다시 더하지 않는다.
+    long baselineMs = cached.persistedMs().orElse(savedMs);
+    return Math.max(savedMs, Math.addExact(baselineMs, cached.unpersistedMs()));
+  }
+
   public Map<LocalDate, PendingDailyFocus> snapshotPendingFocus(long guestId) {
     Map<LocalDate, PendingDailyFocus> snapshot = new HashMap<>();
     // 정산·저장 결과 반영과 같은 게스트 락에서 미저장분과 재시도 여부를 읽는다.

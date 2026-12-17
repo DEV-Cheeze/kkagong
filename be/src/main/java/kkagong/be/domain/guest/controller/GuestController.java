@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.request.AudioSettingsRequest;
@@ -16,6 +17,7 @@ import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
 import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
 import kkagong.be.domain.guest.dto.response.AudioSettingsResponse;
 import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
+import kkagong.be.domain.guest.dto.response.FocusHistoryResponse;
 import kkagong.be.domain.guest.dto.response.FocusSummaryResponse;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.dto.response.MusicSettingsResponse;
@@ -30,6 +32,7 @@ import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.response.ApiResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CookieValue;
@@ -40,6 +43,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -99,6 +103,16 @@ public class GuestController {
 
     FocusSummaryResponse response = focusSummaryService.getSummary(guestId);
     return ApiResponse.ok(response);
+  }
+
+  @GetMapping("/me/focus-history")
+  public ApiResponse<FocusHistoryResponse> getFocusHistory(
+      @AuthenticationPrincipal Long guestId,
+      @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+      LocalDate from,
+      @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+      LocalDate to) {
+    return ApiResponse.ok(focusSummaryService.getHistory(guestId, from, to));
   }
 
   @PatchMapping("/me/profile")
