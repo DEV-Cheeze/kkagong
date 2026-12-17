@@ -39,6 +39,7 @@ public class SecurityConfig {
   private static final String NOTICE_PATH = NOTICES_PATH + "/{noticeId}";
   private static final String NOTICE_LIKE_PATH = NOTICE_PATH + "/like";
   private static final String NOTIFICATIONS_PATH = "/api/v1/notifications";
+  private static final String COMPLETION_CALENDAR_PATH = "/api/v1/todos/completion-records/calendar";
 
   private final AuthService authService;
 
@@ -115,8 +116,8 @@ public class SecurityConfig {
             // 할 일 조회·등록·수정은 쿠키로 인증된 게스트에게 허용한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/todos").authenticated()
-            .requestMatchers(HttpMethod.GET, "/api/v1/todos/completion-records").authenticated()
-            .requestMatchers(HttpMethod.HEAD, "/api/v1/todos/completion-records").authenticated()
+            .requestMatchers(HttpMethod.GET, "/api/v1/todos/completion-records", COMPLETION_CALENDAR_PATH).authenticated()
+            .requestMatchers(HttpMethod.HEAD, "/api/v1/todos/completion-records", COMPLETION_CALENDAR_PATH).authenticated()
             .requestMatchers(HttpMethod.POST, "/api/v1/todos").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/todos/order").authenticated()
             .requestMatchers(HttpMethod.PATCH, "/api/v1/todos/{todoId}").authenticated()

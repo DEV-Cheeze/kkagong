@@ -3,15 +3,22 @@ package kkagong.be.domain.todo.service;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 import kkagong.be.domain.todo.dto.SpecificDateCompletions;
 import kkagong.be.domain.todo.dto.TodoListEntry;
+import kkagong.be.domain.todo.dto.response.TodoCompletionCalendarResponse;
+import kkagong.be.domain.todo.dto.response.TodoCompletionCalendarResponse.Day;
 import kkagong.be.domain.todo.dto.response.TodoCompletionListResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
 import kkagong.be.domain.todo.dto.response.TodoListResponse;
 import kkagong.be.domain.todo.repository.TodoRepository;
+import kkagong.be.domain.todo.repository.TodoRepository.CompletionDayCount;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -51,5 +58,24 @@ public class TodoQueryService {
     List<SpecificDateCompletions> records =
         todoRepository.getSpecificDateCompletions(guestId, dayStart, nextDayStart);
     return new TodoCompletionListResponse(date, records);
+  }
+
+  public TodoCompletionCalendarResponse getCompletionCalendar(long guestId, YearMonth month) {
+    YearMonth selectedMonth = month == null
+        ? YearMonth.from(LocalDate.ofInstant(clock.instant(), SEOUL_ZONE)) : month;
+    if (selectedMonth.getYear() < 1 || selectedMonth.getYear() > 9999) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    LocalDate firstDay = selectedMonth.atDay(1);
+    LocalDate nextMonth = firstDay.plusMonths(1);
+    var countsByDate = todoRepository.countCompletionsByDay(guestId,
+            firstDay.atStartOfDay(SEOUL_ZONE).toInstant(),
+            nextMonth.atStartOfDay(SEOUL_ZONE).toInstant())
+        .stream().collect(Collectors.toMap(CompletionDayCount::getCompletionDate,
+            CompletionDayCount::getCompletedCount));
+    List<Day> days = firstDay.datesUntil(nextMonth)
+        .map(date -> new Day(date, countsByDate.getOrDefault(date, 0L)))
+        .toList();
+    return new TodoCompletionCalendarResponse(selectedMonth, days);
   }
 }

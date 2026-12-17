@@ -2,11 +2,13 @@ package kkagong.be.domain.todo.controller;
 
 import jakarta.validation.Valid;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import kkagong.be.domain.todo.dto.request.TodoCreateRequest;
 import kkagong.be.domain.todo.dto.request.TodoMoveRequest;
 import kkagong.be.domain.todo.dto.request.TodoOrderRequest;
 import kkagong.be.domain.todo.dto.request.TodoSelectRequest;
 import kkagong.be.domain.todo.dto.request.TodoUpdateRequest;
+import kkagong.be.domain.todo.dto.response.TodoCompletionCalendarResponse;
 import kkagong.be.domain.todo.dto.response.TodoCompletionListResponse;
 import kkagong.be.domain.todo.dto.response.TodoCreateResponse;
 import kkagong.be.domain.todo.dto.response.TodoItemResponse;
@@ -141,5 +143,13 @@ public class TodoController {
     TodoCompletionListResponse response = todoQueryService.getCompletionRecords(guestId, date);
 
     return ApiResponse.ok(response);
+  }
+
+  @GetMapping("/completion-records/calendar")
+  public ApiResponse<TodoCompletionCalendarResponse> getCompletionCalendar(
+      @AuthenticationPrincipal Long guestId,
+      @RequestParam(name = "month", required = false) @DateTimeFormat(pattern = "uuuu-MM")
+      YearMonth month) {
+    return ApiResponse.ok(todoQueryService.getCompletionCalendar(guestId, month));
   }
 }
