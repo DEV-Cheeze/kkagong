@@ -155,6 +155,7 @@ class RoomStompIntegrationTest {
   private static final String ASSIGNMENT_SUBSCRIPTION = "/user/queue/room-assigned";
   private static final String MEMBERSHIP_SUBSCRIPTION = "/user/queue/room-membership";
   private static final String ROOM_MEMBERSHIP_URL = "/api/v1/rooms/me";
+  private static final String ROOM_SEAT_URL = ROOM_MEMBERSHIP_URL + "/seat";
   private static final String DISPLAY_SETTINGS_URL = "/api/v1/guests/me/display-settings";
   private static final String PROFILE_URL = "/api/v1/guests/me/profile";
   private static final String TIMER_SETTINGS_URL = "/api/v1/guests/me/timer-settings";
@@ -1451,6 +1452,89 @@ class RoomStompIntegrationTest {
     assertThat(getPublicTaskTitle(roomId, viewer, owner).asString()).isEqualTo("집중할 일");
     assertNoContent(send("DELETE", TODOS_URL + "/" + toDelete, null, owner));
     assertThat(getPublicTaskTitle(roomId, viewer, owner).isNull()).as("삭제").isTrue();
+  }
+
+  @Test
+  void movesToSeatTwentyAndKeepsTheCurrentRoomSubscriptions() throws Exception {
+    GuestSession owner = signUp("좌석변경당사자");
+    GuestSession viewer = signUp("좌석변경관찰자");
+    Room room = roomManager.generateRoom();
+    long roomId = room.getRoomId();
+    var seat = new RoomParticipant(UUID.randomUUID(), owner.guestId(), roomId, 0, NOW);
+    roomManager.addParticipation(seat);
+    roomManager.addParticipation(new RoomParticipant(UUID.randomUUID(), viewer.guestId(), roomId, 1, NOW));
+
+    StompSession ownerTab = openSession(owner);
+    JsonFrames ownerEvents = subscribeToRoom(ownerTab, roomId);
+    JsonFrames membershipEvents = new JsonFrames();
+    ownerTab.subscribe(MEMBERSHIP_SUBSCRIPTION, membershipEvents);
+    awaitSubscriptionProbe(ownerTab);
+    StompSession viewerTab = openSession(viewer);
+    JsonFrames viewerEvents = subscribeToRoom(viewerTab, roomId);
+
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), null).statusCode()).isEqualTo(401);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 21), owner).statusCode()).isEqualTo(400);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 2.5), owner).statusCode()).isEqualTo(400);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 2), owner).statusCode()).isEqualTo(409);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), viewer).statusCode()).isEqualTo(409);
+    assertThat(roomManager.findParticipation(owner.guestId())).contains(seat);
+
+    HttpResponse<String> response = send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), owner);
+    assertThat(response.statusCode()).isEqualTo(200);
+    JsonNode membership = objectMapper.readTree(response.body()).path("data");
+    assertThat(membership.path("assignment").path("seatIndex").asInt()).isEqualTo(19);
+    assertThat(membership).isEqualTo(nextMembership(membershipEvents));
+    assertThat(membership).isEqualTo(getData(ROOM_MEMBERSHIP_URL, owner));
+    RoomParticipant moved = roomManager.findParticipation(owner.guestId()).orElseThrow();
+    assertThat(moved.sameParticipation(seat)).isTrue();
+    assertThat(moved.joinedAt()).isEqualTo(seat.joinedAt());
+
+    JsonNode update = viewerEvents.next("좌석 업데이트");
+    assertThat(roomMemberUpdateData(update, seat).path("seatIndex").asInt()).isEqualTo(19);
+    assertThat(ownerEvents.next("이동한 사용자에게 전달된 방 업데이트")).isEqualTo(update);
+    JsonNode state = getData(roomStateUrl(roomId), viewer);
+    assertThat(state.path("revision").asLong()).isEqualTo(update.path("revision").asLong());
+    assertThat(findPublicParticipant(state, owner.guestId()).path("seatIndex").asInt()).isEqualTo(19);
+
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), owner).statusCode()).isEqualTo(200);
+    awaitSubscriptionProbe(ownerTab);
+    awaitSubscriptionProbe(viewerTab);
+    assertThat(viewerEvents.messages).isEmpty();
+    assertThat(membershipEvents.messages).isEmpty();
+
+    var viewerSeat = roomManager.findParticipation(viewer.guestId()).orElseThrow();
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(viewerSeat, 1), viewer).statusCode())
+        .isEqualTo(200);
+    assertThat(roomManager.findParticipation(viewer.guestId()).orElseThrow().seatIndex()).isZero();
+  }
+
+  @Test
+  void onlyOneGuestCanMoveToTheSameFreeSeat() throws Exception {
+    GuestSession first = signUp("좌석동시선택첫째");
+    GuestSession second = signUp("좌석동시선택둘째");
+    long roomId = roomManager.generateRoom().getRoomId();
+    var firstSeat = new RoomParticipant(UUID.randomUUID(), first.guestId(), roomId, 0, NOW);
+    var secondSeat = new RoomParticipant(UUID.randomUUID(), second.guestId(), roomId, 1, NOW);
+    roomManager.addParticipation(firstSeat);
+    roomManager.addParticipation(secondSeat);
+
+    var firstResult = http.sendAsync(request("PATCH", ROOM_SEAT_URL, seatSelection(firstSeat, 3), first),
+        HttpResponse.BodyHandlers.ofString());
+    var secondResult = http.sendAsync(request("PATCH", ROOM_SEAT_URL, seatSelection(secondSeat, 3), second),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(List.of(firstResult.get(10, SECONDS).statusCode(), secondResult.get(10, SECONDS).statusCode()))
+        .containsExactlyInAnyOrder(200, 409);
+
+    var seats = roomManager.findParticipantsByRoomId(roomId);
+    assertThat(seats).hasSize(2);
+    assertThat(seats.values().stream().filter(p -> p.seatIndex() == 2)).hasSize(1);
+    assertThat(seats.values().stream().map(RoomParticipant::seatIndex)).doesNotHaveDuplicates();
+  }
+
+  private String seatSelection(RoomParticipant participant, Number seatNumber) {
+    return """
+        {"participationId":"%s","seatNumber":%s}
+        """.formatted(participant.participationId(), seatNumber);
   }
 
   @Test

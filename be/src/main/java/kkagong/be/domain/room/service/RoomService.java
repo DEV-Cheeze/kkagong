@@ -87,6 +87,29 @@ public class RoomService {
         .orElseGet(RoomMembershipResponse::solo);
   }
 
+  public RoomMembershipResponse selectSeat(long guestId, UUID participationId, int seatIndex) {
+    synchronized (restrictions.lockFor(guestId)) {
+      if (restrictions.isFullServiceRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.FULL_SERVICE_RESTRICTED);
+      }
+      if (restrictions.isSharedRoomRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.SHARED_ROOM_RESTRICTED);
+      }
+      synchronized (roomManager) {
+        RoomParticipant current = roomManager.findParticipation(guestId)
+            .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+        RoomParticipant moved = roomManager.moveSeat(guestId, participationId, seatIndex);
+        RoomMembershipResponse membership = RoomMembershipResponse.from(moved);
+        if (current.seatIndex() != moved.seatIndex()) {
+          publishMembership(guestId, membership);
+          publishRoomEvent(roomManager.requireRoom(moved.roomId()), MEMBER_UPDATED,
+              Map.of("participationId", moved.participationId(), "seatIndex", moved.seatIndex()));
+        }
+        return membership;
+      }
+    }
+  }
+
   public void leaveRoom(long guestId) {
     synchronized (roomManager) {
       // 마지막 좌석을 반납하면 방이 제거되므로 반납 전에 방 참조를 확보한다.
@@ -188,12 +211,12 @@ public class RoomService {
   private void publishCommittedMemberUpdate(RoomParticipant participant,
       Supplier<Optional<?>> readData) {
     // 같은 참여의 조회와 발행을 직렬화하고 커밋된 최신 값을 DTO로 읽는다.
-    synchronized (participant) {
+    synchronized (restrictions.lockFor(participant.guestId())) {
       readData.get().ifPresent(data -> {
         // DB 조회는 방 락 밖에서 끝낸다. 발행 전에 조회를 시작할 때의 참여가 유효한지 확인한다.
         synchronized (roomManager) {
           if (roomManager.findParticipation(participant.guestId())
-              .filter(participant::equals).isPresent()) {
+              .filter(participant::sameParticipation).isPresent()) {
             publishRoomEvent(roomManager.requireRoom(participant.roomId()), MEMBER_UPDATED, data);
           }
         }

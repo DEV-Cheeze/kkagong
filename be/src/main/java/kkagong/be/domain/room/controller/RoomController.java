@@ -1,7 +1,9 @@
 package kkagong.be.domain.room.controller;
 
+import jakarta.validation.Valid;
 import java.util.UUID;
 import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
+import kkagong.be.domain.room.dto.request.RoomSeatSelectionRequest;
 import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
 import kkagong.be.domain.room.dto.response.RoomParticipantProfileResponse;
 import kkagong.be.domain.room.dto.response.RoomStateResponse;
@@ -13,7 +15,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -32,6 +36,15 @@ public class RoomController {
     // 정기 검사 전에 조회해도 마감에 도달한 배정은 반납한 뒤 응답한다.
     recoveryService.expireGraceIfDue(guestId);
     return ApiResponse.ok(roomService.getMembership(guestId));
+  }
+
+  @PatchMapping("/me/seat")
+  public ApiResponse<RoomMembershipResponse> selectSeat(@AuthenticationPrincipal Long guestId,
+      @Valid @RequestBody RoomSeatSelectionRequest request) {
+    recoveryService.expireDueGraces();
+    // 화면의 좌석 번호는 1부터 시작하고 기존 방 상태의 seatIndex는 0부터 시작한다.
+    return ApiResponse.ok(roomService.selectSeat(guestId, request.participationId(),
+        request.seatNumber().intValueExact() - 1));
   }
 
   @DeleteMapping("/me")

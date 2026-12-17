@@ -10,4 +10,9 @@ public record RoomParticipant(
     int seatIndex,
     Instant joinedAt
 ) {
+
+  public boolean sameParticipation(RoomParticipant other) {
+    return other != null && guestId == other.guestId && roomId == other.roomId
+        && participationId.equals(other.participationId);
+  }
 }
