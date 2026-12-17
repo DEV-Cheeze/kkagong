@@ -352,7 +352,7 @@ class GuestServiceH2IntegrationTest {
 
     assertThat(renewal.response()).isEqualTo(new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
-        new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true)));
+        new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true)));
     StoredGuest renewed = findGuestByHash(tokenHash);
     assertThat(renewed.guestId()).isEqualTo(guestId);
     assertThat(renewed.lastSeenAt()).isBetween(before, after);
