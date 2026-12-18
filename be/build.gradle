@@ -59,4 +59,5 @@ dependencyManagement {
 
 tasks.named('test') {
 	useJUnitPlatform()
+	maxHeapSize = '1g'
 }
