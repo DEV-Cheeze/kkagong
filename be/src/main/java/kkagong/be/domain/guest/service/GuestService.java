@@ -1,0 +1,235 @@
+package kkagong.be.domain.guest.service;
+
+import jakarta.transaction.Transactional;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import kkagong.be.domain.guest.dto.GuestProfile;
+import kkagong.be.domain.guest.dto.GuestSettings;
+import kkagong.be.domain.guest.dto.request.AudioSettingsRequest;
+import kkagong.be.domain.guest.dto.request.DisplaySettingsRequest;
+import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
+import kkagong.be.domain.guest.dto.request.MusicSettingsRequest;
+import kkagong.be.domain.guest.dto.request.ProfileUpdateRequest;
+import kkagong.be.domain.guest.dto.request.SoundSettingsRequest;
+import kkagong.be.domain.guest.dto.request.TimerSettingsRequest;
+import kkagong.be.domain.guest.dto.response.AudioSettingsResponse;
+import kkagong.be.domain.guest.dto.response.DisplaySettingsResponse;
+import kkagong.be.domain.guest.dto.response.GuestMeResponse;
+import kkagong.be.domain.guest.dto.response.MusicSettingsResponse;
+import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
+import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
+import kkagong.be.domain.guest.dto.response.TimerSettingsResponse;
+import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.entity.GuestSetting;
+import kkagong.be.domain.guest.entity.GuestSoundSetting;
+import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
+import kkagong.be.domain.guest.enums.SoundCodes;
+import kkagong.be.domain.guest.event.GuestAccessRecorded;
+import kkagong.be.domain.guest.event.GuestVisitRecorded;
+import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
+import kkagong.be.domain.room.event.GuestProfileChanged;
+import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.exception.ErrorException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+
+@Service
+@RequiredArgsConstructor
+public class GuestService {
+
+  private static final ZoneId SEOUL_ZONE = ZoneId.of("Asia/Seoul");
+
+  private final SessionTokenGenerator sessionTokenGenerator;
+  private final GuestRepository guestRepository;
+  private final GuestSettingService guestSettingService;
+  private final GuestSoundSettingRepository guestSoundSettingRepository;
+  private final ApplicationEventPublisher events;
+
+  @Transactional
+  public String guestSignUp(GuestSignUpRequest request){
+    //닉네임, 커피, 캐릭터를 종합한 기본 객체 생성
+    Guest guest = Guest.create(request.characterType(), request.nickname(), request.drinkType());
+
+    //해시 값 계산 후 객체에 지정
+    String token = sessionTokenGenerator.generate();
+    String hash = sessionTokenGenerator.hashForLookup(token);
+
+    guest.assignToken(hash);
+
+    //Sha-256값 리턴
+    guestRepository.save(guest);
+    guestSettingService.initialize(guest);
+
+    // 가입 발급일은 커밋이 성공한 뒤 집계 단계에서 정한다.
+    events.publishEvent(new GuestAccessRecorded.Issuance());
+
+    // 신규 게스트의 첫 정상 접속도 IP 저장 대상으로 등록한다.
+    publishGuestVisit(guest);
+    return token;
+  }
+
+  @Transactional
+  public VisitRenewal getMeAndRenewVisit(Long guestId) {
+    // 잠금 안에서 직전 접속을 읽고 현재 시각으로 정상 접속을 갱신한다.
+    LocalDateTime previousVisit = guestRepository.findLastSeenAtForUpdate(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
+    LocalDateTime now = LocalDateTime.now();
+    renewGuestExpiration(guestId, now);
+
+    // 갱신한 행에서 응답에 필요한 프로필·설정과 실제 저장된 만료 시각을 읽는다.
+    Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(
+        ErrorCode.GUEST_NOT_FOUND));
+
+    GuestSetting guestSetting = guest.getGuestSetting();
+
+    GuestSettings guestSettings = GuestSettings.from(guestSetting);
+    GuestProfile guestProfile = GuestProfile.from(guest);
+
+    // 서울 날짜가 바뀐 첫 요청만 실제 재방문일에 집계한다.
+    LocalDate visitDate = toSeoulDate(now);
+    if (visitDate.isAfter(toSeoulDate(previousVisit))) {
+      events.publishEvent(new GuestAccessRecorded.Revisit(visitDate));
+    }
+    // 같은 날 다시 방문해도 정상 접속 IP는 새로 수집한다.
+    publishGuestVisit(guest);
+
+    // 쿠키의 남은 시간을 계산할 수 있도록 서버 로컬 시각을 절대 시각으로 바꾼다.
+    Instant expiresAt = guest.getExpiresAt().atZone(ZoneId.systemDefault()).toInstant();
+    GuestMeResponse response = new GuestMeResponse(guestProfile, guestSettings,
+        guestId.toString(), guestProfile.drinkType().displayName());
+    return new VisitRenewal(response, expiresAt);
+  }
+
+  private void publishGuestVisit(Guest guest) {
+    // 게스트에 저장한 접속 시각을 커밋 후 IP 저장에 그대로 사용한다.
+    Instant collectedAt = guest.getLastSeenAt().atZone(ZoneId.systemDefault()).toInstant();
+    events.publishEvent(new GuestVisitRecorded(guest.getGuestId(), collectedAt));
+  }
+
+  @Transactional
+  public void renewGuestExpiration(Long guestId) {
+    renewGuestExpiration(guestId, LocalDateTime.now());
+  }
+
+  private void renewGuestExpiration(Long guestId, LocalDateTime now) {
+    // DB에서 기존 만료와 이번 방문의 30일 기한 중 더 늦은 값으로 갱신한다.
+    int renewedCount = guestRepository.renewGuestExpiration(guestId, now, now.plusDays(30));
+    if (renewedCount == 0) {
+      // 잠금 대기 중 만료되거나 삭제됐다면 재방문을 거부한다.
+      throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
+    }
+  }
+
+  private static LocalDate toSeoulDate(LocalDateTime serverLocalTime) {
+    return serverLocalTime.atZone(ZoneId.systemDefault()).withZoneSameInstant(SEOUL_ZONE)
+        .toLocalDate();
+  }
+
+  @Transactional
+  public SoundSettingsResponse updateSoundSettings(Long guestId, SoundCodes code, SoundSettingsRequest request){
+    if (!SoundCodes.availableCodes().contains(code)
+        || (request.volume() == null && request.enabled() == null)) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    //동시성 제어를 위한 락 획득 (다른 탭에서 동시에 업데이트 할 수 있으므로)
+    Guest guest = guestSoundSettingRepository.getGuestForUpdate(guestId).orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+
+    //DB에 있다면 업데이트, 아니면 insert (더티체킹)
+    GuestSoundSettingId id = new GuestSoundSettingId(guestId, code);
+    var isExists = guestSoundSettingRepository.findById(id);
+    GuestSoundSetting soundSetting = isExists.orElseGet(() -> new GuestSoundSetting(guest, code));
+
+    soundSetting.changeSetting(request.volume(), request.enabled());
+
+    if(isExists.isEmpty()){
+      guestSoundSettingRepository.save(soundSetting);
+    }
+
+    return new SoundSettingsResponse(code, soundSetting.getVolume(), soundSetting.isEnabled());
+  }
+
+  public List<SoundInfoResponse> getSoundInfo(Long guestId){
+
+    List<SoundCodes> availableCodes = SoundCodes.availableCodes();
+    Map<SoundCodes, SoundInfoResponse> guestSoundMap = guestSoundSettingRepository
+        .findAllByGuestId(guestId, availableCodes)
+        .stream()
+        .collect(Collectors.toMap(SoundInfoResponse::soundCodes, setting -> setting));
+
+    return availableCodes.stream()
+        .map(code -> guestSoundMap.getOrDefault(code, new SoundInfoResponse(code, 50, false)))
+        .toList();
+  }
+
+  public AudioSettingsResponse updateAudioSettings(Long guestId, AudioSettingsRequest request) {
+    if (request.endSoundEnabled() == null && request.masterMuted() == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    GuestSetting setting = guestSettingService.updateAudioSettings(guestId, request.endSoundEnabled(),
+        request.masterMuted());
+    return AudioSettingsResponse.from(setting);
+  }
+
+  public MusicSettingsResponse getMusicSettings(Long guestId) {
+    return MusicSettingsResponse.from(guestSettingService.getSettings(guestId));
+  }
+
+  public MusicSettingsResponse updateMusicSettings(Long guestId, MusicSettingsRequest request) {
+    if (request.volume() == null && request.shuffleEnabled() == null
+        && request.spatialAudioEnabled() == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    GuestSetting setting = guestSettingService.updateMusicSettings(guestId, request.volume(),
+        request.shuffleEnabled(), request.spatialAudioEnabled());
+    return MusicSettingsResponse.from(setting);
+  }
+
+  public TimerSettingsResponse updateTimerSettings(Long guestId, TimerSettingsRequest request) {
+    if (request.focusMinutes() == null && request.shortBreakMinutes() == null
+        && request.longBreakMinutes() == null && request.autoTransition() == null) { // 요청 형식이 아예 없을경우 에러 반환
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+
+    GuestSetting setting = guestSettingService.updateTimerSettings(guestId, request.focusMinutes(),
+        request.shortBreakMinutes(), request.longBreakMinutes(), request.autoTransition());
+    return TimerSettingsResponse.from(setting);
+  }
+
+  public DisplaySettingsResponse updateDisplaySettings(Long guestId, DisplaySettingsRequest request) {
+    if (request.shareCurrentTask() == null && request.shareTodayTasks() == null) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    GuestSetting setting = guestSettingService.updateTaskSharing(guestId, request.shareCurrentTask(),
+        request.shareTodayTasks());
+    return new DisplaySettingsResponse(setting.isShareCurrentTask(), setting.isShareTodayTasks());
+  }
+
+  @Transactional
+  public GuestProfile updateGuestProfile(Long guestId, ProfileUpdateRequest request){
+
+    Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+
+    GuestProfile previous = GuestProfile.from(guest);
+    guest.updateGuestInfo(request.characterType(), request.nickname(), request.drinkType());
+    GuestProfile profile = GuestProfile.from(guest);
+
+    // 공개 필드가 실제로 달라졌을 때만 커밋 후 방 통지를 예약한다.
+    if (!previous.equals(profile)) {
+      events.publishEvent(new GuestProfileChanged(guestId));
+    }
+    return profile;
+  }
+
+  public record VisitRenewal(GuestMeResponse response, Instant expiresAt) {
+  }
+}

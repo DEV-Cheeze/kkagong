@@ -2,9 +2,16 @@ spring:
   output:
     ansi:
       enabled: always
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      # 파일 합계 15 MiB에 제목·본문과 multipart 헤더를 더한 크기까지 받는다.
+      max-request-size: 16MB
   datasource:
     hikari:
       auto-commit: false
+  flyway:
+    enabled: false
   jpa:
     properties:
       hibernate:
@@ -14,3 +21,32 @@ spring:
     hibernate:
       ddl-auto: validate
     show-sql: true
+
+server:
+  # IP 판정기가 실제 연결 상대와 전달 헤더를 구분할 수 있도록 원격 주소를 그대로 둔다.
+  forward-headers-strategy: none
+  servlet:
+    session:
+      tracking-modes: cookie
+      cookie:
+        # 운영 API 경로에서 사용할 서버 세션 식별자다.
+        name: ADMIN_SESSION
+        path: /api/v1/admin
+        http-only: true
+        secure: true
+        same-site: lax
+
+kkagong:
+  inquiry:
+    s3:
+      # 문의 첨부는 배포 환경에서 지정한 비공개 버킷에 저장한다.
+      bucket: "${KKAGONG_INQUIRY_S3_BUCKET:}"
+      region: "${KKAGONG_INQUIRY_S3_REGION:}"
+  network:
+    # 배포 경로를 확인한 뒤 허용 프록시 IP 또는 CIDR을 쉼표로 구분해 등록한다.
+    trusted-proxies: "${KKAGONG_NETWORK_TRUSTED_PROXIES:}"
+  admin:
+    bootstrap:
+      # 최초 관리자 등록에 사용할 값은 배포 환경에서 주입한다.
+      login-id: "${KKAGONG_ADMIN_BOOTSTRAP_LOGIN_ID:}"
+      password: "${KKAGONG_ADMIN_BOOTSTRAP_PASSWORD:}"

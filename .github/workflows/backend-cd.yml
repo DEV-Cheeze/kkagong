@@ -1,0 +1,170 @@
+name: Backend CD
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/backend-ci.yml
+
+  publish:
+    name: Publish backend image to ECR
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      image_uri: ${{ steps.image.outputs.uri }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            be/*.gradle
+            be/gradle/wrapper/gradle-wrapper.properties
+      - name: Build Spring Boot JAR
+        working-directory: be
+        run: bash ./gradlew --no-daemon --console=plain bootJar
+      - name: Assume the ECR publisher role
+        id: aws
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ECR_PUBLISH_ROLE_ARN }}
+      - name: Push commit-tagged image and resolve its digest
+        id: image
+        env:
+          AWS_ACCOUNT_ID: ${{ steps.aws.outputs.aws-account-id }}
+          ECR_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
+          IMAGE_PLATFORM: ${{ vars.BACKEND_IMAGE_PLATFORM || 'linux/amd64' }}
+        run: |
+          : "${ECR_REPOSITORY:?Set the ECR_BACKEND_REPOSITORY repository variable}"
+          registry="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          repository_uri="$registry/$ECR_REPOSITORY"
+          image_tag="$repository_uri:$GITHUB_SHA"
+
+          describe_image() {
+            aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+              --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text
+          }
+
+          # Reuse the immutable tag when a deployment is retried for this commit.
+          if lookup="$(describe_image 2>&1)"; then
+            digest="$lookup"
+          elif [[ "$lookup" == *ImageNotFoundException* ]]; then
+            aws ecr get-login-password |
+              docker login --username AWS --password-stdin "$registry"
+            docker build --platform "$IMAGE_PLATFORM" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image_tag" be
+            docker push "$image_tag"
+            digest="$(describe_image)"
+          else
+            printf '%s\n' "$lookup" >&2
+            exit 1
+          fi
+
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'ECR did not return a valid image digest.' >&2
+            exit 1
+          fi
+          printf 'uri=%s@%s\n' "$repository_uri" "$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy backend through CodeDeploy
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assume the deployment role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      - name: Upload the S3 revision and run CodeDeploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_BUCKET: ${{ vars.CODEDEPLOY_ARTIFACT_BUCKET }}
+          DEPLOY_APP: ${{ vars.CODEDEPLOY_APPLICATION }}
+          DEPLOY_GROUP: ${{ vars.CODEDEPLOY_DEPLOYMENT_GROUP }}
+          IMAGE_URI: ${{ needs.publish.outputs.image_uri }}
+        run: |
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$GITHUB_SHA" != "$main_sha" ]]; then
+            echo 'A newer commit is already on main. Skipping this deployment.'
+            exit 0
+          fi
+          : "${DEPLOY_BUCKET:?Set CODEDEPLOY_ARTIFACT_BUCKET in the production environment}"
+          : "${DEPLOY_APP:?Set CODEDEPLOY_APPLICATION in the production environment}"
+          : "${DEPLOY_GROUP:?Set CODEDEPLOY_DEPLOYMENT_GROUP in the production environment}"
+          if [[ ! "$IMAGE_URI" =~ ^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
+            echo 'The publish job must provide an ECR image URI with a SHA-256 digest.' >&2
+            exit 1
+          fi
+
+          group_style="$(aws deploy get-deployment-group --application-name "$DEPLOY_APP" \
+            --deployment-group-name "$DEPLOY_GROUP" \
+            --query 'deploymentGroupInfo.deploymentStyle.[deploymentType,deploymentOption]' --output text)"
+          read -r deployment_type deployment_option <<< "$group_style"
+          if [[ "$deployment_type" != IN_PLACE || "$deployment_option" != WITHOUT_TRAFFIC_CONTROL ]]; then
+            echo 'Use an in-place CodeDeploy group without load balancer traffic control.' >&2
+            exit 1
+          fi
+
+          staging="$(mktemp -d "$RUNNER_TEMP/backend-deploy.XXXXXXXX")"
+          trap 'rm -rf -- "$staging"' EXIT
+          revision_dir="$staging/revision"
+          mkdir -- "$revision_dir"
+          # The production .env stays on EC2. Copy only these release inputs.
+          install -m 644 be/deploy/{appspec.yml,compose.prod.yml,nginx.conf} "$revision_dir/"
+          install -m 755 be/deploy/deploy.sh "$revision_dir/"
+          printf '%s\n' "$IMAGE_URI" > "$revision_dir/image-uri"
+          archive="$staging/backend.zip"
+          (cd "$revision_dir" && zip -q "$archive" appspec.yml compose.prod.yml nginx.conf deploy.sh image-uri)
+
+          object_key="deploy/$GITHUB_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.zip"
+          upload="$(aws s3api put-object --bucket "$DEPLOY_BUCKET" --key "$object_key" \
+            --body "$archive" --content-type application/zip --if-none-match '*' --output json)"
+          revision="$(jq -ce --arg bucket "$DEPLOY_BUCKET" --arg key "$object_key" '
+            {revisionType:"S3", s3Location: ({bucket:$bucket,key:$key,bundleType:"zip",
+              eTag:(.ETag | gsub("\""; ""))} + (if .VersionId then {version:.VersionId} else {} end))}
+            ' <<< "$upload")"
+
+          deployment_id="$(aws deploy create-deployment --application-name "$DEPLOY_APP" \
+            --deployment-group-name "$DEPLOY_GROUP" --revision "$revision" \
+            --auto-rollback-configuration enabled=true,events=DEPLOYMENT_FAILURE \
+            --query deploymentId --output text)"
+          echo "CodeDeploy deployment: $deployment_id"
+          if ! aws deploy wait deployment-successful --deployment-id "$deployment_id"; then
+            aws deploy get-deployment --deployment-id "$deployment_id" \
+              --query 'deploymentInfo.{status:status,error:errorInformation,rollback:rollbackInfo}' \
+              --output json
+            exit 1
+          fi
