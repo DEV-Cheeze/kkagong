@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import kkagong.be.domain.guest.dto.GuestProfile;
+import kkagong.be.domain.guest.dto.response.FocusHistoryResponse.DailyFocus;
 import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.FocusSummaryService.VisitFocusSnapshot;
 import kkagong.be.domain.room.dto.ParticipantNotebookRow;
@@ -58,6 +59,9 @@ public class RoomStateService {
     }
     ParticipantNotebookRow profile = rows.getFirst();
     TodayTasks todayTasks = profile.getShareTodayTasks() ? toTodayTasks(today, rows) : null;
+    LocalDate first = today.withDayOfMonth(1).minusMonths(1);
+    List<DailyFocus> dailyFocus = focusSummaryService.getHistory(target.guestId(), first, today)
+        .dailyFocus();
 
     synchronized (roomManager) {
       // 조회 중 어느 쪽이든 자리를 반납했다면 이전 배정으로 읽은 응답을 반환하지 않는다.
@@ -68,7 +72,7 @@ public class RoomStateService {
     return new RoomParticipantProfileResponse(participationId, toGuestProfile(profile),
         PublicTimer.from(visit.timerState(), profile.getFocusMinutes(), visit.serverNow()),
         visit.visitStartedAt(), visit.visitFocusMs(), profile.getShareCurrentTask(),
-        profile.getCurrentTaskTitle(), profile.getShareTodayTasks(), todayTasks);
+        profile.getCurrentTaskTitle(), profile.getShareTodayTasks(), todayTasks, dailyFocus);
   }
 
   private TodayTasks toTodayTasks(LocalDate today, List<ParticipantNotebookRow> rows) {
