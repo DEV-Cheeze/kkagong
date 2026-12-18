@@ -11,8 +11,6 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -49,6 +47,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongPredicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -81,6 +80,7 @@ import kkagong.be.global.room.RoomSettings;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import kkagong.be.global.stomp.event.LastGuestSessionDisconnected;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -125,6 +125,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -149,6 +150,8 @@ import tools.jackson.databind.ObjectMapper;
 @AutoConfigureTestDatabase(replace = Replace.ANY)
 @ActiveProfiles("test")
 @Import(RoomStompIntegrationTest.FixedClockConfig.class)
+// 고정 시각을 변경하는 사이 백그라운드 검사가 먼저 실행되지 않도록 만료 검사는 테스트에서 직접 호출한다.
+@MockitoBean(name = "stompHeartbeatTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
 class RoomStompIntegrationTest {
 
   private static final String JOIN_DESTINATION = "/app/rooms/join";
@@ -250,8 +253,8 @@ class RoomStompIntegrationTest {
   @MockitoSpyBean
   private ChunkWriter chunkWriter;
 
-  @MockitoSpyBean(name = "roomTestClock")
-  private Clock roomTestClock;
+  @Autowired
+  private RoomTestClock roomTestClock;
 
   @MockitoSpyBean
   private RoomService roomService;
@@ -259,20 +262,28 @@ class RoomStompIntegrationTest {
   @MockitoSpyBean
   private RoomFactory roomFactory;
 
+  @BeforeEach
+  void resetTestClock() {
+    roomTestClock.set(NOW);
+  }
+
   @AfterEach
   void disconnectSessionsAndRemoveFixtures() {
-    sessions.stream().filter(StompSession::isConnected).forEach(StompSession::disconnect);
-    stomp.stop();
-    http.close();
-    guestIdsWithFixtures.forEach(roomManager::removeParticipation);
-    focusIdsWithFixtures.forEach(id -> {
-      // 미정산분을 조회한 타이머도 고정 시각까지 정산해 종료 훅의 저장 대상에 다시 들어가지 않게 한다.
-      focusSettlementService.settle(id.getGuestId(), NOW);
-      visitStore.removePendingWritesById(id);
-    });
-    // 서버 전체의 실행 수를 집계하므로 다음 테스트 전에 해당 타이머를 정리한다.
-    focusIdsWithFixtures.stream().map(DailyFocusId::getGuestId).distinct()
-        .forEach(guestId -> timerStore.clearGuest(guestId, () -> {}));
+    try {
+      sessions.stream().filter(StompSession::isConnected).forEach(StompSession::disconnect);
+      stomp.stop();
+      http.close();
+    } finally {
+      guestIdsWithFixtures.forEach(roomManager::removeParticipation);
+      focusIdsWithFixtures.forEach(id -> {
+        // 미정산분을 조회한 타이머도 고정 시각까지 정산해 종료 훅의 저장 대상에 다시 들어가지 않게 한다.
+        focusSettlementService.settle(id.getGuestId(), NOW);
+        visitStore.removePendingWritesById(id);
+      });
+      // 서버 전체의 실행 수를 집계하므로 다음 테스트 전에 해당 타이머를 정리한다.
+      focusIdsWithFixtures.stream().map(DailyFocusId::getGuestId).distinct()
+          .forEach(guestId -> timerStore.clearGuest(guestId, () -> {}));
+    }
   }
 
   @Test
@@ -290,7 +301,7 @@ class RoomStompIntegrationTest {
     assertThat(oldEnd).isNotNull();
 
     Instant settledAt = NOW.plusSeconds(45);
-    doReturn(settledAt).when(roomTestClock).instant();
+    roomTestClock.set(settledAt);
     TimerState settled = focusSettlementService.settle(guest.guestId(), settledAt).orElseThrow();
     DailyFocusId focusId = new DailyFocusId(guest.guestId(), SEOUL_TODAY);
     assertFocusTotals(guest, 45_000L);
@@ -335,7 +346,7 @@ class RoomStompIntegrationTest {
     verify(reservation).cancel(false);
 
     // 삭제 전에 이미 실행 큐에 들어간 예약을 종료 시각 뒤에 호출한다.
-    doReturn(running.endsAt().plusMillis(1)).when(roomTestClock).instant();
+    roomTestClock.set(running.endsAt().plusMillis(1));
     oldEnd.run();
     assertClearedStudyState(guest, focusId);
     assertThat(send("GET", FOCUS_SUMMARY_URL, null, guest).statusCode()).isEqualTo(401);
@@ -347,7 +358,7 @@ class RoomStompIntegrationTest {
     holdInitialFocusEnd(new LinkedBlockingQueue<>());
     startFocus(guest);
     Instant settledAt = NOW.plusSeconds(45);
-    doReturn(settledAt).when(roomTestClock).instant();
+    roomTestClock.set(settledAt);
     focusSettlementService.settle(guest.guestId(), settledAt);
     DailyFocusId focusId = new DailyFocusId(guest.guestId(), SEOUL_TODAY);
     assertFocusTotals(guest, 45_000L);
@@ -448,7 +459,7 @@ class RoomStompIntegrationTest {
 
       // 연결 시각과 마지막 탭 종료 시각을 구분해 이벤트에 기록된 시간을 확인한다.
       Instant lastClosedAt = NOW.plusSeconds(10);
-      doReturn(lastClosedAt).when(roomTestClock).instant();
+      roomTestClock.set(lastClosedAt);
       secondTab.disconnect();
       SessionDisconnectEvent lastClosed = handledDisconnects.poll(5, SECONDS);
       assertThat(lastClosed).as("마지막 탭 종료 처리").isNotNull();
@@ -478,18 +489,18 @@ class RoomStompIntegrationTest {
     try (WebSocketSession tab = openHeartbeatTab(guest)) {
       TimerState running = startFocus(guest);
       Instant lastSignalAt = NOW.plusSeconds(5);
-      doReturn(lastSignalAt).when(roomTestClock).instant();
+      roomTestClock.set(lastSignalAt);
       tab.sendMessage(new TextMessage("\n"));
       assertThat(heartbeatDeliveries.poll(5, SECONDS)).isEqualTo(new HeartbeatDelivery(true, null));
 
-      doReturn(lastSignalAt.plusSeconds(59)).when(roomTestClock).instant();
+      roomTestClock.set(lastSignalAt.plusSeconds(59));
       sessionRegistry.expireInactiveSessions();
       assertThat(lastDisconnects).as("마지막 신호 후 59초").isEmpty();
       assertThat(timerStore.find(guest.guestId())).contains(running);
 
       Instant deadline = lastSignalAt.plusSeconds(60);
       LastGuestSessionDisconnected expected = new LastGuestSessionDisconnected(guest.guestId(), deadline);
-      doReturn(deadline).when(roomTestClock).instant();
+      roomTestClock.set(deadline);
       sessionRegistry.expireInactiveSessions();
       await("마지막 신호 후 정확히 60초에 단절").atMost(5, SECONDS).untilAsserted(() -> {
         assertThat(lastDisconnects).containsExactly(expected);
@@ -499,7 +510,7 @@ class RoomStompIntegrationTest {
         });
       });
 
-      doReturn(deadline.plusSeconds(1)).when(roomTestClock).instant();
+      roomTestClock.set(deadline.plusSeconds(1));
       tab.sendMessage(new TextMessage("\n"));
       HeartbeatDelivery late = heartbeatDeliveries.poll(5, SECONDS);
       assertThat(late).as("만료된 소켓의 늦은 하트비트").isNotNull();
@@ -535,7 +546,7 @@ class RoomStompIntegrationTest {
 
       // 아무 신호를 보내지 않는 탭이 만료된 이후에도 다른 탭은 20초마다 하트비트를 보낸다.
       for (long elapsedSeconds : List.of(20L, 40L, 60L, 80L)) {
-        doReturn(NOW.plusSeconds(elapsedSeconds)).when(roomTestClock).instant();
+        roomTestClock.set(NOW.plusSeconds(elapsedSeconds));
         activeTab.sendMessage(new TextMessage("\n"));
         assertThat(heartbeatDeliveries.poll(5, SECONDS))
             .isEqualTo(new HeartbeatDelivery(true, null));
@@ -562,20 +573,20 @@ class RoomStompIntegrationTest {
 
     Instant disconnectedAt = NOW.plusSeconds(45);
     BlockingQueue<SessionDisconnectEvent> closures = observeHandledDisconnects(guest);
-    doReturn(disconnectedAt).when(roomTestClock).instant();
+    roomTestClock.set(disconnectedAt);
     originalTab.session.disconnect();
     assertThat(closures.poll(5, SECONDS)).as("기존 탭 종료 처리").isNotNull();
     assertRoomMetrics(1, 1);
 
     // 유예 중인 배정의 만료 검사가 이전 마감을 넘겨 늦게 실행되는 순서를 재현한다.
     Runnable delayedExpiry = () -> recoveryService.expireGraceIfDue(guest.guestId());
-    doReturn(disconnectedAt.plusSeconds(59)).when(roomTestClock).instant();
+    roomTestClock.set(disconnectedAt.plusSeconds(59));
     StompSession recoveredTab = openSession(guest);
     awaitSubscriptionProbe(recoveredTab);
     assertRoomVisit(guest, originalSeat, NOW, 45_000L);
     assertFocusTotals(guest, 45_000L);
 
-    doReturn(disconnectedAt.plusSeconds(61)).when(roomTestClock).instant();
+    roomTestClock.set(disconnectedAt.plusSeconds(61));
     delayedExpiry.run();
     assertThat(roomManager.findParticipation(guest.guestId())).contains(originalSeat);
     assertRoomMetrics(1, 1);
@@ -593,13 +604,13 @@ class RoomStompIntegrationTest {
 
     Instant disconnectedAt = NOW.plusSeconds(45);
     BlockingQueue<SessionDisconnectEvent> closures = observeHandledDisconnects(guest);
-    doReturn(disconnectedAt).when(roomTestClock).instant();
+    roomTestClock.set(disconnectedAt);
     originalTab.session.disconnect();
     assertThat(closures.poll(5, SECONDS)).as("유예 시작 처리").isNotNull();
     assertRoomVisit(guest, originalSeat, NOW, 45_000L);
 
     Instant deadline = disconnectedAt.plusSeconds(60);
-    doReturn(deadline.minusSeconds(1)).when(roomTestClock).instant();
+    roomTestClock.set(deadline.minusSeconds(1));
     var rejected = http.newWebSocketBuilder().subprotocols("v12.stomp")
         .header(HttpHeaders.COOKIE, "guestId=invalid-session-token")
         .buildAsync(URI.create("ws://localhost:" + port + "/ws-stomp"), new WebSocket.Listener() {})
@@ -613,7 +624,7 @@ class RoomStompIntegrationTest {
     assertRoomMetrics(1, 1);
     assertRoomVisit(guest, originalSeat, NOW, 45_000L);
 
-    doReturn(deadline).when(roomTestClock).instant();
+    roomTestClock.set(deadline);
     RoomConnection reconnectedTab = connect(guest);
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
     assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
@@ -638,12 +649,12 @@ class RoomStompIntegrationTest {
     DisconnectedTimer disconnected = disconnectRunningTimer(guest);
     TimerState paused = disconnected.paused();
 
-    doReturn(disconnected.disconnectedAt().plusSeconds(60)).when(roomTestClock).instant();
+    roomTestClock.set(disconnected.disconnectedAt().plusSeconds(60));
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
     assertThat(timerStore.find(guest.guestId())).contains(paused);
 
     Instant recoveryDeadline = disconnected.disconnectedAt().plus(Duration.ofHours(24));
-    doReturn(recoveryDeadline.minusSeconds(1)).when(roomTestClock).instant();
+    roomTestClock.set(recoveryDeadline.minusSeconds(1));
     StompSession restored = openSession(guest);
     awaitSubscriptionProbe(restored);
 
@@ -653,7 +664,7 @@ class RoomStompIntegrationTest {
     assertThat(timer.path("remainingMs").asLong()).isEqualTo(paused.pausedRemainingMs());
 
     // 복구 뒤 원래 마감이 지나도 일시정지가 유지되며, 구간은 수동 재개 시각부터 다시 진행된다.
-    doReturn(recoveryDeadline).when(roomTestClock).instant();
+    roomTestClock.set(recoveryDeadline);
     timerStore.expireRecoveries();
     assertThat(timerStore.find(guest.guestId())).contains(paused);
     Instant resumedEndsAt = recoveryDeadline.plusMillis(paused.pausedRemainingMs());
@@ -678,7 +689,7 @@ class RoomStompIntegrationTest {
     DisconnectedTimer disconnected = disconnectRunningTimer(guest);
 
     Instant recoveryDeadline = disconnected.disconnectedAt().plus(Duration.ofHours(24));
-    doReturn(recoveryDeadline.plusSeconds(secondsAfterDeadline)).when(roomTestClock).instant();
+    roomTestClock.set(recoveryDeadline.plusSeconds(secondsAfterDeadline));
     openSession(guest);
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
 
@@ -710,14 +721,14 @@ class RoomStompIntegrationTest {
     Runnable oldEnd = endCallbacks.poll();
     assertThat(oldEnd).as("실제 종료 예약 콜백").isNotNull();
 
-    doReturn(NOW.plusSeconds(15)).when(roomTestClock).instant();
+    roomTestClock.set(NOW.plusSeconds(15));
     firstTab.disconnect();
     assertThat(handledDisconnects.poll(5, SECONDS)).as("첫 탭 종료 처리").isNotNull();
     awaitSubscriptionProbe(secondTab);
     assertThat(timerStore.find(guest.guestId())).contains(running);
     verify(reservation, never()).cancel(false);
 
-    doReturn(NOW.plusSeconds(45)).when(roomTestClock).instant();
+    roomTestClock.set(NOW.plusSeconds(45));
     secondTab.disconnect();
     assertThat(handledDisconnects.poll(5, SECONDS)).as("마지막 탭 종료 처리").isNotNull();
 
@@ -730,7 +741,7 @@ class RoomStompIntegrationTest {
     verify(reservation).cancel(false);
 
     // 취소 시점에 이미 실행을 시작한 콜백처럼 예정 종료 시각 뒤에 기존 예약을 호출한다.
-    doReturn(running.endsAt().plusSeconds(1)).when(roomTestClock).instant();
+    roomTestClock.set(running.endsAt().plusSeconds(1));
     oldEnd.run();
     assertThat(timerStore.find(guest.guestId())).contains(paused);
     // 이 시각에는 기존 방문의 유예도 끝났다. 종료 예약이 오늘 누적을 다시 더하지 않아야 한다.
@@ -752,11 +763,11 @@ class RoomStompIntegrationTest {
     assertThat(endCallbacks).hasSize(1);
 
     // 타이머 진행 시간을 건너뛰고, 무응답 마감 전에 실제 소켓 종료를 재현한다.
-    doReturn(running.endsAt().minusSeconds(20)).when(roomTestClock).instant();
+    roomTestClock.set(running.endsAt().minusSeconds(20));
     StompSession tab = openSession(guest);
 
     // 집중 종료 예약을 보류한 상태에서 단절 처리 자체가 자연 종료를 먼저 반영하는지 확인한다.
-    doReturn(running.endsAt().plusSeconds(30)).when(roomTestClock).instant();
+    roomTestClock.set(running.endsAt().plusSeconds(30));
     assertThat(timerStore.find(guest.guestId())).contains(running);
     tab.disconnect();
     assertThat(handledDisconnects.poll(5, SECONDS)).as("자동 전환 후 단절 처리").isNotNull();
@@ -789,21 +800,21 @@ class RoomStompIntegrationTest {
     Instant breakEndsAt = running.endsAt().plus(Duration.ofMinutes(5));
     ScheduledFuture<?> breakReservation = mock(ScheduledFuture.class);
     doReturn(breakReservation).when(timerTaskScheduler).schedule(any(Runnable.class), eq(breakEndsAt));
-    doReturn(lastSignalAt).when(roomTestClock).instant();
+    roomTestClock.set(lastSignalAt);
 
     try (WebSocketSession silentTab = openHeartbeatTab(guest)) {
       roomService.joinRoom(guest.guestId());
       RoomParticipant originalSeat = roomManager.findParticipation(guest.guestId()).orElseThrow();
 
       // 집중 종료 시점까지는 마지막 신호 후 60초가 지나지 않아 예정대로 휴식을 시작한다.
-      doReturn(running.endsAt()).when(roomTestClock).instant();
+      roomTestClock.set(running.endsAt());
       endFocus.run();
       TimerState activeBreak = timerStore.find(guest.guestId()).orElseThrow();
       assertThat(activeBreak.phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
       assertThat(activeBreak.status()).isEqualTo(TimerState.Status.RUNNING);
       assertThat(activeBreak.endsAt()).isEqualTo(breakEndsAt);
 
-      doReturn(disconnectAt).when(roomTestClock).instant();
+      roomTestClock.set(disconnectAt);
       sessionRegistry.expireInactiveSessions();
       TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
       assertThat(paused.phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
@@ -813,9 +824,9 @@ class RoomStompIntegrationTest {
       verify(breakReservation).cancel(false);
 
       // 무응답 마감으로부터 59초까지는 좌석·방문을 유지하고, 60초부터는 새 방문으로 시작한다.
-      doReturn(graceDeadline.minusSeconds(1)).when(roomTestClock).instant();
+      roomTestClock.set(graceDeadline.minusSeconds(1));
       assertRoomVisit(guest, originalSeat, NOW, Duration.ofMinutes(25).toMillis());
-      doReturn(graceDeadline).when(roomTestClock).instant();
+      roomTestClock.set(graceDeadline);
       awaitSubscriptionProbe(openSession(guest));
       assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
       JsonNode summary = getData(FOCUS_SUMMARY_URL, guest);
@@ -847,8 +858,7 @@ class RoomStompIntegrationTest {
     BlockingQueue<Runnable> endCallbacks = new LinkedBlockingQueue<>();
     ScheduledFuture<?> reservation = holdInitialFocusEnd(endCallbacks);
     Thread testThread = Thread.currentThread();
-    // 실제 스케줄러를 보류하여 조회·정산·종료 예약이 먼저 실행되는 순서를 재현한다.
-    doNothing().when(sessionRegistry).expireInactiveSessions();
+    // 이 테스트에서 호출한 정산만 실행해 조회·정산·종료 예약의 순서를 고정한다.
     doAnswer(invocation -> {
       if (Thread.currentThread() == testThread) {
         invocation.callRealMethod();
@@ -866,16 +876,16 @@ class RoomStompIntegrationTest {
       Instant deadline = running.endsAt().minusMillis(500);
       Instant lastSignalAt = deadline.minusSeconds(60);
       long expectedFocusMs = Duration.between(running.runningSince(), deadline).toMillis();
-      doReturn(lastSignalAt.minusSeconds(5)).when(roomTestClock).instant();
+      roomTestClock.set(lastSignalAt.minusSeconds(5));
 
       try (WebSocketSession tab = openHeartbeatTab(guest)) {
         roomService.joinRoom(guest.guestId());
         RoomParticipant seat = roomManager.findParticipation(guest.guestId()).orElseThrow();
-        doReturn(lastSignalAt).when(roomTestClock).instant();
+        roomTestClock.set(lastSignalAt);
         tab.sendMessage(new TextMessage("\n"));
         assertThat(heartbeatDeliveries.poll(5, SECONDS)).isEqualTo(new HeartbeatDelivery(true, null));
 
-        doReturn(running.endsAt()).when(roomTestClock).instant();
+        roomTestClock.set(running.endsAt());
         switch (first) {
           case END_TASK -> endCallback.run();
           case SETTLEMENT -> {
@@ -904,7 +914,6 @@ class RoomStompIntegrationTest {
 
         // 뒤늦게 실행되는 예약과 무응답 검사에서도 종료 이벤트나 집계가 중복되지 않는다.
         endCallback.run();
-        doCallRealMethod().when(sessionRegistry).expireInactiveSessions();
         sessionRegistry.expireInactiveSessions();
         assertThat(lastDisconnects).containsExactly(new LastGuestSessionDisconnected(guest.guestId(), deadline));
         assertThat(timerStore.find(guest.guestId())).contains(paused);
@@ -1378,7 +1387,7 @@ class RoomStompIntegrationTest {
   void preservesVisitStartWhenJoiningRoomAfterFocusingSolo() throws Exception {
     GuestSession guest = signUp("개인방문시각");
     Instant visitStartedAt = NOW.minusSeconds(45);
-    doReturn(visitStartedAt).when(roomTestClock).instant();
+    roomTestClock.set(visitStartedAt);
     assertThat(send("POST", "/api/v1/guests/me", null, guest).statusCode()).isEqualTo(200);
     assertSoloMembership(getData(ROOM_MEMBERSHIP_URL, guest));
 
@@ -1389,7 +1398,7 @@ class RoomStompIntegrationTest {
     TimerState running = timerStore.find(guest.guestId()).orElseThrow();
 
     // 개인 모드에서 집중한 뒤 방에 들어가므로 방문 시작과 방 입장 시각이 다르다.
-    doReturn(NOW).when(roomTestClock).instant();
+    roomTestClock.set(NOW);
     assertThat(getData(FOCUS_SUMMARY_URL, guest).path("visitFocusMs").asLong()).isEqualTo(45_000L);
     GuestSession viewer = signUp("방문시각조회자");
     joinRoom(viewer);
@@ -1567,7 +1576,7 @@ class RoomStompIntegrationTest {
     assertThat(send("POST", TIMER_URL + "/actions", """
         {"action":"START"}
         """, owner).statusCode()).isEqualTo(200);
-    doReturn(NOW.plusSeconds(8)).when(roomTestClock).instant();
+    roomTestClock.set(NOW.plusSeconds(8));
 
     JsonNode publicProfile = getData(path, viewer);
     assertThat(publicProfile.path("profile").path("nickname").asString()).isEqualTo("공책소유자");
@@ -2044,7 +2053,7 @@ class RoomStompIntegrationTest {
     boolean subscribe = type == SimpMessageType.SUBSCRIBE;
     GuestSession guest = signUp(subscribe ? "만료구독" : "만료전송");
     Instant expiresAt = setNearGuestExpiration(guest);
-    doReturn(expiresAt.minusSeconds(1)).when(roomTestClock).instant();
+    roomTestClock.set(expiresAt.minusSeconds(1));
     StompSession session = openSession(guest);
     awaitSubscriptionProbe(session);
 
@@ -2053,7 +2062,7 @@ class RoomStompIntegrationTest {
     ChannelInterceptor rejectionProbe = inboundRejectionProbe(type, destination, denied);
     inboundChannel.addInterceptor(0, rejectionProbe);
     try {
-      doReturn(expiresAt).when(roomTestClock).instant();
+      roomTestClock.set(expiresAt);
       assertThat(session.isConnected()).isTrue();
       if (subscribe) {
         session.subscribe(destination, new JsonFrames());
@@ -2075,7 +2084,7 @@ class RoomStompIntegrationTest {
     GuestSession expiring = signUp("만료통지차단");
     GuestSession active = signUp("만료통지관찰");
     Instant expiresAt = setNearGuestExpiration(expiring);
-    doReturn(expiresAt.minusSeconds(1)).when(roomTestClock).instant();
+    roomTestClock.set(expiresAt.minusSeconds(1));
     StompSession expiringTab = joinRoom(expiring).session;
     StompSession activeTab = joinRoom(active).session;
     long roomId = roomManager.findParticipation(expiring.guestId()).orElseThrow().roomId();
@@ -2086,7 +2095,7 @@ class RoomStompIntegrationTest {
     assertThat(expiringFrames.next("만료 전 방 통지").path("sequence").asInt()).isEqualTo(1);
     assertThat(activeFrames.next("유효한 탭의 첫 통지").path("sequence").asInt()).isEqualTo(1);
 
-    doReturn(expiresAt).when(roomTestClock).instant();
+    roomTestClock.set(expiresAt);
     publishRoomProbe(roomId, 2);
     assertThat(activeFrames.next("유효한 탭의 다음 통지").path("sequence").asInt()).isEqualTo(2);
     assertThat(expiringFrames.messages.poll(300, MILLISECONDS)).as("인증 만료 후 기존 구독").isNull();
@@ -2096,12 +2105,12 @@ class RoomStompIntegrationTest {
   void keepsExistingTabAuthorizedWhenRevisitRenewsAuthentication() throws Exception {
     GuestSession guest = signUp("연장된탭인증");
     Instant previousExpiresAt = setNearGuestExpiration(guest);
-    doReturn(previousExpiresAt.minusSeconds(1)).when(roomTestClock).instant();
+    roomTestClock.set(previousExpiresAt.minusSeconds(1));
     StompSession session = openSession(guest);
     awaitSubscriptionProbe(session);
 
     assertThat(send("POST", "/api/v1/guests/me", null, guest).statusCode()).isEqualTo(200);
-    doReturn(previousExpiresAt).when(roomTestClock).instant();
+    roomTestClock.set(previousExpiresAt);
 
     awaitSubscriptionProbe(session);
   }
@@ -2338,13 +2347,13 @@ class RoomStompIntegrationTest {
     assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
 
     // DB 만료 시각보다 1ns 이른 요청도 제한 상태로 처리돼야 한다.
-    doReturn(expiresAt.minusNanos(1)).when(roomTestClock).instant();
+    roomTestClock.set(expiresAt.minusNanos(1));
     assertSharedRoomJoinDenied(tab);
     JsonFrames deniedRoomEvents = subscribeToRoom(tab.session, roomId);
     assertThat(roomSubscriptionCount(roomId)).isZero();
     assertThat(roomManager.findParticipation(guest.guestId())).isEmpty();
 
-    doReturn(expiresAt).when(roomTestClock).instant();
+    roomTestClock.set(expiresAt);
     tab.requestJoin();
     assertThat(tab.nextResult().path("code").asInt()).isEqualTo(200);
     RoomParticipant replacement = roomManager.findParticipation(guest.guestId()).orElseThrow();
@@ -2380,7 +2389,7 @@ class RoomStompIntegrationTest {
     Instant appliedAt = NOW.plusSeconds(15);
     Instant committedAt = NOW.plusSeconds(45);
     Instant expiresAt = NOW.plus(Duration.ofHours(1));
-    doReturn(appliedAt).when(roomTestClock).instant();
+    roomTestClock.set(appliedAt);
     TimerState alreadySettled = focusSettlementService.settle(guest.guestId(), appliedAt).orElseThrow();
     OperatorAccount admin = createSanctionAdmin();
     TransactionTemplate transaction = new TransactionTemplate(transactionManager);
@@ -2405,7 +2414,7 @@ class RoomStompIntegrationTest {
       assertThat(applied.appliedAt()).isEqualTo(appliedAt);
       assertBeforeCommit.run();
       // 제재 저장 시각과 실제 커밋 확인 시각을 다르게 두어 정산 경계를 검증한다.
-      doReturn(committedAt).when(roomTestClock).instant();
+      roomTestClock.set(committedAt);
     });
 
     TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
@@ -2443,7 +2452,7 @@ class RoomStompIntegrationTest {
 
     // 취소 전에 실행 큐에 들어간 예약과 다음 정산이 뒤늦게 도착해도 누적이 늘지 않는다.
     Instant afterOldEnd = running.endsAt().plusMillis(1);
-    doReturn(afterOldEnd).when(roomTestClock).instant();
+    roomTestClock.set(afterOldEnd);
     oldEnd.run();
     focusSettlementService.settle(guest.guestId(), afterOldEnd);
     assertThat(timerStore.find(guest.guestId())).contains(paused);
@@ -2512,13 +2521,13 @@ class RoomStompIntegrationTest {
     Instant committedAt = NOW.plusSeconds(45);
     // 일반 단절 보관 기한보다 오래 제한해도 제재로 일시정지한 구간은 보존돼야 한다.
     Instant expiresAt = committedAt.plus(Duration.ofHours(25));
-    doReturn(committedAt).when(roomTestClock).instant();
+    roomTestClock.set(committedAt);
     applySanction(guest, admin, GuestSanctionType.FULL_SERVICE_RESTRICTION, expiresAt);
     await("전체 제한 후 기존 탭 종료").atMost(5, SECONDS).until(() -> !tab.session.isConnected());
 
-    doReturn(expiresAt.minusNanos(1)).when(roomTestClock).instant();
+    roomTestClock.set(expiresAt.minusNanos(1));
     assertFullServiceRestricted(send("GET", TIMER_URL, null, guest), expiresAt);
-    doReturn(expiresAt).when(roomTestClock).instant();
+    roomTestClock.set(expiresAt);
     RoomConnection reconnected = connect(guest);
     JsonNode timer = getData(TIMER_URL, guest);
     long remainingMs = Duration.between(committedAt, running.endsAt()).toMillis();
@@ -2960,7 +2969,7 @@ class RoomStompIntegrationTest {
     TimerState running = startFocus(guest);
 
     Instant disconnectedAt = NOW.plusSeconds(45);
-    doReturn(disconnectedAt).when(roomTestClock).instant();
+    roomTestClock.set(disconnectedAt);
     tab.session.disconnect();
     assertThat(closures.poll(5, SECONDS)).as("타이머 보관 시작").isNotNull();
     TimerState paused = timerStore.find(guest.guestId()).orElseThrow();
@@ -3283,8 +3292,38 @@ class RoomStompIntegrationTest {
 
     @Bean
     @Primary
-    Clock roomTestClock() {
-      return Clock.fixed(NOW, ZoneOffset.UTC);
+    RoomTestClock roomTestClock() {
+      return new RoomTestClock(new AtomicReference<>(NOW), ZoneOffset.UTC);
+    }
+  }
+
+  private static final class RoomTestClock extends Clock {
+
+    private final AtomicReference<Instant> time;
+    private final ZoneId zone;
+
+    RoomTestClock(AtomicReference<Instant> time, ZoneId zone) {
+      this.time = time;
+      this.zone = zone;
+    }
+
+    void set(Instant instant) {
+      time.set(instant);
+    }
+
+    @Override
+    public Instant instant() {
+      return time.get();
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return zone;
+    }
+
+    @Override
+    public Clock withZone(ZoneId newZone) {
+      return new RoomTestClock(time, newZone);
     }
   }
 
