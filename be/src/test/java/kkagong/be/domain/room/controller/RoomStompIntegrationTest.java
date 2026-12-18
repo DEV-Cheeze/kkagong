@@ -1547,6 +1547,12 @@ class RoomStompIntegrationTest {
     RoomParticipant seat = roomManager.findParticipation(owner.guestId()).orElseThrow();
     String path = "/api/v1/rooms/" + seat.roomId() + "/participants/"
         + seat.participationId() + "/profile";
+    LocalDate previousMonth = SEOUL_TODAY.withDayOfMonth(1).minusMonths(1);
+    jdbcTemplate.update("""
+        insert into daily_focus
+          (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
+        values (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """, owner.guestId(), previousMonth, 900_000L);
 
     // 공개 목록에 항목이 없으면 빈 배열과 0건으로 내려간다.
     JsonNode empty = getData(path, viewer).path("todayTasks");
@@ -1568,6 +1574,12 @@ class RoomStompIntegrationTest {
     assertThat(publicProfile.path("timer").path("status").asString()).isEqualTo("RUNNING");
     assertThat(publicProfile.path("visitStartedAt").asString()).isEqualTo(NOW.toString());
     assertThat(publicProfile.path("visitFocusMs").asLong()).isEqualTo(8_000L);
+    JsonNode dailyFocus = publicProfile.path("dailyFocus");
+    assertThat(dailyFocus.get(0).path("date").asString()).isEqualTo(previousMonth.toString());
+    assertThat(dailyFocus.get(0).path("focusMs").asLong()).isEqualTo(900_000L);
+    JsonNode lastDay = dailyFocus.get(dailyFocus.size() - 1);
+    assertThat(lastDay.path("date").asString()).isEqualTo(SEOUL_TODAY.toString());
+    assertThat(lastDay.path("focusMs").asLong()).isEqualTo(8_000L);
     assertThat(publicProfile.path("currentTaskTitle").asString()).isEqualTo("현재 비공개 후보");
     JsonNode today = publicProfile.path("todayTasks");
     assertThat(today.path("incompleteCount").asInt()).isEqualTo(1);
@@ -1587,6 +1599,7 @@ class RoomStompIntegrationTest {
     JsonNode currentOnly = getData(path, viewer);
     assertThat(currentOnly.path("shareTodayTasks").asBoolean()).isFalse();
     assertThat(currentOnly.has("todayTasks")).isFalse();
+    assertThat(currentOnly.path("dailyFocus")).isEqualTo(dailyFocus);
     assertThat(currentOnly.path("currentTaskTitle").asString()).isEqualTo("현재 비공개 후보");
     HttpResponse<String> revisit = send("POST", "/api/v1/guests/me", null, owner);
     assertThat(objectMapper.readTree(revisit.body()).path("data").path("guestSettings")
