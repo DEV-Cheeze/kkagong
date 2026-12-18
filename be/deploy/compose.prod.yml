@@ -1,0 +1,70 @@
+x-was: &was
+  image: ${KKAGONG_RELEASE_IMAGE:?Set an ECR image digest}
+  restart: unless-stopped
+  stop_grace_period: 75s
+  env_file:
+    - ${KKAGONG_DEPLOY_ROOT:?Set the production directory}/.env
+  environment:
+    SPRING_PROFILES_ACTIVE: postgresql
+    SERVER_SHUTDOWN: graceful
+    SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 45s
+    MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true'
+    MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE: readinessState,db
+    KKAGONG_NETWORK_TRUSTED_PROXIES: ${KKAGONG_NGINX_IP:-172.30.220.2}
+
+services:
+  nginx:
+    image: nginx:stable-alpine
+    command: [nginx, -c, /etc/nginx/kkagong/nginx.conf, -g, 'daemon off;']
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '127.0.0.1:18080:8081'
+    volumes:
+      - ${KKAGONG_DEPLOY_ROOT}/nginx:/etc/nginx/kkagong:ro
+      - type: bind
+        source: ${KKAGONG_TLS_DIR:-/opt/kkagong/tls}
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      default:
+        ipv4_address: ${KKAGONG_NGINX_IP:-172.30.220.2}
+
+  was-blue:
+    <<: *was
+    ports:
+      - '127.0.0.1:18081:8080'
+
+  was-green:
+    <<: *was
+    ports:
+      - '127.0.0.1:18082:8080'
+
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_SCHEMA_NAME:?Set DB_SCHEMA_NAME on the server}
+      POSTGRES_USER: ${DB_USERNAME:?Set DB_USERNAME on the server}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD on the server}
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${KKAGONG_NETWORK_SUBNET:-172.30.220.0/24}
+
+volumes:
+  postgres_data:
+    external: true
+    name: ${KKAGONG_POSTGRES_VOLUME:?Set the existing database volume name on the server}

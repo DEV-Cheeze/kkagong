@@ -1,0 +1,57 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: be
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: kkagong_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-postgres
+          # Cached Spring contexts keep their pools open across the integration suite.
+          POSTGRES_INITDB_ARGS: '-c max_connections=400'
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d kkagong_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            be/*.gradle
+            be/gradle/wrapper/gradle-wrapper.properties
+      - name: Run tests with PostgreSQL
+        env:
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          jdbc_url="jdbc:postgresql://127.0.0.1:$POSTGRES_PORT/kkagong_test"
+          for suite in ADMIN_BOOTSTRAP ADMIN_STATISTICS FOCUS_SHUTDOWN GUEST_DELETION TODO_ORDER; do
+            export "${suite}_POSTGRES_URL=$jdbc_url"
+            export "${suite}_POSTGRES_USER=postgres"
+            export "${suite}_POSTGRES_PASSWORD=ci-postgres"
+          done
+          bash ./gradlew --no-daemon --console=plain test
