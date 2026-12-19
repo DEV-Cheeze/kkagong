@@ -3,6 +3,10 @@ name: Backend CI
 on:
   pull_request:
     branches: [develop, main]
+    paths:
+      - 'be/**'
+      - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/backend-cd.yml'
   workflow_call:
 
 permissions:

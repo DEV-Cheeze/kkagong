@@ -3,6 +3,10 @@ name: Backend CD
 on:
   push:
     branches: [main]
+    paths:
+      - 'be/**'
+      - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/backend-cd.yml'
 
 permissions:
   contents: read
@@ -118,8 +122,19 @@ jobs:
         run: |
           main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
           if [[ "$GITHUB_SHA" != "$main_sha" ]]; then
-            echo 'A newer commit is already on main. Skipping this deployment.'
-            exit 0
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              fetch --no-tags --depth=1 origin "$main_sha"
+            if git diff --quiet "$GITHUB_SHA" "$main_sha" -- \
+                be/ .github/workflows/backend-ci.yml .github/workflows/backend-cd.yml; then
+              echo 'Backend and deployment files match main. Continuing deployment.'
+            else
+              diff_status=$?
+              if (( diff_status != 1 )); then
+                exit "$diff_status"
+              fi
+              echo 'Backend or deployment files differ on main. Skipping this deployment.'
+              exit 0
+            fi
           fi
           : "${DEPLOY_BUCKET:?Set CODEDEPLOY_ARTIFACT_BUCKET in the production environment}"
           : "${DEPLOY_APP:?Set CODEDEPLOY_APPLICATION in the production environment}"
