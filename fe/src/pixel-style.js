@@ -1,0 +1,220 @@
+import { defaultLampAppearance, getLampField, lampGain, lightningBounce, room, sampleLampField, samplePlasterLight, trackLightColor, worldLampBounds } from './cafe-lighting.js';
+import { minFloorIncidence, minSunIncidence, sampleWindowSunlight, sunVisibilityAt } from './window-sunlight.js';
+import { asphaltSunlitFill, asphaltSunlitGain, leafSunlitFill, lightStreetChannel, shadowTint, streetLightStartZ, sunlitFill, sunlitGain } from './street-sunlight.js';
+import { floorShadowTint, sampleRoomFloorShadow } from './cafe-floor-shadow.js';
+import { counterShadowTint, counterTop, sampleCounterShadow } from './counter-lighting.js';
+import { glassFootLighting } from './glass-lighting.js';
+import { sampleTabletopShadow, tabletopAmbient, tabletopShadowTint } from './tabletop-shadows.js';
+import { ceramicShadowTint } from './ceramic-shadows.js';
+
+export const inkStyle = {
+  color: [42, 31, 24],
+  paletteStep: 6,
+  iso: { start: .077, strength: .73 },
+  first: { start: .052, strength: .65 },
+  span: .108
+};
+export const riverInkBand = { below: .05, above: .32 };
+export const streetInkBand = { bottom: -.08, top: .085, frontZ: room.frontZ + .30 };
+export const cloudInk = { color: [.55, .65, .77], strength: .76 };
+
+export function paintPixelEdges(colors, depth, width, height, perspective, grade = [1, 1, 1], camera,
+  daylightStrength = 1, lamps = defaultLampAppearance, exposure = 1, flash = 0, exteriorLift = 0, sunlight, sunShadow,
+  surfaceNormals, riverLevel = Infinity, cloudPixels, hasStreet = false, streetSunlight, streetSurfaceTags,
+  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, smoothLightingPixels) {
+  const { color, paletteStep, span } = inkStyle;
+  const { start, strength } = perspective ? inkStyle.first : inkStyle.iso;
+  const { fill, exteriorInfluence } = trackLightColor;
+  const [roomX, roomY, roomZ] = worldLampBounds.origin;
+  const [sizeX, sizeY, sizeZ] = worldLampBounds.span;
+  const indoorGrade = grade.map(channel => 1 + (channel - 1) * exteriorInfluence);
+  const eye = camera?.matrixWorld.elements;
+  const projection = camera?.projectionMatrix.elements;
+  const gain = lampGain(daylightStrength, perspective) * lamps.strength;
+  const lightSamples = eye && gain ? getLampField() : null;
+  const [redTint, greenTint, blueTint] = lamps.tint;
+  const [flashRed, flashGreen, flashBlue] = lightningBounce.tint;
+  const sunTint = sunlight?.color.map(channel => channel * 255);
+  const sunSample = sunlight && surfaceNormals ? { light: 0, shade: 0 } : null;
+  const streetSample = streetSunlight && surfaceNormals ? { sun: 0, shade: 0 } : null;
+  const [sunX, sunY, sunZ] = sunlight?.direction ?? [0, 1, 0];
+  const floorIncidence = Math.max(minFloorIncidence, sunY);
+  const projectX = eye ? 1 / projection[0] : 0;
+  const projectY = eye ? 1 / projection[5] : 0;
+  const offsetX = !perspective && eye ? projection[12] : 0;
+  const offsetY = !perspective && eye ? projection[13] : 0;
+  const hasTabletopShadows = tabletopShadows?.regions.length > 0;
+  const [footRed, footGreen, footBlue] = glassFootLighting.tint;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const above = y ? row - width : row;
+    const below = y < height - 1 ? row + width : row;
+    const rayY = (1 - (y + .5) * 2 / height - offsetY) * projectY;
+    for (let x = 0; x < width; x++) {
+      const index = row + x;
+      const cloudOpacity = cloudPixels?.[index];
+      if (cloudOpacity) {
+        const touchesSky = !cloudPixels[index - Number(x > 0)] || !cloudPixels[index + Number(x < width - 1)]
+          || !cloudPixels[above + x] || !cloudPixels[below + x];
+        if (touchesSky) {
+          const pixel = colors[index];
+          const mix = cloudInk.strength * cloudOpacity / 255;
+          colors[index] = (pixel & 0xff000000)
+            | (((pixel & 255) * (1 - (1 - cloudInk.color[0]) * mix)) | 0)
+            | ((((pixel >>> 8) & 255) * (1 - (1 - cloudInk.color[1]) * mix)) << 8)
+            | ((((pixel >>> 16) & 255) * (1 - (1 - cloudInk.color[2]) * mix)) << 16);
+        }
+        continue;
+      }
+      const distance = depth[index];
+      if (!Number.isFinite(distance)) continue;
+      const left = depth[index - Number(x > 0)];
+      const right = depth[index + Number(x < width - 1)];
+      const up = depth[above + x];
+      const down = depth[below + x];
+      let bend = Math.max(left + right, up + down) - 2 * distance;
+      const source = colors[index];
+      const smoothLighting = smoothLightingPixels?.[index];
+      let r = source & 255;
+      let g = (source >>> 8) & 255;
+      let b = (source >>> 16) & 255;
+      let inside = false;
+      let lift = 0;
+      let sunAmount = 0;
+      let frameShade = 0;
+      let floorShade = 0;
+      let counterShade = 0;
+      let tableShade = -1;
+      const glassFoot = surfaceNormals?.[index * 3 + 1] > 1.5;
+      let streetLit = false;
+      let leaf = 0;
+      let asphalt = false;
+      if (eye) {
+        const scale = perspective ? distance : 1;
+        const viewX = ((x + .5) * 2 / width - 1 - offsetX) * projectX * scale;
+        const viewY = rayY * scale;
+        const worldX = eye[12] + eye[0] * viewX + eye[4] * viewY - eye[8] * distance;
+        const worldY = eye[13] + eye[1] * viewX + eye[5] * viewY - eye[9] * distance;
+        const worldZ = eye[14] + eye[2] * viewX + eye[6] * viewY - eye[10] * distance;
+        if (streetSample && worldZ >= streetLightStartZ) {
+          const offset = index * 3;
+          const nx = surfaceNormals[offset], ny = surfaceNormals[offset + 1], nz = surfaceNormals[offset + 2];
+          if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) > .5) {
+            const tag = streetSurfaceTags?.[index] ?? 0;
+            asphalt = tag === 255;
+            leaf = tag > 0 && !asphalt ? Math.max(.001, (tag - 1) / 253) : 0;
+            streetSunlight.sample(worldX, worldY, worldZ, nx, ny, nz, leaf, streetSample);
+            streetLit = true;
+          }
+        }
+        const street = perspective && hasStreet && worldZ >= streetInkBand.frontZ
+          && worldY >= streetInkBand.bottom && worldY <= streetInkBand.top;
+        if (street || (worldY >= riverLevel - riverInkBand.below && worldY <= riverLevel + riverInkBand.above)) {
+          // Inverse depth is linear across a flat surface in perspective.
+          bend = (2 / distance - Math.min(1 / left + 1 / right, 1 / up + 1 / down)) * distance ** 2;
+        }
+        const u = (worldX - roomX) / sizeX;
+        const v = (worldY - roomY) / sizeY;
+        const w = (worldZ - roomZ) / sizeZ;
+        if (sunSample && !glassFoot) {
+          const offset = index * 3;
+          const nx = surfaceNormals[offset];
+          const ny = surfaceNormals[offset + 1];
+          const nz = surfaceNormals[offset + 2];
+          const incidence = nx * sunX + ny * sunY + nz * sunZ;
+          if (incidence > minSunIncidence && sampleWindowSunlight(sunlight, worldX, worldY, worldZ, sunSample)) {
+            const facing = Math.min(1, incidence / floorIncidence);
+            const visibleSun = facing * sunVisibilityAt(sunShadow, worldX, worldY, worldZ, nx, ny, nz, incidence);
+            sunAmount = sunSample.light * visibleSun;
+            frameShade = sunSample.shade * visibleSun;
+          }
+        }
+        if (hasTabletopShadows && !glassFoot) tableShade = sampleTabletopShadow(tabletopShadows, worldX, worldY, worldZ);
+        if (w > 1) lift = exteriorLift;
+        inside = u >= 0 && u <= 1 && v >= 0 && v <= 1 && w >= 0 && w <= 1;
+        if (inside) {
+          if (roomFloorShadow) floorShade = contactStrength * sampleRoomFloorShadow(roomFloorShadow, worldX, worldY, worldZ);
+          if (cafeCounterShadows && worldZ <= counterTop.front) {
+            counterShade = contactStrength * sampleCounterShadow(cafeCounterShadows, worldX, worldY, worldZ);
+          }
+          const albedo = 255 * .34 + Math.max(r, g, b) * .66;
+          const light = gain ? gain * (smoothLighting
+            ? samplePlasterLight(worldX, worldY, worldZ)
+            : sampleLampField(u, v, w, lightSamples)) : 0;
+          r = (r * indoorGrade[0] + albedo * fill[0]) * exposure + albedo * redTint * light;
+          g = (g * indoorGrade[1] + albedo * fill[1]) * exposure + albedo * greenTint * light;
+          b = (b * indoorGrade[2] + albedo * fill[2]) * exposure + albedo * blueTint * light;
+          if (flash > 0) {
+            const bounce = albedo * flash * (lightningBounce.minimum + (1 - lightningBounce.minimum) * w * w);
+            r += flashRed * bounce;
+            g += flashGreen * bounce;
+            b += flashBlue * bounce;
+          }
+        }
+      }
+      if (!inside) {
+        r *= grade[0] + lift * (1 - r / 255);
+        g *= grade[1] + lift * (1 - g / 255);
+        b *= grade[2] + lift * (1 - b / 255);
+      }
+      const colorStep = smoothLighting ? 1 : paletteStep;
+      r = Math.max(0, Math.min(255, Math.round(r / colorStep) * colorStep));
+      g = Math.max(0, Math.min(255, Math.round(g / colorStep) * colorStep));
+      b = Math.max(0, Math.min(255, Math.round(b / colorStep) * colorStep));
+      if (streetLit) {
+        const fill = asphalt ? asphaltSunlitFill : leaf ? leafSunlitFill : sunlitFill;
+        const gain = asphalt ? asphaltSunlitGain : sunlitGain;
+        const { sun, shade } = streetSample;
+        r = lightStreetChannel(r, gain[0], fill[0], shadowTint[0], sun, shade);
+        g = lightStreetChannel(g, gain[1], fill[1], shadowTint[1], sun, shade);
+        b = lightStreetChannel(b, gain[2], fill[2], shadowTint[2], sun, shade);
+      }
+      if (floorShade > 0) {
+        r *= 1 - floorShade * floorShadowTint[0];
+        g *= 1 - floorShade * floorShadowTint[1];
+        b *= 1 - floorShade * floorShadowTint[2];
+      }
+      if (sunAmount > 0 || frameShade > 0) {
+        const base = (1 - frameShade) * (1 - sunAmount);
+        r = r * base + sunTint[0] * sunAmount;
+        g = g * base + sunTint[1] * sunAmount;
+        b = b * base + sunTint[2] * sunAmount;
+      }
+      if (counterShade > 0) {
+        r *= 1 - counterShade * counterShadowTint[0];
+        g *= 1 - counterShade * counterShadowTint[1];
+        b *= 1 - counterShade * counterShadowTint[2];
+      }
+      if (tableShade >= 0) {
+        const ambient = Math.max(0, 255 * tabletopAmbient - Math.max(r, g, b));
+        r = (r + .87 * ambient) * (1 - tableShade * tabletopShadowTint[0]);
+        g = (g + .94 * ambient) * (1 - tableShade * tabletopShadowTint[1]);
+        b = (b + ambient) * (1 - tableShade * tabletopShadowTint[2]);
+      }
+      if (glassFoot) {
+        const peak = Math.max(r, g, b);
+        const lift = glassFootLighting.lift * Math.max(0, 255 * glassFootLighting.ambient - peak);
+        const bright = Math.min(1, Math.max(0, (peak / 255 - .53) / .47));
+        const tone = 1 - glassFootLighting.brightShade * bright * bright;
+        r = r * tone + footRed * lift;
+        g = g * tone + footGreen * lift;
+        b = b * tone + footBlue * lift;
+      }
+      const ceramicShade = ceramicShadowPixels?.[index];
+      if (ceramicShade) {
+        const shade = Math.max(0, ceramicShade / 255 - .007) * contactStrength;
+        r *= 1 - shade * ceramicShadowTint[0];
+        g *= 1 - shade * ceramicShadowTint[1];
+        b *= 1 - shade * ceramicShadowTint[2];
+      }
+      const threshold = start + (perspective ? distance * .0028 : 0);
+      const edge = Math.min(1, Math.max(0, (bend - threshold) / span));
+      const mix = edge * edge * (3 - 2 * edge) * strength;
+      const ink = inside ? .12 + .88 * exposure : 1;
+      colors[index] = (source & 0xff000000) |
+        ((r + (color[0] * ink - r) * mix) | 0) |
+        (((g + (color[1] * ink - g) * mix) | 0) << 8) |
+        (((b + (color[2] * ink - b) * mix) | 0) << 16);
+    }
+  }
+}

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5efe4">
+  <meta name="robots" content="noindex, nofollow">
+  <title>까공 | 운영 콘솔</title>
+  <link rel="icon" href="/assets/kkagong_brand_logo.webp" type="image/webp">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script type="module" src="/admin/main.js"></script>
+</head>
+<body class="ops">
+  <a href="#ops-content" class="skip-link">본문으로 건너뛰기</a>
+  <aside class="sidebar">
+    <a class="brand" href="/admin" aria-label="까공 운영 콘솔 홈">
+      <img class="brand-mark" src="/assets/kkagong_brand_logo.webp" width="44" height="44" alt="">
+      <span><strong class="pixel-type">까공</strong><small>운영 콘솔</small></span>
+    </a>
+    <nav id="ops-nav" aria-label="운영 메뉴"></nav>
+    <div class="sidebar-bottom">
+      <a class="pixel-button return-link" href="/"><span aria-hidden="true">↗</span> 까공으로 돌아가기</a>
+      <div id="ops-actor" class="operator"></div>
+    </div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <div id="ops-breadcrumb" class="breadcrumb"></div>
+      <div class="top-actions">
+        <details class="demo-options" id="demo-options" hidden>
+          <summary class="pixel-button dropdown-button">시연 데이터</summary>
+          <div class="demo-popover">
+            <button type="button" class="pixel-button" data-action="simulate-error">조회 오류 시연</button>
+            <button type="button" class="pixel-button" data-action="reset-demo">시연 데이터 초기화</button>
+          </div>
+        </details>
+        <label class="role-control" id="ops-demo-role" hidden>
+          <span class="sr-only">시연 권한</span>
+          <select id="ops-role" class="pixel-button dropdown-button" aria-label="시연 권한">
+            <option value="admin">관리자</option>
+            <option value="manager">매니저</option>
+          </select>
+        </label>
+        <button type="button" class="pixel-button" id="ops-logout" data-action="logout" hidden>로그아웃</button>
+      </div>
+    </header>
+    <main id="ops-content" tabindex="-1"></main>
+  </div>
+  <dialog id="ops-dialog" aria-labelledby="ops-dialog-title"></dialog>
+  <div id="ops-toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <noscript>운영 콘솔을 사용하려면 자바스크립트를 켜 주세요.</noscript>
+</body>
+</html>

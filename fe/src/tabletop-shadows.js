@@ -1,0 +1,190 @@
+import * as THREE from './vendor/three.module.min.js';
+import { ceilingLamps, room } from './cafe-lighting.js';
+import { blurShadowTile, captureCasters, rasterizeShadowTile } from './shadow-raster.js';
+import { sampleWindowSunlight } from './window-sunlight.js';
+
+const size = 128;
+export const tabletopShadowLimit = 8;
+const atlasWidth = size * tabletopShadowLimit;
+const heightTolerance = .008;
+export const tabletopAmbient = .112;
+export const tabletopShadowTint = [1, .95, .88];
+const { clamp, lerp, smoothstep } = THREE.MathUtils;
+const cafeLights = ceilingLamps.map(({ source, direction, power, reach, outer, inner }) => ({
+  source: [source[0] * room.widthScale, source[1], source[2]],
+  direction: new THREE.Vector3(direction[0] * room.widthScale, direction[1], direction[2]).normalize().toArray(),
+  power, reach, outer, inner
+}));
+
+function roomTableLights(lights) {
+  return lights.filter(light => light.intensity > 0).map(light => {
+    const source = light.getWorldPosition(new THREE.Vector3());
+    const direction = light.isSpotLight
+      ? light.target.getWorldPosition(new THREE.Vector3()).sub(source).normalize().toArray() : null;
+    return {
+      source: source.toArray(), direction,
+      power: .54 * light.intensity, reach: (light.distance || 6) ** 2,
+      outer: Math.cos(light.angle ?? Math.PI / 2) ** 2,
+      inner: Math.cos((light.angle ?? Math.PI / 2) * .53) ** 2
+    };
+  });
+}
+
+function shadowDirection(table, models, lights, lampLevel, sun, transmission, sample) {
+  let sunPower = 0;
+  if (sun && sun.amount > .004) {
+    for (const { position } of models) {
+      if (sampleWindowSunlight(sun, position.x, table.y + .055, position.z, sample)) {
+        sunPower = Math.max(sunPower, sample.light);
+      }
+    }
+    if (!sun.moonlit) sunPower *= transmission;
+  }
+  let flux = sunPower;
+  let slopeX = 0, slopeZ = 0;
+  if (sunPower > 0) {
+    const [x, y, z] = sun.direction;
+    slopeX = sunPower * x / Math.max(.26, y);
+    slopeZ = sunPower * z / Math.max(.26, y);
+  }
+  for (const { source, direction, power, reach, outer, inner } of lights) {
+    const dx = source[0] - table.x, dy = source[1] - table.y, dz = source[2] - table.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (dy < .17 || d2 >= reach) continue;
+    let beam = 1;
+    if (direction) {
+      const facing = Math.max(0, -(dx * direction[0] + dy * direction[1] + dz * direction[2]));
+      beam = smoothstep(facing * facing / d2, outer, inner);
+    }
+    const intensity = lampLevel * beam * power * (1 - d2 / reach) / (1 + .11 * d2);
+    flux += intensity;
+    slopeX += intensity * dx / dy;
+    slopeZ += intensity * dz / dy;
+  }
+  if (flux < .006) return [0, 0, 0];
+  return [clamp(slopeX / flux, -3, 3), clamp(slopeZ / flux, -3, 3), .48 * (1 - Math.exp(-3.6 * flux))]
+    .map(value => Math.round(value * 40) / 40);
+}
+
+function projectCasters(casters, region, slopeX = 0, slopeZ = 0) {
+  const { x, y, z, width, depth } = region;
+  const projection = new THREE.Matrix4().set(
+    1 / width, -slopeX / width, 0, (slopeX * y - x) / width,
+    0, -slopeZ / depth, 1 / depth, (slopeZ * y - z) / depth,
+    0, -1, 0, 0,
+    0, 0, 0, 1
+  );
+  const depths = new Float32Array(size * size).fill(-Infinity);
+  rasterizeShadowTile(casters, projection, 0, depths, size, size, y - .004);
+  return depths;
+}
+
+function bakeTile(values, tile, region, models, [slopeX, slopeZ, strength]) {
+  const solid = captureCasters(models, mesh => mesh.castShadow && mesh.material.isMeshLambertMaterial && !mesh.material.transparent, true);
+  const glass = captureCasters(models, mesh => mesh.userData.tabletopShadowCaster);
+  const { y, width, depth } = region;
+  const under = projectCasters([...solid, ...glass], region);
+  const contact = blurShadowTile(Float32Array.from(under, height => 1 - smoothstep(-height - y, .018, .107)),
+    size, width, depth, .039);
+  let projected;
+  if (strength > 0) {
+    const opaque = projectCasters(solid, region, slopeX, slopeZ);
+    const clear = projectCasters(glass, region, slopeX, slopeZ);
+    const opacity = Float32Array.from(opaque, (height, i) => {
+      const shadow = 1 - smoothstep(-height - y, .17, .55);
+      const transmission = .44 * (1 - smoothstep(-clear[i] - y, .15, .32));
+      return shadow + (1 - shadow) * transmission;
+    });
+    projected = blurShadowTile(opacity, size, width, depth, .059);
+  }
+  for (let row = 0; row < size; row++) {
+    for (let column = 0; column < size; column++) {
+      const i = row * size + column;
+      const near = .57 * contact[i];
+      const cast = projected ? strength * projected[i] : 0;
+      values[row * atlasWidth + tile * size + column] = Math.round(255 * (near + (1 - near) * cast));
+    }
+  }
+}
+
+export function createTabletopShadows() {
+  const values = new Uint8Array(atlasWidth * size);
+  const texture = new THREE.DataTexture(values, atlasWidth, size, THREE.RedFormat);
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  const regions = [];
+  const keys = [];
+  const sample = { light: 0, shade: 0 };
+  return {
+    values, texture, regions,
+    update(models, sunlight, transmission, appearance, localLights = null) {
+      const tables = new Map();
+      for (const model of models) {
+        const top = model.userData.tabletop;
+        if (!model.visible || !top?.surfaceSize) continue;
+        if (!tables.has(top)) tables.set(top, []);
+        tables.get(top).push(model);
+      }
+      const lights = localLights ? roomTableLights(localLights) : appearance.strength > 0 ? cafeLights : [];
+      const lampLevel = localLights ? 1 : 1 - Math.exp(-.65 * appearance.strength);
+      let tile = 0;
+      for (const [top, casters] of tables) {
+        if (tile === tabletopShadowLimit) break;
+        const direction = shadowDirection(top, casters, lights, lampLevel, sunlight, transmission, sample);
+        const key = [top.x, top.y, top.z, ...top.surfaceSize, ...direction, ...casters.flatMap(model => [
+          model.id, model.userData.tabletopModel, model.position.x, model.position.y, model.position.z, model.rotation.y
+        ])].join('/');
+        if (keys[tile] !== key) {
+          const [width, depth] = top.surfaceSize;
+          const region = { x: top.x - width / 2, z: top.z - depth / 2, y: top.y, width, depth };
+          bakeTile(values, tile, region, casters, direction);
+          regions[tile] = region;
+          keys[tile] = key;
+          texture.needsUpdate = true;
+        }
+        tile++;
+      }
+      keys.length = regions.length = tile;
+    }
+  };
+}
+
+export function sampleTabletopShadow({ values, regions }, x, y, z) {
+  for (let tile = 0; tile < regions.length; tile++) {
+    const area = regions[tile];
+    if (Math.abs(y - area.y) > heightTolerance || x < area.x || x > area.x + area.width
+      || z < area.z || z > area.z + area.depth) continue;
+    const col = clamp((x - area.x) * size / area.width - .5, 0, size - 1);
+    const row = clamp((z - area.z) * size / area.depth - .5, 0, size - 1);
+    const ix = Math.floor(col), iz = Math.floor(row);
+    const start = iz * atlasWidth + tile * size + ix;
+    const right = Number(ix < size - 1);
+    const down = iz < size - 1 ? atlasWidth : 0;
+    return lerp(lerp(values[start], values[start + right], col - ix),
+      lerp(values[start + down], values[start + down + right], col - ix), row - iz) / 255;
+  }
+  return -1;
+}
+
+export const tabletopShadowShader = `
+  uniform sampler2D tabletopShadowMap;
+  uniform int tabletopShadowCount;
+  uniform vec4 tabletopShadowBounds[${tabletopShadowLimit}];
+  uniform float tabletopShadowY[${tabletopShadowLimit}];
+
+  vec3 applyTabletopShadow(vec3 rgb, vec3 position) {
+    for (int tile = 0; tile < ${tabletopShadowLimit}; tile++) {
+      if (tile >= tabletopShadowCount) break;
+      if (abs(position.y - tabletopShadowY[tile]) > ${heightTolerance}) continue;
+      vec4 bounds = tabletopShadowBounds[tile];
+      vec2 uv = (position.xz - bounds.xy) / bounds.zw;
+      if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
+      vec2 pixel = clamp(uv * ${size}.0, vec2(.5), vec2(${size - .5}));
+      float shade = texture2D(tabletopShadowMap,
+        (pixel + vec2(float(tile) * ${size}.0, 0.0)) / vec2(${atlasWidth}.0, ${size}.0)).r;
+      float ambient = max(0.0, ${tabletopAmbient} - max(rgb.r, max(rgb.g, rgb.b)));
+      return (rgb + ambient * vec3(.87, .94, 1.0))
+        * (vec3(1.0) - shade * vec3(${tabletopShadowTint.map(channel => channel.toFixed(2)).join(', ')}));
+    }
+    return rgb;
+  }
+`;

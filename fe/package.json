@@ -1,0 +1,12 @@
+{
+  "name": "kkagong-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "predev": "npm run build -- --same-origin",
+    "dev": "node scripts/dev.mjs"
+  }
+}

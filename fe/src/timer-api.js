@@ -1,0 +1,93 @@
+import { api } from './api.js';
+import { guestSettings } from './guest-api.js';
+
+const phases = { FOCUS: 'focus', SHORT_BREAK: 'short', LONG_BREAK: 'long' };
+
+export function timerDurations(settings) {
+  return {
+    focus: settings.focusMinutes * 60_000,
+    short: settings.shortBreakMinutes * 60_000,
+    long: settings.longBreakMinutes * 60_000
+  };
+}
+
+export function timerSettingsRequest(durations, autoStart) {
+  const { focus, short, long } = durations;
+  if (![focus, short, long].every(ms => ms >= 60_000 && ms <= 180 * 60_000 && ms % 60_000 === 0)
+    || short > long || long > focus) return null;
+  return { focusMinutes: focus / 60_000, shortBreakMinutes: short / 60_000,
+    longBreakMinutes: long / 60_000, autoTransition: autoStart };
+}
+
+export function connectTimer(stomp, receive, onError) {
+  let latest;
+  let revision = 0;
+  let sequence = 0;
+  let enabled = false;
+  let pending;
+
+  function accept(data) {
+    const now = Date.now();
+    const running = data.status === 'RUNNING';
+    const serverEnd = running ? Date.parse(data.endsAt) : null;
+    const end = running ? now + serverEnd - Date.parse(data.serverNow) : 0;
+    const phase = phases[data.phase];
+    if (!phase || (running && !Number.isFinite(end))) return;
+    latest = {
+      intervalId: data.intervalId ?? null, status: data.status, phase, total: data.durationMs, end, serverEnd,
+      remaining: running ? Math.max(0, end - now) : data.remainingMs ?? data.durationMs,
+      next: data.next && { phase: phases[data.next.phase], duration: data.next.durationMs }
+    };
+    receive(latest);
+  }
+
+  async function refresh() {
+    if (!enabled) return;
+    const seen = revision;
+    const id = ++sequence;
+    const data = await api('/timer');
+    if (id === sequence && seen === revision) accept(data);
+  }
+
+  function sync() {
+    if (!pending) {
+      const request = refresh().catch(onError).finally(() => { if (pending === request) pending = null; });
+      pending = request;
+    }
+    return pending;
+  }
+
+  stomp.subscribe('/user/queue/timer', event => {
+    if (!enabled || event.type !== 'TIMER_STATE_CHANGED' || !event.data) return;
+    revision++;
+    if (event.data.status === 'PAUSED') refresh().catch(onError);
+    else accept(event.data);
+  });
+  stomp.onConnection(connected => {
+    if (connected) sync();
+    else {
+      sequence++;
+      pending = null;
+    }
+  });
+  return {
+    enable() { enabled = true; sync(); },
+    sync,
+    get state() { return latest; },
+    async action(action) {
+      if (!latest) await refresh();
+      if (!latest) throw new Error('타이머 상태를 확인하지 못했어요.');
+      try {
+        await api('/timer/actions', { method: 'POST', body: { action, intervalId: latest.intervalId } });
+      } finally {
+        // Reconcile on conflicts and lost responses before accepting another action.
+        await refresh().catch(onError);
+      }
+    },
+    async settings(body) {
+      const data = await guestSettings('timer-settings', body);
+      await refresh().catch(onError);
+      return data;
+    }
+  };
+}
