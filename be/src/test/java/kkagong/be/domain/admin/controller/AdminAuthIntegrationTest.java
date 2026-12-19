@@ -404,9 +404,13 @@ class AdminAuthIntegrationTest {
     assertThat(profile.path("nickname").asString()).isEqualTo("상세이용자");
     assertThat(profile.path("characterType").asString()).isEqualTo("Default_Female");
     assertThat(profile.path("drinkType").asString()).isEqualTo("CafeLatte_ICE");
-    assertThat(LocalDateTime.parse(detail.path("createdAt").asString())).isEqualTo(createdAt);
-    assertThat(LocalDateTime.parse(detail.path("lastSeenAt").asString())).isEqualTo(lastSeenAt);
-    assertThat(LocalDateTime.parse(detail.path("expiresAt").asString())).isEqualTo(expiresAt);
+    var serverZone = ZoneId.systemDefault();
+    assertThat(detail.path("createdAt").asString())
+        .isEqualTo(createdAt.atZone(serverZone).toInstant().toString());
+    assertThat(detail.path("lastSeenAt").asString())
+        .isEqualTo(lastSeenAt.atZone(serverZone).toInstant().toString());
+    assertThat(detail.path("expiresAt").asString())
+        .isEqualTo(expiresAt.atZone(serverZone).toInstant().toString());
 
     assertThat(detail.path("membership").path("mode").asString()).isEqualTo("SOLO");
     assertThat(detail.path("membership").path("assignment").isNull()).isTrue();
@@ -759,7 +763,8 @@ class AdminAuthIntegrationTest {
     assertThat(data.path("guestId").asLong()).isEqualTo(guestId);
     assertThat(LocalDateTime.parse(data.path("expiresAt").asString())).isEqualTo(newExpiresAt);
     var detail = readGuestDetail(admin.cookie(), guestId);
-    assertThat(LocalDateTime.parse(detail.path("expiresAt").asString())).isEqualTo(newExpiresAt);
+    assertThat(detail.path("expiresAt").asString())
+        .isEqualTo(newExpiresAt.atZone(ZoneId.systemDefault()).toInstant().toString());
 
     Guest after = guestRepository.findById(guestId).orElseThrow();
     assertThat(after.getExpiresAt()).isEqualTo(newExpiresAt);

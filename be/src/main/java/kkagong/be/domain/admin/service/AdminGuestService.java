@@ -1,6 +1,7 @@
 package kkagong.be.domain.admin.service;
 
 import java.time.Clock;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import kkagong.be.domain.admin.dto.response.AdminGuestDetailResponse;
@@ -78,9 +79,12 @@ public class AdminGuestService {
         .flatMap(repository -> repository.findCurrentMaskedIp(guestId, clock.instant()))
         .orElse(null);
 
+    // 서버 로컬 시각으로 읽은 값을 UTC 절대 시각으로 변환해 응답한다.
+    var serverZone = ZoneId.systemDefault();
     return new AdminGuestDetailResponse(guest.getGuestId(), profile, roleOf(guest),
-        guest.getCreatedAt(), guest.getLastSeenAt(), lastAccessIp, guest.getExpiresAt(), membership, timer,
-        dailyFocus);
+        guest.getCreatedAt().atZone(serverZone).toInstant(),
+        guest.getLastSeenAt().atZone(serverZone).toInstant(), lastAccessIp,
+        guest.getExpiresAt().atZone(serverZone).toInstant(), membership, timer, dailyFocus);
   }
 
   private GuestRole roleOf(GuestListRow row) {
