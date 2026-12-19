@@ -62,7 +62,7 @@ public class StompWebSocketConfig
       public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
           WebSocketHandler handler, Exception exception) {
       }
-    });
+    }).setAllowedOrigins("https://kkagong.kro.kr");
 
     registry.setPreserveReceiveOrder(true); //메시지 처리 순서 유지 true
   }
