@@ -21,7 +21,7 @@ import { coffeeMenu, validCoffee } from './coffee-menu.js';
 import { attachVisit, readNickname } from './visit.js';
 import { initializeLanguage, onLanguageChange, seatLabel, setAttribute, setText, t } from './localization.js';
 import { api, isApiMissing } from './api.js';
-import { guestProfile, guestSettings, profileRequest, readGuest } from './guest-api.js';
+import { guestProfile, profileRequest, readGuest, submitGuestProfile } from './guest-api.js';
 import { createStompClient } from './stomp.js';
 import { createFocusStats } from './focus-api.js';
 import { focusDay } from './focus-history.js';
@@ -402,25 +402,19 @@ async function saveProfile(changes) {
   if (preview) return Object.assign(session, changes);
   const starting = !guest;
   const request = profileRequest(starting ? { order: session.order, ...changes } : changes);
+  let existing = guest;
   if (starting) {
     // Re-check the cookie before issuing another signup after a lost response.
-    let existing;
     try { existing = await readGuest(); } catch (error) { if (error.status !== 401) throw error; }
-    if (existing) {
-      const saved = await guestSettings('profile', request);
-      guest = { ...existing, guestProfile: saved };
-    } else {
-      await api('/guests/signup', { method: 'POST', body: request });
-      guest = await readGuest();
-    }
-  } else if (Object.values(request).some(value => value !== undefined)) {
-    guest.guestProfile = await guestSettings('profile', request);
   }
+  const { profile: saved, submitted } = await submitGuestProfile(request, { signup: !existing });
+  if (starting) guest = existing ?? await readGuest();
+  if (existing && saved) existing.guestProfile = saved;
   const server = guestProfile(guest.guestProfile);
   profileOverrides ??= { userId: guest.userId };
   for (const [field, apiKey] of [['nickname', 'nickname'], ['order', 'drinkType']]) {
     if (Object.hasOwn(changes, field)) {
-      profileOverrides[field] = request[apiKey] === undefined ? { value: changes[field], server: server[field] } : undefined;
+      profileOverrides[field] = submitted[apiKey] === undefined ? { value: changes[field], server: server[field] } : undefined;
       session[field] = profileOverrides[field]?.value ?? server[field];
     }
   }
