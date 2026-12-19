@@ -1,0 +1,1034 @@
+import { attachTimer } from './timer.js';
+import { attachFocusTimer } from './focus-timer.js';
+import { fullCupMs } from './coffee-state.js';
+import { formatClock, isRainWeather, normalizeCloudAmount, seoulClock, validWeather } from './atmosphere.js';
+import { readLampSettings, restoreLampSettings } from './cafe-lighting.js';
+import { attachOutdoorClock } from './outdoor-clock.js';
+import { readPersonalStyle } from './personal-style.js';
+import { attachTasks } from './task-list.js';
+import { attachWeatherMenu } from './weather-menu.js';
+import { attachRoomAudio } from './room-audio.js';
+import { attachCafePresence } from './presence.js';
+import { attachRoomNotices } from './room-notices.js';
+import { attachAnnouncementBoard } from './announcement-board.js';
+import { attachReports } from './reports.js';
+import { attachGuestNotebook } from './guest-notebook.js';
+import { attachProfileNotebook } from './profile-notebook.js';
+import { attachButtonTooltips } from './button-tooltips.js';
+import { attachSpaceSwitcher } from './space-switcher.js';
+import { attachInquiry } from './inquiry.js';
+import { coffeeMenu, validCoffee } from './coffee-menu.js';
+import { attachVisit, readNickname } from './visit.js';
+import { initializeLanguage, onLanguageChange, seatLabel, setAttribute, setText, t } from './localization.js';
+import { api, isApiMissing } from './api.js';
+import { guestProfile, guestSettings, profileRequest, readGuest } from './guest-api.js';
+import { createStompClient } from './stomp.js';
+import { createFocusStats } from './focus-api.js';
+import { focusDay } from './focus-history.js';
+import { taskDateFromStamp } from './task-store.js';
+
+initializeLanguage();
+let guest;
+let preview = false;
+let guestError;
+try { guest = await readGuest(); }
+catch (error) {
+  preview = isApiMissing(error);
+  if (!preview && error.status !== 401) guestError = error;
+}
+const isGuest = () => Boolean(guest);
+const stomp = createStompClient();
+
+const get = id => document.getElementById(id);
+const stage = document.querySelector('.stage');
+const stageStatus = get('stage-status');
+const canvas = get('cafe-canvas');
+const viewport = get('scene-viewport');
+const pin = get('seat-pin');
+const menuBoardButton = get('menu-board-order');
+const presenceLabels = get('presence-labels');
+const visitorPins = new Map();
+const guests = new Map();
+const occupiedSeats = new Set();
+const timerStack = get('timer-stack');
+const notebook = get('timer-notebook');
+const dock = get('timer-dock');
+const roomStatus = get('room-status');
+const announcement = get('announcement');
+const roomClock = get('room-clock');
+const roomOnline = get('room-online');
+const roomOnlineGroup = get('room-online-group');
+const seatChoice = get('seat-choice');
+const seatChoiceName = get('seat-choice-name');
+const confirmSeat = get('confirm-seat');
+const seatHover = get('seat-hover');
+const note = get('session-note');
+const settingsPanel = get('settings-panel');
+const settingsToggle = get('settings-toggle');
+const profileToggle = get('self-profile-toggle');
+const settingsTabs = [...settingsPanel.querySelectorAll('[data-settings-tab]')];
+const fullscreenToggles = [...document.querySelectorAll('[data-fullscreen-toggle]')];
+const cameraControls = get('camera-controls');
+const viewToggle = get('view-toggle');
+const viewIcon = get('view-toggle-icon');
+const zoom = { value: get('zoom-value'), in: get('zoom-in'), out: get('zoom-out'), group: get('zoom-controls') };
+const cameraHeight = { input: get('camera-height'), value: get('camera-height-value') };
+const outsideToggle = get('outside-toggle');
+const outsidePanel = get('outside-panel');
+const blindToggle = get('blind-toggle');
+const lighting = {
+  white: get('lamp-white'), whiteValue: get('lamp-white-value'),
+  intensity: get('lamp-intensity'), intensityValue: get('lamp-intensity-value')
+};
+const arrowKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowLeft']);
+const PREFERENCES = 'sweetsants-room-v1';
+const NOTE = 'sweetsants-notebook-v1';
+const previousBenchSeats = new Map([
+  ['wall-b', 'lower-bench-1'], ['lower-bench-2', 'lower-bench-1'],
+  ['left-bench-1', 'lower-bench-1'], ['left-bench-2', 'lower-bench-1'],
+  ['left-bench-3', 'window-bench-1'], ['left-bench-4', 'window-bench-2'], ['left-bench-5', 'window-bench-3']
+]);
+let scene;
+let presence;
+let refreshFocusAudio;
+let activity = 'idle';
+let activityEnd = 0;
+let joinedAt = 0;
+let checkingSeat = false;
+let view = 'iso';
+let viewBeforeReport;
+let preferences;
+try {
+  preferences = JSON.parse(localStorage.getItem(PREFERENCES));
+} catch {
+  preferences = null;
+}
+try {
+  note.value = localStorage.getItem(NOTE) ?? '';
+} catch {
+  // The notebook can still be used when storage is unavailable.
+}
+
+let profileOverrides = guest && preferences?.profileOverrides?.userId === guest.userId
+  ? preferences.profileOverrides : null;
+const fromServer = guest && guestProfile(guest.guestProfile);
+const nickname = readNickname(fromServer
+  ? (profileOverrides?.nickname?.server === fromServer.nickname ? profileOverrides.nickname.value : fromServer.nickname)
+  : preferences?.nickname);
+const order = validCoffee(fromServer
+  ? (profileOverrides?.order?.server === fromServer.order ? profileOverrides.order.value : fromServer.order)
+  : preferences?.order);
+const savedSeat = typeof preferences?.seat === 'string' ? preferences.seat : 'window-a';
+if (Number.isFinite(preferences?.cameraHeight)) cameraHeight.input.valueAsNumber = preferences.cameraHeight;
+const session = {
+  space: nickname && preferences?.space === 'my-room' ? 'my-room' : 'cafe',
+  seat: previousBenchSeats.get(savedSeat) ?? savedSeat,
+  seated: Boolean(preferences?.seated && nickname && order),
+  nickname,
+  order,
+  orderPlacedAt: order ? (preferences?.order === order && Number.isSafeInteger(preferences?.orderPlacedAt) && preferences.orderPlacedAt > 0
+    && preferences.orderPlacedAt <= Date.now() ? preferences.orderPlacedAt : Date.now()) : 0,
+  avatar: fromServer?.avatar ?? (preferences?.avatar === 'man' ? 'man' : 'woman'),
+  weather: validWeather(preferences?.weather),
+  cloudAmount: normalizeCloudAmount(preferences?.cloudAmount),
+  lighting: restoreLampSettings(preferences?.lighting),
+  cameraHeight: cameraHeight.input.valueAsNumber
+};
+const tableProp = readPersonalStyle(preferences?.style).prop;
+if (order && session.orderPlacedAt !== preferences?.orderPlacedAt) persist();
+
+attachButtonTooltips();
+const spaceSwitcher = attachSpaceSwitcher({ onSwitch: moveSpace, canvas });
+spaceSwitcher.setSpace(session.space);
+
+function inMyRoom() {
+  return session.space === 'my-room';
+}
+
+function hasSeat() {
+  return inMyRoom() || session.seated;
+}
+
+const outdoorClock = attachOutdoorClock({
+  getWeather: () => session.weather,
+  isCafe: () => !inMyRoom(),
+  onLook: look => scene?.setConditions(look)
+});
+const weatherMenu = attachWeatherMenu({
+  initialWeather: session.weather,
+  initialCloudAmount: session.cloudAmount,
+  onWeatherChange(weather) {
+    session.weather = validWeather(weather);
+    if (scene?.previewedSeat && !canSelectSeat(scene.previewedSeat)) clearSeatChoice();
+    outdoorClock.refresh();
+    persist();
+  },
+  onCloudAmountChange(amount) {
+    session.cloudAmount = amount;
+    scene?.setCloudAmount(amount);
+    persist();
+  }
+});
+const roomAudio = attachRoomAudio({
+  getDistance: () => scene?.speakerDistance(),
+  onPlaybackChange: () => refreshFocusAudio?.(),
+  onOpen() {
+    closeSettingsPanels();
+    tasks.close();
+    notices.close();
+    bulletin.close();
+    scene?.clearKeys();
+  }
+});
+const notices = attachRoomNotices({
+  isGuest,
+  onOpen() {
+    closeSettingsPanels();
+    tasks.close();
+    bulletin.close();
+    scene?.clearKeys();
+  }
+});
+const bulletin = attachAnnouncementBoard({
+  onOpen() {
+    closeSettingsPanels();
+    tasks.close();
+    notices.close();
+    scene?.clearKeys();
+  }
+});
+const tasks = attachTasks({
+  isGuest,
+  onError: reportError,
+  onOpen() {
+    closeSettingsPanels();
+    notices.close();
+    bulletin.close();
+  },
+  announce
+});
+const reports = attachReports({
+  seatName: id => scene?.seats.find(seat => seat.id === id)?.name ?? '',
+  submit: report => presence.submitReport(report),
+  onOpen() {
+    closeSettingsPanels();
+    tasks.close();
+    notices.close();
+    bulletin.close();
+    scene?.clearKeys();
+  },
+  onPickingChange(picking) {
+    if (picking) {
+      clearSeatChoice();
+      viewBeforeReport ??= view;
+      selectView('iso');
+    }
+    stage.classList.toggle('report-picking', picking);
+    viewToggle.disabled = picking;
+    scene?.setReportPicking(picking);
+    updateCanvasLabel();
+  },
+  onClose() {
+    const previous = viewBeforeReport;
+    viewBeforeReport = undefined;
+    if (previous) selectView(previous);
+  }
+});
+function paintNotebookAvatar(target, member) {
+  scene?.paintAvatarPreview(target, member.activity, member.avatar, 1);
+}
+const guestNotebook = attachGuestNotebook({
+  paintAvatar: paintNotebookAvatar,
+  onReport: reports.open,
+  onClose() { presence.watchGuest(null); },
+  fallbackFocus: canvas
+});
+const focusStats = createFocusStats(isGuest, reportError);
+attachProfileNotebook({
+  getProfile() {
+    const summary = focusStats.summary();
+    const today = focusDay();
+    return {
+      nickname: session.nickname, avatar: session.avatar, activity, drink: session.order,
+      joinedAt: Date.parse(summary?.visitStartedAt) || joinedAt, focusIncomplete: summary?.todayFocusMayBeIncomplete,
+      todayFocus: summary?.focusDate === taskDateFromStamp(today)
+        ? summary.todayFocusMs + timer.serverFocusSince(summary.receivedAt) + timer.focusDays(today, 1).rows[0].elapsed : undefined,
+      coffeeName: session.order ? (coffeeMenu[session.order] ?? guest?.coffeeName) : '', task: tasks.currentTitle()
+    };
+  },
+  getFocus: (first, count, now) => focusStats.history(first, count, timer.focusDays(first, count, now)),
+  paintAvatar: paintNotebookAvatar,
+  onOpen() {
+    closeSettingsPanels();
+    tasks.close();
+    notices.close();
+    bulletin.close();
+    scene?.clearKeys();
+  }
+});
+presence = attachCafePresence({
+  stomp, isGuest,
+  isInCafe: () => Boolean(scene && !inMyRoom() && session.nickname && session.order),
+  getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
+  onMembers(members, online, serverTime) {
+    guests.clear();
+    occupiedSeats.clear();
+    for (const member of members) {
+      guests.set(member.id, member);
+      if (member.seat) occupiedSeats.add(member.seat);
+    }
+    const choice = scene?.previewedSeat;
+    if (choice && !canSelectSeat(choice)) {
+      clearSeatChoice(true);
+      announce(t('{name}에는 이미 다른 손님이 앉아 있어요.', { name: seatLabel(choice.name) }));
+    }
+    scene?.setVisitors(members, serverTime);
+    reports.setMembers(members, online !== null);
+    if (online === null) guestNotebook.reconnecting();
+    if (online !== null) setText(roomOnline, '{count}명 참여 중', { count: online });
+    else if (roomOnlineGroup.hasAttribute('data-online')) setText(roomOnline, '연결 확인 중');
+    roomOnlineGroup.toggleAttribute('data-online', online !== null && online > 0);
+  },
+  onSeatResult: handleSeatResult,
+  onSeatLost() {
+    checkingSeat = false;
+    selectView('iso');
+    session.seated = false;
+    scene.setSeated(false);
+    persist();
+    updateRoomControls();
+  },
+  onGuest: guestNotebook.update,
+  onGuestPending: guestNotebook.reconnecting,
+  onError: reportError,
+  onNotice(type, details) {
+    if (type === 'connected' && !joinedAt) joinedAt = Date.now();
+    if (type === 'disconnected') setText(roomOnline, '연결 끊김');
+    if (type === 'outage') setText(roomOnline, '서버 장애');
+    notices.receive(type, details);
+  }
+});
+lighting.white.value = session.lighting.white;
+lighting.intensity.value = session.lighting.intensity;
+updateLightingLabels();
+updateCameraHeightLabel();
+showRoomClock();
+setInterval(() => {
+  if (!document.hidden) showRoomClock();
+}, 5000);
+
+function showRoomClock() {
+  const time = formatClock(seoulClock().minutes);
+  if (roomClock.textContent === time) return;
+  roomClock.dateTime = time;
+  roomClock.textContent = time;
+  setAttribute(roomClock, 'aria-label', '서울 현재 시각 {time}', { time });
+}
+
+function persist() {
+  try {
+    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides }));
+  } catch {
+    // Room controls remain available with in-memory preferences.
+  }
+}
+
+function announce(message) {
+  if (announcement.textContent !== t(message)) setText(announcement, message);
+}
+
+function reportError(message) {
+  const text = message || '요청을 처리하지 못했어요. 다시 시도해 주세요.';
+  notices.warn(text);
+}
+
+function updateRoomControls() {
+  const solo = inMyRoom();
+  const seated = Boolean(scene && hasSeat());
+  const ordered = Boolean(scene && session.nickname && session.order);
+  get('room-settings').hidden = !solo && !ordered;
+  settingsToggle.hidden = !seated;
+  profileToggle.hidden = !seated;
+  get('task-anchor').hidden = !seated;
+  cameraControls.hidden = !seated;
+  if (!seated) {
+    showOutdoorSettings(false);
+    roomAudio.close();
+  }
+  timerStack.hidden = !seated;
+  roomStatus.hidden = !scene;
+  setAttribute(roomStatus, 'aria-label', solo ? '마이룸 현황' : '카페 현황');
+  roomOnlineGroup.hidden = solo || !ordered;
+  get('report-toggle').hidden = solo;
+  get('settings-order-line').hidden = !session.order;
+  setText(get('space-shortcut'), solo ? '카페로 돌아가기' : '혼자 집중');
+  updateCanvasLabel();
+  dock.hidden = !notebook.hidden;
+}
+
+function updateCanvasLabel() {
+  const label = inMyRoom() ? '마이룸 지도. 드래그로 둘러보고, 책상 의자나 베란다 좌석을 고르세요.'
+    : reports.isPicking() ? '카페 지도. 드래그로 둘러보고, 신고할 손님을 선택하세요.'
+    : session.seated ? '카페 지도. 드래그로 둘러보고, 빈 의자나 벤치를 눌러 자리를 고르세요.'
+    : '카페 지도. 드래그로 둘러볼 수 있어요.';
+  setAttribute(canvas, 'aria-label', label);
+}
+
+function coffeeSample(now = Date.now()) {
+  const elapsed = session.orderPlacedAt ? timer.focusSince(session.orderPlacedAt, now) : 0;
+  return { ms: Math.max(0, fullCupMs - elapsed), since: now, until: activity === 'focus' ? activityEnd : 0 };
+}
+
+function refreshProfile() {
+  get('settings-nickname').textContent = session.nickname;
+  get('settings-user-id').textContent = guest?.userId ?? '–';
+  setText(get('settings-order'), coffeeMenu[session.order] ?? '');
+  scene?.setAvatar(session.avatar, session.order || 'mug');
+  if (scene) scene.setCoffeeAmount(coffeeSample());
+  presence.refresh();
+}
+
+function activateGuest() {
+  if (!guest) return;
+  timer.connect(guest.guestSettings);
+  tasks.connect(guest.guestSettings);
+  roomAudio.connect(guest.guestSettings);
+  notices.refresh();
+  focusStats.summary();
+  stomp.start();
+}
+
+async function saveProfile(changes) {
+  if (preview) return Object.assign(session, changes);
+  const starting = !guest;
+  const request = profileRequest(starting ? { order: session.order, ...changes } : changes);
+  if (starting) {
+    // Re-check the cookie before issuing another signup after a lost response.
+    let existing;
+    try { existing = await readGuest(); } catch (error) { if (error.status !== 401) throw error; }
+    if (existing) {
+      const saved = await guestSettings('profile', request);
+      guest = { ...existing, guestProfile: saved };
+    } else {
+      await api('/guests/signup', { method: 'POST', body: request });
+      guest = await readGuest();
+    }
+  } else if (Object.values(request).some(value => value !== undefined)) {
+    guest.guestProfile = await guestSettings('profile', request);
+  }
+  const server = guestProfile(guest.guestProfile);
+  profileOverrides ??= { userId: guest.userId };
+  for (const [field, apiKey] of [['nickname', 'nickname'], ['order', 'drinkType']]) {
+    if (Object.hasOwn(changes, field)) {
+      profileOverrides[field] = request[apiKey] === undefined ? { value: changes[field], server: server[field] } : undefined;
+      session[field] = profileOverrides[field]?.value ?? server[field];
+    }
+  }
+  if (starting && session.order !== server.order && !Object.hasOwn(changes, 'order')) {
+    profileOverrides.order = { value: session.order, server: server.order };
+  }
+  session.avatar = server.avatar;
+  if (starting) activateGuest();
+}
+
+function showSettings(open) {
+  settingsPanel.hidden = !open;
+  settingsToggle.setAttribute('aria-expanded', String(open));
+  if (!open) return;
+  showOutdoorSettings(false);
+  roomAudio.close();
+  tasks.close();
+  notices.close();
+  bulletin.close();
+  scene?.clearKeys();
+}
+
+function showOutdoorSettings(open) {
+  outsidePanel.hidden = !open;
+  outsideToggle.setAttribute('aria-expanded', String(open));
+  if (!open) {
+    weatherMenu.close();
+    return;
+  }
+  showSettings(false);
+  roomAudio.close();
+  tasks.close();
+  notices.close();
+  bulletin.close();
+  scene?.clearKeys();
+  outdoorClock.refresh();
+}
+
+function closeSettingsPanels() {
+  showSettings(false);
+  showOutdoorSettings(false);
+  roomAudio.close();
+}
+
+function showSettingsTab(selected) {
+  for (const tab of settingsTabs) {
+    const active = tab === selected;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    get(tab.getAttribute('aria-controls')).hidden = !active;
+  }
+}
+
+settingsToggle.addEventListener('click', () => showSettings(settingsPanel.hidden));
+outsideToggle.addEventListener('click', () => showOutdoorSettings(outsidePanel.hidden));
+for (const [index, tab] of settingsTabs.entries()) {
+  tab.addEventListener('click', () => showSettingsTab(tab));
+  tab.addEventListener('keydown', event => {
+    const keys = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: settingsTabs.length - 1 };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = settingsTabs[(keys[event.key] + settingsTabs.length) % settingsTabs.length];
+    showSettingsTab(next);
+    next.focus();
+  });
+}
+document.addEventListener('pointerdown', event => {
+  if (!settingsPanel.hidden && !get('room-settings').contains(event.target)) showSettings(false);
+  if (!outsidePanel.hidden && !cameraControls.contains(event.target)) showOutdoorSettings(false);
+  if (roomAudio.isOpen() && !cameraControls.contains(event.target)) roomAudio.close();
+});
+
+let changingFullscreen = false;
+const canFullscreen = document.fullscreenEnabled && document.documentElement.requestFullscreen && document.exitFullscreen;
+
+async function toggleFullscreen(event) {
+  if (changingFullscreen) return;
+  const button = event.currentTarget;
+  const dialog = button.closest('dialog');
+  const notice = get(dialog ? 'focus-fullscreen-notice' : 'fullscreen-notice');
+  notice.hidden = true;
+  changingFullscreen = true;
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      await document.documentElement.requestFullscreen();
+      if (dialog?.open && !dialog.hasAttribute('data-closing')) {
+        // Put the timer dialog above the newly fullscreen document in the top layer.
+        dialog.dataset.fullscreenReopen = '';
+        dialog.close();
+        dialog.showModal();
+        button.focus({ preventScroll: true });
+      }
+    }
+  } catch {
+    notice.hidden = false;
+    if (!dialog) announce(notice.textContent);
+  } finally {
+    changingFullscreen = false;
+  }
+}
+
+function updateFullscreenToggles() {
+  const expanded = Boolean(document.fullscreenElement);
+  const label = expanded ? '전체화면 닫기' : '전체화면';
+  for (const button of fullscreenToggles) {
+    button.setAttribute('aria-pressed', String(expanded));
+    setAttribute(button, 'aria-label', label);
+    const text = button.querySelector('span');
+    if (text) setText(text, label);
+    if (button.hasAttribute('data-tooltip')) setAttribute(button, 'data-tooltip', label);
+    button.querySelector('use').setAttribute('href', expanded ? '#fullscreen-exit-glyph' : '#fullscreen-glyph');
+  }
+}
+
+if (canFullscreen) {
+  for (const button of fullscreenToggles) {
+    button.hidden = false;
+    button.addEventListener('click', toggleFullscreen);
+  }
+  document.addEventListener('fullscreenchange', updateFullscreenToggles);
+  updateFullscreenToggles();
+}
+
+const visit = attachVisit({
+  getProfile: () => session,
+  onOpen() {
+    positionPin(menuBoardButton, null);
+    clearSeatChoice();
+    closeSettingsPanels();
+    tasks.close();
+    notices.close();
+    bulletin.close();
+    scene?.clearKeys();
+  },
+  async onProfile(profile) {
+    await saveProfile(profile);
+    persist();
+    refreshProfile();
+  },
+  async onOrder(choice) {
+    await saveProfile({ order: choice });
+    session.orderPlacedAt = Date.now();
+    persist();
+    refreshProfile();
+    updateRoomControls();
+    announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
+    if (!session.seated) requestAnimationFrame(() => canvas.focus({ preventScroll: true }));
+  },
+  onSolo() { moveSpace('my-room'); }
+});
+get('open-profile').addEventListener('click', () => {
+  canvas.focus({ preventScroll: true });
+  visit.editProfile();
+});
+
+get('open-order').addEventListener('click', openCoffeeMenu);
+menuBoardButton.addEventListener('click', openCoffeeMenu);
+get('space-shortcut').addEventListener('click', () => {
+  moveSpace(inMyRoom() ? 'cafe' : 'my-room');
+  if (!get('visit-dialog').open) canvas.focus({ preventScroll: true });
+});
+attachInquiry({
+  onOpen() {
+    closeSettingsPanels();
+    scene?.clearKeys();
+  },
+  onClose() { settingsToggle.focus({ preventScroll: true }); }
+});
+
+function moveSpace(next) {
+  if (!scene || !session.nickname || next === session.space) return;
+  clearSeatChoice();
+  reports.cancelPicking(false);
+  closeSettingsPanels();
+  tasks.close();
+  notices.close();
+  bulletin.close();
+  selectView('iso');
+  const solo = next === 'my-room';
+  session.space = next;
+  checkingSeat = false;
+  if (solo) {
+    presence.leave();
+    joinedAt ||= Date.now();
+  } else {
+    session.seated = false;
+  }
+  scene.setSpace(next, session.seat);
+  outdoorClock.refresh();
+  spaceSwitcher.setSpace(next);
+  refreshProfile();
+  updateRoomControls();
+  persist();
+  if (!solo && !session.order) visit.begin('menu');
+}
+
+function updateLightingLabels() {
+  const { white, intensity } = session.lighting;
+  const tone = white === 0 ? t('따뜻한 색') : white === 100 ? t('흰색') : t('흰색 {amount}%', { amount: white });
+  const level = intensity === 0 ? '꺼짐' : intensity + '%';
+  lighting.whiteValue.textContent = tone;
+  lighting.white.setAttribute('aria-valuetext', tone);
+  setText(lighting.intensityValue, level);
+  setAttribute(lighting.intensity, 'aria-valuetext', level);
+}
+
+onLanguageChange(updateLightingLabels);
+
+for (const input of [lighting.white, lighting.intensity]) {
+  input.addEventListener('input', () => {
+    session.lighting = readLampSettings({ white: lighting.white.valueAsNumber, intensity: lighting.intensity.valueAsNumber });
+    updateLightingLabels();
+    scene?.setLampSettings(session.lighting);
+    persist();
+  });
+}
+
+function showBlindControl(openness) {
+  blindToggle.hidden = openness === null;
+  const label = openness === 1 ? '블라인드 닫기' : '블라인드 열기';
+  if (blindToggle.textContent !== t(label)) setText(blindToggle, label);
+}
+
+blindToggle.addEventListener('click', () => scene?.toggleBlind());
+
+function canSelectSeat(seat) {
+  if (!seat || !session.nickname || checkingSeat || reports.isPicking()) return false;
+  if (inMyRoom()) {
+    return seat !== scene?.selection && (seat !== scene?.myRoom?.balconySeat || !isRainWeather(session.weather));
+  }
+  return session.seated && seat.id !== session.seat
+    && !occupiedSeats.has(seat.id);
+}
+
+function chooseSeat(seat) {
+  if (!seat) return clearSeatChoice();
+  if (!canSelectSeat(seat) || document.querySelector('dialog[open]')) return;
+  scene.previewSeat(seat);
+  updateRoomControls();
+}
+
+function clearSeatChoice(restoreFocus = false) {
+  if (!scene?.previewedSeat) return false;
+  const focused = seatChoice.contains(document.activeElement);
+  scene.previewSeat(null);
+  seatChoice.hidden = true;
+  if (restoreFocus && focused) canvas.focus({ preventScroll: true });
+  updateRoomControls();
+  return true;
+}
+
+function showSeatMarker(seat, point, selected) {
+  if (seat && !selected) {
+    const name = seatLabel(seat.name);
+    if (seatHover.textContent !== name) seatHover.textContent = name;
+  }
+  positionPin(seatHover, seat && !selected ? point : null);
+  if (!selected) {
+    seatChoice.hidden = true;
+    return;
+  }
+  const name = seatLabel(seat.name);
+  const opening = seatChoice.hidden || seatChoiceName.textContent !== name;
+  if (seatChoiceName.textContent !== name) seatChoiceName.textContent = name;
+  seatChoice.hidden = false;
+  const { clientWidth: width, clientHeight: height } = viewport;
+  const margin = seatChoice.offsetWidth / 2 + 10;
+  const visible = point && Math.abs(point.x) < 1 && Math.abs(point.y) < 1;
+  const x = visible ? (.5 + point.x / 2) * width : width / 2;
+  const y = visible ? (.5 - point.y / 2) * height - 7 : height - 104;
+  const left = Math.round(Math.max(margin, Math.min(width - margin, x)));
+  const top = Math.round(Math.max(seatChoice.offsetHeight + 12, Math.min(height - 18, y)));
+  seatChoice.style.transform = 'translate(' + left + 'px,' + top + 'px) translate(-50%,-100%)';
+  if (opening) confirmSeat.focus({ preventScroll: true });
+}
+
+confirmSeat.addEventListener('click', () => {
+  const seat = scene?.previewedSeat;
+  if (!canSelectSeat(seat)) return clearSeatChoice(true);
+  clearSeatChoice(true);
+  selectSeat(seat.id);
+});
+get('cancel-seat-choice').addEventListener('click', () => clearSeatChoice(true));
+
+function selectSeat(id) {
+  if (!scene || !session.nickname || get('visit-dialog').open) return;
+  if (inMyRoom()) {
+    const seat = scene.seats.find(item => item.id === id);
+    if (!seat || seat === scene.selection) return;
+    if (seat === scene.myRoom.balconySeat && isRainWeather(session.weather)) return;
+    scene.setSeat(id);
+    if (seat === scene.myRoom.balconySeat) selectView('first');
+    announce(t(seat === scene.myRoom.balconySeat ? '{name}에 앉았어요.' : '{name}으로 돌아왔어요.', { name: seatLabel(seat.name) }));
+    return;
+  }
+  if (!session.order) return;
+  if (session.seated && id === session.seat) return;
+  if (presence.requestSeat(id)) {
+    checkingSeat = true;
+    updateRoomControls();
+  }
+}
+
+function handleSeatResult({ seat: id, accepted, seated, error }) {
+  checkingSeat = false;
+  const seat = scene?.seats.find(item => item.id === id);
+  if (!seat) { updateRoomControls(); return; }
+  if (!accepted) {
+    if (!seated && session.seated) {
+      selectView('iso');
+      session.seated = false;
+      scene.setSeated(false);
+      persist();
+    }
+    updateRoomControls();
+    if (error && !occupiedSeats.has(id)) reportError(error);
+    else {
+      notices.warnSeat(seat.name);
+      announce(t('{name}에는 이미 다른 손님이 앉아 있어요.', { name: seatLabel(seat.name) }));
+    }
+    return;
+  }
+  const moved = !session.seated || session.seat !== id;
+  session.seat = id;
+  session.seated = true;
+  scene.setSeat(id);
+  scene.setSeated(true);
+  updateRoomControls();
+  persist();
+  if (moved) announce(t('{name}에 앉았어요.', { name: seatLabel(seat.name) }));
+}
+
+function showMarker(point) {
+  positionPin(pin, hasSeat() ? point : null);
+}
+
+function canOpenCoffeeMenu() {
+  return session.nickname && !reports.isPicking() && !document.querySelector('dialog[open]');
+}
+
+function showMenuBoard(point) {
+  positionPin(menuBoardButton, point && !inMyRoom() && canOpenCoffeeMenu() ? point : null);
+}
+
+function openCoffeeMenu() {
+  if (!canOpenCoffeeMenu()) return;
+  canvas.focus({ preventScroll: true });
+  visit.orderAgain();
+}
+
+function positionPin(element, point) {
+  const visible = point && Math.abs(point.x) < .93 && Math.abs(point.y) < .90;
+  element.hidden = !visible;
+  if (!visible) return;
+  const x = Math.round((.5 + point.x / 2) * viewport.clientWidth);
+  const y = Math.round((.5 - point.y / 2) * viewport.clientHeight);
+  element.style.transform = 'translate(' + x + 'px,' + y + 'px) translate(-50%,-106%)';
+}
+
+function showVisitorMarkers(markers, hovered) {
+  const connected = new Set();
+  const picking = reports.isPicking();
+  for (const { id, nickname, point } of markers) {
+    connected.add(id);
+    let label = visitorPins.get(id);
+    if (!label) {
+      label = document.createElement('button');
+      label.type = 'button';
+      label.className = 'avatar-name visitor-name';
+      label.addEventListener('click', () => selectGuest(id, label));
+      label.addEventListener('focus', () => scene.setReportGuestFocus(id));
+      label.addEventListener('blur', () => scene.setReportGuestFocus(null));
+      presenceLabels.append(label);
+      visitorPins.set(id, label);
+    }
+    const text = picking ? t('{name} 신고', { name: nickname }) : nickname;
+    if (label.textContent !== text) {
+      label.textContent = text;
+      label.setAttribute('aria-label', picking ? text : t('{name} 손님 공책 열기', { name: nickname }));
+    }
+    label.toggleAttribute('data-hovered', id === hovered);
+    positionPin(label, point);
+  }
+  for (const [id, label] of visitorPins) {
+    if (connected.has(id)) continue;
+    label.remove();
+    visitorPins.delete(id);
+  }
+}
+
+function selectGuest(id, trigger) {
+  if (reports.isPicking()) reports.select(id);
+  else openGuest(id, trigger);
+}
+
+function openGuest(id, trigger = canvas) {
+  const guest = guests.get(id);
+  if (!guest || document.querySelector('dialog[open]')) return;
+  clearSeatChoice();
+  closeSettingsPanels();
+  tasks.close();
+  notices.close();
+  bulletin.close();
+  scene.clearKeys();
+  guestNotebook.open(guest, trigger);
+  presence.watchGuest(id);
+}
+
+function showZoom(scale, min, max) {
+  zoom.value.textContent = Math.round(scale * 100) + '%';
+  zoom.in.disabled = scale >= max - .001;
+  zoom.out.disabled = scale <= min + .001;
+}
+
+function updateCameraHeightLabel() {
+  const height = session.cameraHeight;
+  const label = height === 0 ? '기본' : (height > 0 ? '+' : '−') + Math.abs(height) + ' cm';
+  setText(cameraHeight.value, label);
+  setAttribute(cameraHeight.input, 'aria-valuetext', label);
+}
+
+cameraHeight.input.addEventListener('input', () => {
+  session.cameraHeight = cameraHeight.input.valueAsNumber;
+  updateCameraHeightLabel();
+  scene?.setFirstHeightOffset(session.cameraHeight / 100);
+  persist();
+});
+
+function selectView(next) {
+  if (!scene || !hasSeat() || next === view || (next === 'first' && reports.isPicking())) return;
+  view = next;
+  const first = view === 'first';
+  if (first) spaceSwitcher.setGap(null);
+  scene.setView(view);
+  stage.classList.toggle('first-person', first);
+  viewToggle.setAttribute('aria-pressed', String(first));
+  setAttribute(viewToggle, 'data-tooltip', first ? '아이소메트릭으로 전환 (1)' : '1인칭으로 전환 (2)');
+  viewIcon.setAttribute('href', first ? '#view-first-glyph' : '#view-isometric-glyph');
+  zoom.group.hidden = first;
+}
+viewToggle.addEventListener('click', () => selectView(view === 'iso' ? 'first' : 'iso'));
+function restoreView() {
+  if (!scene) return;
+  scene.restoreView();
+  announce('시점을 원위치로 돌렸어요.');
+}
+get('camera-home').addEventListener('click', restoreView);
+zoom.in.addEventListener('click', () => scene?.zoomBy(1.22));
+zoom.out.addEventListener('click', () => scene?.zoomBy(1 / 1.22));
+
+function revealNotebook(visible) {
+  notebook.hidden = !visible;
+  get('open-timer').setAttribute('aria-expanded', String(visible));
+  updateRoomControls();
+  get(visible ? 'minimize-timer' : 'open-timer').focus({ preventScroll: true });
+  scene?.clearKeys();
+}
+get('open-timer').addEventListener('click', () => revealNotebook(true));
+get('minimize-timer').addEventListener('click', () => revealNotebook(false));
+note.addEventListener('input', () => {
+  try {
+    localStorage.setItem(NOTE, note.value);
+  } catch {
+    // The note is still available in this tab.
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if (!scene || document.querySelector('dialog[open]') || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+  if (event.key === 'Escape') {
+    if (reports.cancelPicking()) return;
+    if (clearSeatChoice(true)) return;
+    if (!settingsPanel.hidden) {
+      showSettings(false);
+      settingsToggle.focus();
+    } else if (!outsidePanel.hidden) {
+      showOutdoorSettings(false);
+      outsideToggle.focus({ preventScroll: true });
+    } else if (roomAudio.isOpen()) {
+      roomAudio.close(true);
+    } else if (tasks.isOpen()) {
+      tasks.close(true);
+    } else if (notices.isOpen()) {
+      notices.close(true);
+    } else if (bulletin.isOpen()) {
+      bulletin.close(true);
+    } else if (!notebook.hidden) {
+      if (!timer.closeSettings()) revealNotebook(false);
+    }
+    return;
+  }
+  if (event.target.closest('input, select, textarea, [contenteditable], #room-settings, #camera-controls, #timer-settings, #space-switcher, #youtube-dock, #seat-choice')) return;
+  if (event.code === 'Digit1' || event.code === 'Digit2') selectView(event.code === 'Digit1' ? 'iso' : 'first');
+  if (event.code === 'KeyR') restoreView();
+  if (view === 'iso' && (event.key === '+' || event.key === '=' || event.key === '-')) {
+    event.preventDefault();
+    scene.zoomBy(event.key === '-' ? 1 / 1.18 : 1.18);
+  }
+  if (arrowKeys.has(event.code)) {
+    event.preventDefault();
+    scene.setKey(event.code, true);
+  }
+});
+document.addEventListener('keyup', event => {
+  if (arrowKeys.has(event.code)) scene?.setKey(event.code, false);
+});
+window.addEventListener('blur', () => scene?.clearKeys());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) scene?.clearKeys();
+  else {
+    showRoomClock();
+    scene?.invalidate();
+  }
+});
+
+const timer = attachTimer({
+  announce, stomp, onError: reportError,
+  onActivity(next, end) {
+    activity = next;
+    activityEnd = end;
+    if (scene) {
+      scene.setActivity(activity);
+      scene.setCoffeeAmount(coffeeSample());
+    }
+  }
+});
+refreshFocusAudio = attachFocusTimer({
+  roomAudio,
+  onOpen() {
+    closeSettingsPanels();
+    tasks.close();
+    notices.close();
+    bulletin.close();
+    scene?.clearKeys();
+    scene?.setRenderingSuspended(true);
+  },
+  onClose() {
+    scene?.setRenderingSuspended(false);
+  }
+});
+
+get('retry-connection').addEventListener('click', () => location.reload());
+function showGuestError(error) {
+  const expires = error.data?.expiresAt && new Date(error.data.expiresAt);
+  const message = error.status === 401 ? '게스트 세션을 다시 확인해 주세요.' : error.message || '카페에 연결할 수 없어요.';
+  setText(stageStatus, expires && Number.isFinite(expires.getTime())
+    ? `${message} (${expires.toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })})` : message);
+  get('stage-feedback').hidden = false;
+  get('retry-connection').hidden = false;
+}
+
+window.addEventListener('guest-access-changed', ({ detail }) => {
+  if (!guest) return;
+  stomp.stop();
+  showGuestError(detail);
+});
+if (guestError) {
+  showGuestError(guestError);
+  stage.classList.add('fallback');
+} else try {
+  const { createScene } = await import('./scene.js');
+  scene = await createScene({
+    canvas, viewport,
+    onSeat: chooseSeat,
+    canSelectSeat,
+    onSeatMarker: showSeatMarker,
+    onGuest: selectGuest,
+    menuBoardButton,
+    onMenuBoard: showMenuBoard,
+    onOrderMenu: openCoffeeMenu,
+    onZoom: showZoom,
+    onMarker: showMarker,
+    onVisitors: showVisitorMarkers,
+    onSpaceGap: spaceSwitcher.setGap,
+    onBlind: showBlindControl,
+    spaceHeadroom: spaceSwitcher.headroom,
+    seated: false,
+    tableProp
+  });
+  if (!scene.seats.some(seat => seat.id === session.seat)) {
+    session.seated = false;
+    session.seat = scene.selection.id;
+    scene.setSeated(false);
+    persist();
+  }
+  scene.setSeat(session.seat);
+  if (inMyRoom()) {
+    scene.setSpace('my-room', session.seat);
+    joinedAt = Date.now();
+  } else {
+    session.seated = false;
+  }
+  scene.setCloudAmount(session.cloudAmount);
+  outdoorClock.refresh();
+  scene.setLampSettings(session.lighting);
+  scene.setFirstHeightOffset(session.cameraHeight / 100);
+  scene.setActivity(activity);
+  activateGuest();
+  refreshProfile();
+  updateRoomControls();
+  get('stage-feedback').hidden = true;
+  if ((!guest && !preview) || !session.nickname) visit.begin();
+  else if (!inMyRoom() && !session.order) visit.begin('menu');
+} catch (error) {
+  console.error(error);
+  stage.classList.add('fallback');
+  setText(stageStatus, '이 브라우저에서 3D 카페를 열 수 없어요.');
+}

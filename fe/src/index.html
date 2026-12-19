@@ -1,0 +1,1377 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="theme-color" content="#f5efe4">
+  <meta name="description" content="까공의 도트풍 3D 카페와 마이룸에서 뽀모도로 타이머로 집중하세요.">
+  <title>까공 | 온라인 스터디 카페</title>
+  <link rel="icon" href="./assets/kkagong_brand_logo.webp" type="image/webp">
+  <link rel="preload" href="./assets/galmuri11.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./coffee-menu.css">
+  <link rel="stylesheet" href="./task-notebook.css">
+  <link rel="stylesheet" href="./room-tools.css">
+  <link rel="stylesheet" href="./timer-notebook.css">
+  <link rel="stylesheet" href="./guest-notebook.css">
+  <link rel="stylesheet" href="./profile-notebook.css">
+  <link rel="stylesheet" href="./focus-timer.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <svg class="sprite-icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <clipPath id="clock-page-outline" clipPathUnits="objectBoundingBox">
+      <path d="M0 0H1V1C1 .973 .94 .95 .86 .95H0Z"/>
+    </clipPath>
+    <clipPath id="notes-page-outline" clipPathUnits="objectBoundingBox">
+      <path d="M0 0H1V.95H.14C.06 .95 0 .973 0 1Z"/>
+    </clipPath>
+    <symbol id="view-isometric-glyph" viewBox="0 0 28 28">
+      <path fill="#6f4a2f" d="M13 8h2v1h2v1h2v1h2v1h1v8h-1v1h-2v1h-2v1h-2v1h-2v-1h-2v-1H9v-1H7v-1H6v-8h1v-1h2v-1h2V9h2z"/>
+      <path fill="#ffe696" d="M13 9h2v1h2v1h2v1h2v1h-2v1h-2v1h-2v1h-2v-1h-2v-1H9v-1H7v-1h2v-1h2v-1h2z"/>
+      <path fill="#ffdd78" d="M7 14h2v1h2v1h2v6h-2v-1H9v-1H7z"/>
+      <path fill="#dfa65f" d="M21 14h-2v1h-2v1h-2v6h2v-1h2v-1h2z"/>
+      <path fill="#b37b47" d="M13 17h2v6h-2z"/>
+      <g fill="#557b6c">
+        <path d="M13 1h2v1h2v1h1v2h-2V4h-1v13h-2V4h-1v1h-2V3h1V2h2z"/>
+        <path d="M13 15h2v2h-2v1h-2v1h-2v1H7v1H5v1H3v1H1v-2h2v-1h2v-1h2v-1h2v-1h2v-1h2z M2 18h2v5h4v2H1v-3h1z"/>
+        <path transform="translate(28 0) scale(-1 1)" d="M13 15h2v2h-2v1h-2v1h-2v1H7v1H5v1H3v1H1v-2h2v-1h2v-1h2v-1h2v-1h2v-1h2z M2 18h2v5h4v2H1v-3h1z"/>
+      </g>
+    </symbol>
+    <symbol id="view-first-glyph" viewBox="0 0 28 28">
+      <path fill-rule="evenodd" d="M9 7h10v1h3v1h2v1h1v1h1v1h1v4h-1v1h-1v1h-1v1h-2v1h-3v1H9v-1H6v-1H4v-1H3v-1H2v-1H1v-4h1v-1h1v-1h1V9h2V8h3z M9 9h10v1h3v1h2v2h1v2h-1v2h-2v1h-3v1H9v-1H6v-1H4v-2H3v-2h1v-2h2v-1h3z M12 11h4v1h1v4h-1v1h-4v-1h-1v-4h1z"/>
+    </symbol>
+    <symbol id="window" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M12 3v18M4 11h16"/></symbol>
+    <symbol id="home-camera" viewBox="0 0 16 16"><path d="M1 1h5v2H3v3H1zm9 0h5v5h-2V3h-3zM1 10h2v3h3v2H1zm12 0h2v5h-5v-2h3zM7 5h2v2h2v2H9v2H7V9H5V7h2z"/></symbol>
+    <clipPath id="time-weather-clock-half">
+      <path d="M0 0H28V2H26V4H24V6H22V8H20V10H18V12H16V14H14V16H12V18H10V20H8V22H6V24H4V26H2V28H0z"/>
+    </clipPath>
+    <clipPath id="time-weather-sun-half">
+      <path d="M28 2H26V4H24V6H22V8H20V10H18V12H16V14H14V16H12V18H10V20H8V22H6V24H4V26H2V28H28z"/>
+    </clipPath>
+    <symbol id="time-weather-glyph" viewBox="0 0 28 28">
+      <g clip-path="url(#time-weather-clock-half)">
+        <path fill="#65412c" d="M10 2h8v2h4v2h2v4h2v8h-2v4h-2v2h-4v2h-8v-2H6v-2H4v-4H2v-8h2V6h2V4h4z"/>
+        <path fill="#d9a45a" d="M10 4h8v2h4v4h2v8h-2v4h-4v2h-8v-2H6v-4H4v-8h2V6h4z"/>
+        <path fill="#fff0c2" d="M10 6h8v2h2v2h2v8h-2v2h-2v2h-8v-2H8v-2H6v-8h2V8h2z"/>
+        <path fill="#fff8db" d="M10 6h8v1h-8zM8 8h2v2H8zM6 10h1v6H6z"/>
+        <path fill="#65412c" d="M13 7h2v8H8v-2h5z"/>
+      </g>
+      <g clip-path="url(#time-weather-sun-half)">
+        <path fill="#65412c" d="M11 6h6v2h3v3h2v6h-2v3h-3v2h-6v-2H8v-3H6v-6h2V8h3zM24 13h4v3h-4zM13 24h3v4h-3zM23 22h2v1h1v3h-3v-1h-1v-2h1z"/>
+        <path fill="#d99a3e" d="M11 8h6v2h3v7h-2v3h-7v-2H8v-7h3zM25 14h2v1h-2zM14 25h1v2h-1zM23 23h2v2h-2z"/>
+        <path fill="#ffdd78" d="M11 9h6v2h2v5h-2v2h-6v-2H9v-5h2z"/>
+        <path fill="#fff2a9" d="M10 11h2v3h-2zM12 10h4v1h-4zM17 12h1v3h-1z"/>
+      </g>
+      <path fill="#65412c" d="M25 1h3v3h-3zM23 3h3v3h-3zM21 5h3v3h-3zM19 7h3v3h-3zM17 9h3v3h-3zM15 11h3v3h-3zM13 13h3v3h-3zM11 15h3v3h-3zM9 17h3v3H9zM7 19h3v3H7zM5 21h3v3H5zM3 23h3v3H3zM1 25h3v3H1z"/>
+    </symbol>
+    <symbol id="outage-glyph" viewBox="0 0 16 16"><path d="M7 1h2v2h1v2h1v2h1v2h1v2h1v2h1v2H1v-2h1v-2h1V9h1V7h1V5h1V3h1zm1 4H7v2H6v2H5v2H4v2h8v-2h-1V9h-1V7H9V5zM7 7h2v3H7zm0 4h2v1H7z" fill-rule="evenodd"/></symbol>
+    <symbol id="offline-glyph" viewBox="0 0 16 16"><path d="M2 3h3v2H2zm9 0h3v2h-3zM4 5h3v2H4zm5 0h3v2H9zM6 7h4v2H6zM4 9h3v2H4zm5 0h3v2H9zM2 11h3v2H2zm9 0h3v2h-3z"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="volume" viewBox="0 0 24 24"><path d="M4 9v6h3l5 4V5L7 9zm11.5-.3a4.6 4.6 0 0 1 0 6.6m2.7-9.4a8.5 8.5 0 0 1 0 12.2"/></symbol>
+    <symbol id="sound-settings-glyph" viewBox="0 0 28 28">
+      <path fill="#65412c" d="M3 5h22v2h2v14h-2v2H3v-2H1V7h2z"/>
+      <path fill="#d9a53d" d="M3 7h22v14H3z"/>
+      <path fill="#ffdd78" d="M4 7h20v9H4z"/>
+      <path fill="#fff2a9" d="M4 7h20v2H4zM3 9h1v10H3zM24 9h1v7h-1z"/>
+      <path fill="#65412c" d="M8 10h12v1h2v4h-2v1H8v-1H6v-4h2z"/>
+      <path fill="#ffeac0" d="M8 11h4v4H8zM16 11h4v4h-4z"/>
+      <path fill="#a46c36" d="M9 12h2v2H9zM17 12h2v2h-2zM12 13h4v1h-4zM8 18h12v1h2v2H6v-2h2z"/>
+      <path fill="#f1b64e" d="M8 19h12v1H8zM23 19h2v2h-2z"/>
+    </symbol>
+    <symbol id="mute" viewBox="0 0 24 24"><path d="M4 9v6h3l5 4V5L7 9zm12 .5 5 5m0-5-5 5"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="settings-glyph" viewBox="0 0 24 24"><path d="M9 1h6v3h2l2-2 3 3-2 2v2h3v6h-3v2l2 2-3 3-2-2h-2v3H9v-3H7l-2 2-3-3 2-2v-2H1V9h3V7L2 5l3-3 2 2h2zm-1 8v6l1 1h6l1-1V9l-1-1H9z" fill-rule="evenodd"/></symbol>
+    <symbol id="sticky-glyph" viewBox="0 0 20 20"><path fill="#6f4a2f" d="M2 2h16v12l-4 4H2z"/><path fill="#ffdd78" d="M3 3h14v10h-4v4H3z"/><path fill="#f1b64e" d="M14 14h3l-3 3z"/><path fill="#fff2a9" d="M3 3h14v1H3z"/><path fill="#9b6b38" d="M6 7h8v1H6zm0 3h6v1H6z"/></symbol>
+    <symbol id="profile-glyph" viewBox="0 0 28 28">
+      <path fill="#65412c" d="M10 2h8v2h2v2h2v8h-2v2h2v2h2v2h2v6H2v-6h2v-2h2v-2h2v-2H6V6h2V4h2z"/>
+      <path fill="#ffe5b7" d="M10 6h8v2h2v6h-2v2h-8v-2H8V8h2z"/>
+      <path fill="#97734f" d="M10 4h8v2h2v4h-4V8h-6v2H8V6h2z"/>
+      <path fill="#65412c" d="M10 10h2v2h-2zM16 10h2v2h-2z"/>
+      <path fill="#89977a" d="M8 18h4v2h4v-2h4v2h2v2h2v2H4v-2h2v-2h2z"/>
+      <path fill="#b7ba8d" d="M8 18h2v2H8zM6 20h2v2H6z"/>
+    </symbol>
+    <symbol id="focus-bars-glyph" viewBox="0 0 16 16">
+      <path fill="var(--focus-bars-outline, #533b2c)" d="M1 2h2v11h12v2H1zM4 9h3v3H4zM8 6h3v6H8zM12 2h3v10h-3z"/>
+      <path fill="var(--focus-bars-fill, #788662)" d="M5 9h2v2H5zM9 6h2v5H9zM13 2h2v9h-2z"/>
+    </symbol>
+    <symbol id="focus-line-glyph" viewBox="0 0 16 16">
+      <path d="M1 2h2v11h12v2H1zM4 12v-2h1V8h1V6h2v1h1v1h1V7h1V6h1V5h1V3h2v3h-1v1h-1v1h-1v1h-1v1H9V9H8V8H7v2H6v2z"/>
+    </symbol>
+    <!-- The profile glyphs share a 7-by-7 grid centered in each 16px icon. -->
+    <symbol id="profile-clock-glyph" viewBox="-.5 -.5 8 8">
+      <path fill="#65412c" d="M2 0h3v1h1v1h1v3H6v1H5v1H2V6H1V5H0V2h1V1h1z"/>
+      <path fill="#ffdd78" d="M2 1h3v1h1v3H5v1H2V5H1V2h1z"/>
+      <path fill="#d9a53d" d="M2 5h3v1H2zM5 3h1v2H5z"/>
+      <path fill="#fff2a9" d="M2 1h3v1H2zM1 2h1v2H1z"/>
+      <path fill="#65412c" d="M3 2h1v1h1v1H3z"/>
+    </symbol>
+    <symbol id="profile-hourglass-glyph" viewBox="-.5 -.5 8 8">
+      <path fill="#65412c" d="M0 0h7v2H6v1H5v1h1v1h1v2H0V5h1V4h1V3H1V2H0z"/>
+      <path fill="#e9b96f" d="M1 1h5v1H1z"/>
+      <path fill="#c28b50" d="M1 5h5v1H1z"/>
+      <path fill="#fff0c2" d="M1 1h2v1H1zM2 2h3v1H4v1H3V3H2z"/>
+      <path fill="#8e9a63" d="M2 4h3v1H2z"/>
+    </symbol>
+    <symbol id="profile-coffee-glyph" viewBox="-.5 -.5 8 8">
+      <path fill="#a46e46" d="M3 0h1v1H3v1H2V1h1z"/>
+      <path fill="#65412c" fill-rule="evenodd" d="M0 2h6v1h1v3H6v1H1V6H0V5h1V4H0zM5 3h1v1H5z"/>
+      <path fill="#d48654" d="M1 3h4v1H4v1H2V4H1z"/>
+      <path fill="#f0b678" d="M1 3h2v1H1z"/>
+      <path fill="#e9b96f" d="M1 5h1v1H1zM5 5h1v1H5z"/>
+    </symbol>
+    <symbol id="notice-bell-glyph" viewBox="0 0 28 28">
+      <path fill="#65412c" d="M12 1h4v2h2v2h2v2h2v2h2v11h2v4h-7v2h-2v1h-4v-1h-2v-2H2v-4h2V9h2V7h2V5h2V3h2z"/>
+      <path fill="#ffdd78" d="M12 3h4v4h4v2h2v11h2v2H4v-2h2V9h2V7h4z"/>
+      <path fill="#d9a53d" d="M8 9h12v9H8z"/>
+      <path fill="#be8337" d="M8 18h12v2H8z M12 22h6v2h-1v2h-4v-2h-1z"/>
+      <path fill="#f1b64e" d="M6 20h16v2H6z M13 24h4v1h-4z"/>
+      <path fill="#fff2a9" d="M12 3h4v2h-4z M8 7h12v2H8z M6 9h2v9H6z M20 9h2v9h-2z M4 20h2v2H4z M22 20h2v2h-2z"/>
+    </symbol>
+    <symbol id="sky-clear" viewBox="0 0 15 15">
+      <path fill="#ffb423" d="
+        M7 0h1v1h1v1H6V1h1z M6 13h3v1H8v1H7v-1H6z
+        M1 6h1v3H1V8H0V7h1z M13 6h1v1h1v1h-1v1h-1z
+        M2 2h2v1H3v1H2z M11 2h2v2h-1V3h-1z
+        M2 11h1v1h1v1H2z M12 11h1v2h-2v-1h1z"/>
+      <path fill="#ffd439" d="
+        M7 0h1v2H7z M7 13h2v1H8v1H7z M0 7h2v1H0z M13 7h2v1h-2z
+        M2 2h2v1H2z M12 2h1v2h-1z M2 12h2v1H2z M12 11h1v2h-1z"/>
+      <path fill="#ffcd24" d="M5 3h5v1h1v1h1v5h-1v1h-1v1H5v-1H4v-1H3V5h1V4h1z"/>
+      <path fill="#ffb41d" d="M5 3h2v1H6v1H5v4h1v1h1v1h3v1H5v-1H4v-1H3V5h1V4h1z"/>
+      <path fill="#f39a20" d="M3 5h1v5H3z M4 10h1v1H4z M5 11h2v1H5z"/>
+      <path fill="#ffe229" d="M6 4h4v1h1v1h1v3h-1v1H7V9H6V8H5V6h1z"/>
+    </symbol>
+    <defs>
+      <g id="weather-cloud-shape">
+        <path fill="var(--weather-cloud-face, #d9bda3)" d="M6 0h3v1h1v2h1V2h1v1h1v2h1v3h-1v1H2V8H1V5h1V4h2V2h1V1h1z"/>
+        <path fill="var(--weather-cloud-shadow, #b99a7e)" d="M1 6h1v1h3v1h6V7h2V6h1v2h-1v1H2V8H1z"/>
+        <path fill="var(--weather-cloud-light, #f2ddbd)" d="M6 0h3v1h1v2H9v1H5V2h1z M2 4h2v1H3v1H2z M11 2h1v1h1v1h-2z"/>
+      </g>
+    </defs>
+    <symbol id="sky-cloud" viewBox="0 0 15 15"><use href="#weather-cloud-shape" y="3"/></symbol>
+    <symbol id="sky-rain" viewBox="0 0 15 15">
+      <use href="#weather-cloud-shape" style="--weather-cloud-face: #a3b2b5; --weather-cloud-shadow: #7e929e; --weather-cloud-light: #ccd9d5"/>
+      <path fill="#5889a1" d="M4 10h2v1H5v1H4v1H3v-2h1z M8 11h2v1H9v1H8v1H7v-2h1z M12 10h2v1h-1v1h-1v1h-1v-2h1z"/>
+      <path fill="#91bcc8" d="M4 10h1v1H4z M8 11h1v1H8z M12 10h1v1h-1z"/>
+    </symbol>
+    <symbol id="sky-storm" viewBox="0 0 15 15">
+      <use href="#weather-cloud-shape" style="--weather-cloud-face: #a19aaa; --weather-cloud-shadow: #746e87; --weather-cloud-light: #c9becc"/>
+      <path fill="#efa21d" d="M8 7h4v1h-1v1h-1v1h2v1h-1v1h-1v1H9v1H7v-1h1v-1h1v-1H7v-1h1z"/>
+      <path fill="#ffda39" d="M9 7h3v1h-1v1h-1v1H9z M9 10h3v1h-1v1h-1v1H9v1H8v-1h1v-1h1v-1H9z"/>
+      <path fill="#ffea7a" d="M9 7h2v1H9z"/>
+    </symbol>
+    <symbol id="skip-glyph" viewBox="0 0 16 16"><path d="M2 3h2v1h2v1h2v1h2v4H8v1H6v1H4v1H2zm10 0h2v10h-2z"/></symbol>
+    <symbol id="skip-back-glyph" viewBox="0 0 16 16"><path d="M14 3h-2v1h-2v1H8v1H6v4h2v1h2v1h2v1h2zM2 3h2v10H2z"/></symbol>
+    <symbol id="shuffle-glyph" viewBox="0 0 16 16">
+      <path d="M1 3h4v1h1v1h1v2H5V6H4V5H1zM1 11h3v-1h1V9h1V8h1V7h1V6h1V5h1V4h2V2h1v1h1v1h1v2h-1v1h-1v1h-1V6h-1v1h-1v1H9v1H8v1H7v1H6v1H5v1H1zM9 9h2v2h1V9h1v1h1v1h1v2h-1v1h-1v1h-1v-2h-2v-1H9z"/>
+    </symbol>
+    <symbol id="spatial-audio-glyph" viewBox="0 0 16 16">
+      <path d="M1 6h3V5h2V4h2v8H6v-1H4v-1H1zM9 5h2v1h1v4h-1v1H9V9h1V7H9zM12 2h2v2h1v2h1v4h-1v2h-1v2h-2v-3h1v-2h1V7h-1V5h-1z"/>
+    </symbol>
+    <symbol id="chevron-glyph" viewBox="0 0 16 16"><path d="M3 5h2v2h2v2h2V7h2V5h2v2h-2v2H9v2H7V9H5V7H3z"/></symbol>
+    <symbol id="pip-glyph" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M1 2h14v12H1zm2 2v8h4V7h6V4zm6 5v3h4V9z"/></symbol>
+    <symbol id="spectrum-glyph" viewBox="0 0 16 16"><path d="M1 7h2v5H1zm3-3h2v8H4zm3-2h2v10H7zm3 3h2v7h-2zm3 3h2v4h-2z"/></symbol>
+    <symbol id="book-glyph" viewBox="0 0 28 28">
+      <path fill="#65412c" d="M3 5h7v1h3v1h2V6h3V5h7v2h2v15h-2v1h-7v1h-3v1h-2v-1h-3v-1H3v-1H1V7h2z"/>
+      <path fill="#c28b50" d="M3 8h7v1h3v1h2V9h3V8h7v13h-7v1h-3v1h-2v-1h-3v-1H3z"/>
+      <path fill="#ecca89" d="M4 7h6v1h3v13h-3v-1H4z M15 8h3V7h6v13h-6v1h-3z"/>
+      <path fill="#fff1c6" d="M5 7h5v1h3v11h-3v-1H5z M15 8h3V7h5v11h-5v1h-3z"/>
+      <path fill="#fff8e2" d="M5 7h5v1h3v1h-3V8H5z M15 8h3V7h5v1h-5v1h-3z"/>
+      <path fill="#b28d62" d="M6 11h4v1h2v1h-2v-1H6z M6 15h4v1H6z M17 12h2v-1h3v1h-3v1h-2z M17 16h2v-1h3v1h-3v1h-2z"/>
+      <path fill="#82522f" d="M13 9h2v13h-2z"/>
+      <path fill="#b96344" d="M21 17h2v6h-1v-1h-1z"/>
+    </symbol>
+    <symbol id="play-glyph" viewBox="0 0 16 16"><path d="M4 2h2v1h2v1h2v1h2v1h2v4h-2v1h-2v1H8v1H6v1H4z"/></symbol>
+    <symbol id="pause-glyph" viewBox="0 0 16 16"><path d="M3 2h4v12H3zm6 0h4v12H9z"/></symbol>
+    <symbol id="stop-glyph" viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></symbol>
+    <symbol id="minimize-glyph" viewBox="0 0 16 16"><path d="M2 11h12v3H2z"/></symbol>
+    <symbol id="fullscreen-glyph" viewBox="0 0 16 16"><path d="M1 1h5v2H3v3H1zm9 0h5v5h-2V3h-3zM1 10h2v3h3v2H1zm12 0h2v5h-5v-2h3z"/></symbol>
+    <symbol id="fullscreen-exit-glyph" viewBox="0 0 16 16"><path d="M4 1h2v5H1V4h3zm6 0h2v3h3v2h-5zM1 10h5v5H4v-3H1zm9 0h5v2h-3v3h-2z"/></symbol>
+    <symbol id="task-leaf-glyph" viewBox="0 0 16 16"><path fill="#472d23" d="M3 1h10v1h1v12h-1v1H3v-1H2V2h1zm1 2v10h8V3zM5 5h6v1H5zm0 3h6v1H5zm0 3h4v1H5z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
+    <symbol id="task-record-glyph" viewBox="0 0 16 16"><path fill="#472d23" d="M3 1h10v1h1v12h-1v1H3v-1H2V2h1zm1 2v10h8V3zM5 7h2v1h1V7h1V6h2v2h-1v1H9v1H8v1H7v-1H6V9H5z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
+    <symbol id="calendar-glyph" viewBox="0 0 16 16"><path d="M4 1h2v2h4V1h2v2h2v1h1v10h-1v1H2v-1H1V4h1V3h2zm-1 6v6h10V7zM5 9h2v2H5zm4 0h2v2H9z" fill-rule="evenodd"/></symbol>
+    <symbol id="previous-glyph" viewBox="0 0 16 16"><path d="M9 3h2v2H9v2H7v2h2v2h2v2H9v-2H7V9H5V7h2V5h2z"/></symbol>
+    <symbol id="next-glyph" viewBox="0 0 16 16"><path d="M5 3h2v2h2v2h2v2H9v2H7v2H5v-2h2V9h2V7H7V5H5z"/></symbol>
+    <defs>
+      <path id="space-key-outline" d="M6 12H17.5Q19.5 12 19.5 10V5Q19.5 3 21.5 4.7L37.8 18.2Q40 20 37.8 21.8L21.5 35.3Q19.5 37 19.5 35V30Q19.5 28 17.5 28H6Q4 28 4 26V14Q4 12 6 12Z"/>
+    </defs>
+    <symbol id="space-key-base" viewBox="0 0 42 42">
+      <path d="M6 12H17.5Q19.5 12 19.5 10V5Q19.5 3 21.5 4.7L37.8 18.2Q38.9 19.1 38.9 20V23Q38.9 23.9 37.8 24.8L21.5 38.3Q19.5 40 19.5 38V33Q19.5 31 17.5 31H6Q4 31 4 29V14Q4 12 6 12Z"
+        transform="translate(.5 .5)" fill="#9b7d60" stroke="#866a50" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="space-key-face" viewBox="0 0 42 42">
+      <g transform="translate(.5 .5)">
+        <use href="#space-key-outline" fill="var(--button-face)" stroke="var(--button-border)" stroke-linejoin="round"/>
+        <path d="M5.3 24.9V14.3Q5.3 13.3 6.7 13.3H17.5Q20.7 13.3 20.7 10.4V5.9L37.2 19.4"
+          fill="none" stroke="var(--key-highlight, var(--button-top))" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M6.1 26.7H17.5Q20.7 26.7 20.7 29.6V34.1L37.1 20.7"
+          fill="none" stroke="var(--button-bottom)" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </symbol>
+    <symbol id="task-check-glyph" viewBox="0 0 16 16"><path d="M12 3h2v3h-2v2h-2v2H8v2H5v-2H3V8H1V6h3v2h2v2h1V8h2V6h2V4h1z"/></symbol>
+    <symbol id="pencil-glyph" viewBox="0 0 16 16"><path d="M11 1h2v1h1v1h1v2h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v1H7v1H5v1H2v-3h1V9h1V8h1V7h1V6h1V5h1V4h1V3h1V2h1zm0 2v1h1v1h1V4h-1V3zm-7 8v1h2v-1H5v-1H4z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
+    <symbol id="bell-glyph" viewBox="0 0 16 16"><path d="M7 1h2v2h2v1h1v1h1v5h1v1h1v2H1v-2h1v-1h1V5h1V4h1V3h2zm-2 5v4H4v1h8v-1h-1V6h-1V5H6v1zm2 8h2v1H7z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
+    <symbol id="restriction-bell-glyph" viewBox="0 0 16 16"><path d="M7 2h2v2h2v1h1v1h1v4h1v2H2v-2h1V6h1V5h1V4h2zm0 11h2v2H7z"/></symbol>
+    <symbol id="bulletin-glyph" viewBox="0 0 28 28">
+      <path fill="#65412c" d="M18 4h4v20h-4v-2h-4v-2h-4v4H4v-6H2v-6h6v-2h4V8h4V6h2z"/>
+      <path fill="#d4a06a" d="M18 6h2v16h-2v-2h-4v-2H4v-4h4v-2h4v-2h4V8h2z"/>
+      <path fill="#ffebbc" d="M18 6h2v10h-4v-2H8v-2h4v-2h4V8h2z"/>
+      <path fill="#a8744b" d="M4 14h4v4H4zM6 18h2v4H6z"/>
+      <path fill="#a46e46" d="M24 8h2v2h-2zM24 14h2v2h-2zM24 20h2v2h-2z"/>
+    </symbol>
+    <symbol id="report-siren-glyph" viewBox="0 0 28 28">
+      <path fill="#6b3e34" d="M10 8h8v2h2v2h2v8h2v6H4v-6h2v-8h2v-2h2z"/>
+      <path fill="#bd483c" d="M10 10h8v2h2v8H8v-8h2z"/>
+      <path fill="#df6a57" d="M12 10h4v2h2v6h-8v-6h2z"/>
+      <path fill="#ffb89e" d="M12 12h4v2h-2v4h-2z"/>
+      <path fill="#cf9980" d="M6 22h16v2H6z"/>
+      <path fill="#bb5145" d="M12 2h4v4h-4zM4 6h2v2H4zM22 6h2v2h-2zM2 12h2v2H2zM24 12h2v2h-2z"/>
+    </symbol>
+    <symbol id="post-views-glyph" viewBox="0 0 16 16">
+      <path d="M5 4h6v1h2v1h1v1h1v2h-1v1h-1v1h-2v1H5v-1H3v-1H2V9H1V7h1V6h1V5h2zm0 2v1H3v2h2v1h6V9h2V7h-2V6zm2 1h2v2H7z" fill-rule="evenodd"/>
+    </symbol>
+    <symbol id="post-like-glyph" viewBox="0 0 16 16">
+      <path d="M3 2h3v1h1v1h2V3h1V2h3v1h1v1h1v4h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H7v-1H6v-1H5v-1H4v-1H3V9H2V8H1V4h1V3h1z"/>
+    </symbol>
+    <symbol id="task-stamp-glyph" viewBox="0 0 22 22"><path d="M7 1h8v1h3v2h2v3h1v8h-1v3h-2v2h-3v1H7v-1H4v-2H2v-3H1V7h1V4h2V2h3zm1 2v1H5v2H4v2H3v6h1v2h1v2h3v1h6v-1h3v-2h1v-2h1V8h-1V6h-1V4h-3V3z" fill-rule="evenodd"/><path d="M15 7h2v2h-1v1h-1v1h-1v1h-1v1h-1v1h-1v1H9v-1H8v-1H7v-1H6v-2h2v1h1v1h2v-1h1v-1h1V9h1V8h1z"/></symbol>
+    <symbol id="trash-glyph" viewBox="0 0 16 16"><path d="M5 1h6v2h4v2H1V3h4zm-2 5h10v8h-1v1H4v-1H3zm3 2v5h1V8zm3 0v5h1V8z" fill-rule="evenodd"/></symbol>
+    <symbol id="lock-glyph" viewBox="0 0 16 16"><path d="M5 2h6v1h1v4h2v7H2V7h2V3h1zm1 2v3h4V4zm1 5v3h2V9z" fill-rule="evenodd"/></symbol>
+    <symbol id="unlock-glyph" viewBox="0 0 16 16"><path d="M5 2h6v1h1v2h-2V4H6v3h8v7H2V7h2V3h1zm2 7v3h2V9z" fill-rule="evenodd"/></symbol>
+  </svg>
+
+  <main class="workspace stage" aria-label="까공 스터디 카페">
+    <div class="scene-viewport" id="scene-viewport">
+      <canvas id="cafe-canvas" tabindex="0" aria-label="카페 지도. 드래그로 둘러볼 수 있어요."></canvas>
+      <div class="stage-status" id="stage-feedback">
+        <span id="stage-status" role="status">카페를 준비하고 있어요</span>
+        <button type="button" class="pixel-button" id="retry-connection" hidden>다시 연결</button>
+      </div>
+    </div>
+
+    <nav class="space-switcher" id="space-switcher" aria-label="공간 이동" data-space="cafe" inert>
+      <button type="button" class="pixel-button icon-button space-arrow" id="space-previous" aria-label="카페로 이동" hidden disabled>
+        <svg class="space-arrow-art" viewBox="0 0 42 42" aria-hidden="true">
+          <g transform="translate(42 0) scale(-1 1)">
+            <use href="#space-key-base"/><use class="space-key-face" href="#space-key-face"/>
+          </g>
+        </svg>
+      </button>
+      <div class="space-name-plate" aria-hidden="true">
+        <span class="space-name" data-name="cafe">카페</span>
+        <span class="space-name" data-name="my-room">마이룸</span>
+      </div>
+      <span class="sr-only" id="space-name" aria-live="polite">카페</span>
+      <button type="button" class="pixel-button icon-button space-arrow" id="space-next" aria-label="마이룸으로 이동">
+        <svg class="space-arrow-art" viewBox="0 0 42 42" aria-hidden="true">
+          <use href="#space-key-base"/><use class="space-key-face" href="#space-key-face"/>
+        </svg>
+      </button>
+    </nav>
+
+    <div class="room-settings" id="room-settings" hidden>
+      <button type="button" class="pixel-button icon-button settings-toggle" id="settings-toggle" aria-label="설정" aria-expanded="false" aria-controls="settings-panel">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#settings-glyph"/></svg>
+      </button>
+      <section class="settings-panel paper-panel" id="settings-panel" aria-label="카페 설정" hidden>
+        <div class="settings-tablist" role="tablist" aria-label="설정 항목">
+          <button type="button" role="tab" id="tab-mood" aria-controls="settings-mood" aria-selected="true" data-settings-tab>설정</button>
+          <button type="button" role="tab" id="tab-profile" aria-controls="settings-profile" aria-selected="false" tabindex="-1" data-settings-tab>상세정보</button>
+        </div>
+        <div class="settings-page" id="settings-mood" role="tabpanel" aria-labelledby="tab-mood">
+          <section class="settings-group" aria-labelledby="settings-lighting-heading">
+            <h3 id="settings-lighting-heading">조명</h3>
+            <div class="lighting-control">
+              <div class="control-label"><label for="lamp-white">조명 색</label><output for="lamp-white" id="lamp-white-value">따뜻한 색</output></div>
+              <input type="range" id="lamp-white" min="0" max="100" step="5" value="0">
+            </div>
+            <div class="lighting-control">
+              <div class="control-label"><label for="lamp-intensity">조명 세기</label><output for="lamp-intensity" id="lamp-intensity-value">100%</output></div>
+              <input type="range" id="lamp-intensity" min="0" max="250" step="5" value="100">
+            </div>
+            <button type="button" class="pixel-button" id="blind-toggle" hidden>블라인드 열기</button>
+          </section>
+          <div class="settings-section">
+            <div class="control-label"><label for="camera-height">1인칭 시점 높이</label><output id="camera-height-value" for="camera-height">기본</output></div>
+            <input type="range" id="camera-height" min="-30" max="30" step="5" value="0">
+          </div>
+          <section class="settings-row settings-section" aria-labelledby="timer-sound-heading">
+            <h3 id="timer-sound-heading">타이머 소리</h3>
+            <div class="settings-sound-actions">
+              <button type="button" class="pixel-button" id="sound-toggle" aria-label="타이머 소리" aria-pressed="true"><svg class="icon" aria-hidden="true"><use id="sound-icon" href="#volume"/></svg><span id="sound-state">켜짐</span></button>
+              <div class="timer-sound-preview">
+                <select id="sound-preview-phase" aria-label="타이머 모드 선택">
+                  <option value="focus">집중</option>
+                  <option value="short">짧은 휴식</option>
+                  <option value="long">긴 휴식</option>
+                </select>
+                <button type="button" class="pixel-button" id="sound-preview"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>미리듣기</button>
+              </div>
+            </div>
+          </section>
+          <div class="settings-row settings-section">
+            <label for="system-language">시스템 언어</label>
+            <select id="system-language">
+              <option value="ko" lang="ko">한국어</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </div>
+          <div class="settings-display-controls settings-section">
+            <div class="settings-row">
+              <div id="zoom-controls" class="zoom-controls" role="group" aria-label="지도 확대 및 축소">
+                <button type="button" class="pixel-button icon-button" id="zoom-out" aria-label="축소" data-tooltip="축소"><svg class="icon" aria-hidden="true"><use href="#minus"/></svg></button>
+                <output id="zoom-value" aria-label="확대 비율">100%</output>
+                <button type="button" class="pixel-button icon-button" id="zoom-in" aria-label="확대" data-tooltip="확대"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg></button>
+              </div>
+              <button type="button" class="text-button" id="fullscreen-toggle" data-fullscreen-toggle aria-pressed="false" hidden><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg><span>전체화면</span></button>
+            </div>
+            <p class="fullscreen-notice" id="fullscreen-notice" hidden>이 창에서 전체화면 전환이 제한되어 있어요. 카페는 브라우저 영역에 맞춰 표시돼요.</p>
+          </div>
+        </div>
+        <div class="settings-page" id="settings-profile" role="tabpanel" aria-labelledby="tab-profile" hidden>
+          <div class="settings-detail"><span>서비스 버전</span><strong id="settings-service-version"></strong></div>
+          <section class="settings-group settings-section" aria-labelledby="settings-player-heading">
+            <h3 id="settings-player-heading">플레이어 정보</h3>
+            <div class="settings-detail"><span>닉네임</span><strong id="settings-nickname"></strong></div>
+            <div class="settings-detail"><span>유저 ID</span><strong id="settings-user-id">확인 중</strong></div>
+            <div class="settings-detail" id="settings-order-line"><span>주문</span><strong id="settings-order"></strong></div>
+          </section>
+          <div class="settings-profile-actions settings-section" role="group" aria-label="상세정보 메뉴">
+            <button type="button" class="pixel-button" id="open-profile" aria-haspopup="dialog" aria-controls="visit-dialog">닉네임/캐릭터 변경</button>
+            <button type="button" class="pixel-button" id="open-order" aria-haspopup="dialog" aria-controls="visit-dialog">메뉴판</button>
+            <button type="button" class="pixel-button" id="space-shortcut">혼자 집중</button>
+            <button type="button" class="pixel-button" id="open-inquiry" aria-haspopup="dialog" aria-controls="inquiry-dialog">1:1 문의</button>
+            <a class="pixel-button settings-discord-link" href="https://discord.gg/uSe9heyywj" target="_blank" rel="noopener noreferrer">Discord</a>
+          </div>
+        </div>
+        <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">마이룸 지도 데이터 © OpenStreetMap contributors</a>
+      </section>
+
+      <button type="button" class="pixel-button icon-button profile-toggle" id="self-profile-toggle"
+        aria-label="내 정보" aria-haspopup="dialog" aria-expanded="false" aria-controls="self-notebook" hidden>
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-glyph"/></svg>
+      </button>
+
+      <div class="task-anchor" id="task-anchor">
+        <button type="button" class="pixel-button icon-button sticky-button" id="task-toggle" aria-label="오늘 할 일" data-tooltip="오늘 할 일" aria-expanded="false" aria-controls="task-panel">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#sticky-glyph"/></svg>
+        </button>
+        <div class="task-flyout room-flyout" id="task-flyout" inert>
+          <section class="task-pad" id="task-panel" aria-labelledby="task-heading">
+            <header class="task-header">
+              <h2 id="task-heading">오늘 할 일</h2>
+            </header>
+            <div class="task-index" role="tablist" aria-label="공책 인덱스" aria-orientation="vertical">
+              <button type="button" id="task-tab-open" class="task-index-tab" role="tab" aria-label="할 일" data-tooltip="할 일" aria-controls="task-sheet" aria-selected="true" data-page="open">
+                <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-leaf-glyph"/></svg>
+              </button>
+              <button type="button" id="task-tab-record" class="task-index-tab" role="tab" aria-label="완료 기록" data-tooltip="완료 기록" aria-controls="task-sheet" aria-selected="false" tabindex="-1" data-page="record">
+                <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-record-glyph"/></svg>
+              </button>
+            </div>
+            <div class="task-page-window" id="task-page-window">
+              <div class="task-paper" id="task-paper">
+                <div class="task-date-bar" id="task-date-bar">
+                  <div class="task-date-caption"><time id="task-date"></time><button type="button" id="task-today" class="task-today" aria-label="오늘 날짜로 돌아가기" hidden>오늘</button></div>
+                  <div class="task-date-controls">
+                    <button type="button" class="pixel-button icon-button" id="task-prev-date" aria-label="이전 날짜" data-tooltip="이전 날짜"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg></button>
+                    <label class="pixel-button icon-button task-date-picker" data-tooltip="날짜 고르기">
+                      <svg class="icon pixel-glyph" aria-hidden="true"><use href="#calendar-glyph"/></svg>
+                      <input id="task-date-picker" type="date" min="0001-01-01" max="9999-12-31" aria-label="계획 날짜 고르기">
+                    </label>
+                    <button type="button" class="pixel-button icon-button" id="task-next-date" aria-label="다음 날짜" data-tooltip="다음 날짜"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#next-glyph"/></svg></button>
+                  </div>
+                </div>
+                <div class="task-sheet" id="task-sheet" role="tabpanel" aria-labelledby="task-tab-open" tabindex="0">
+                  <div id="task-plans">
+                    <section class="task-current-card" id="task-current-card" aria-labelledby="task-current-heading">
+                      <div class="task-current-header">
+                        <h3 id="task-current-heading"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#sticky-glyph"/></svg>지금 할 일</h3>
+                        <button type="button" class="pixel-button task-visibility" id="task-visibility" aria-label="지금 할 일 공개 설정" aria-pressed="false" data-tooltip="공개·비공개 표시 선택">
+                          <svg class="icon pixel-glyph" aria-hidden="true"><use id="task-visibility-icon" href="#lock-glyph"/></svg><span id="task-visibility-text">비공개</span>
+                        </button>
+                      </div>
+                      <p class="task-current-empty" id="task-current-empty">지금 할 일이 비어 있어요.<small>끌어 놓거나 ‘지금 하기’를 누르세요.</small></p>
+                      <ul class="task-items" id="task-current-items" hidden></ul>
+                    </section>
+                    <div class="task-list-sharing">
+                      <span id="task-share-label">프로필에 오늘 목록 공개</span>
+                      <button type="button" class="pixel-button task-visibility" id="task-share-lists" aria-pressed="false" aria-labelledby="task-share-label task-share-status">
+                        <svg class="icon pixel-glyph" aria-hidden="true"><use id="task-share-icon" href="#lock-glyph"/></svg><span id="task-share-status">비공개</span>
+                      </button>
+                    </div>
+                    <div class="task-list-heading" id="task-list-summary">
+                      <h3 id="task-list-heading">미완료 할 일</h3><span class="task-meta" id="task-count"></span>
+                    </div>
+                    <ul class="task-items" id="task-items" aria-labelledby="task-list-heading"></ul>
+                    <p class="task-empty" id="task-empty"></p>
+                    <section class="task-completed" id="task-completed" aria-labelledby="task-completed-heading" hidden>
+                      <div class="task-list-heading">
+                        <h3 id="task-completed-heading">완료한 할 일</h3><span class="task-meta" id="task-completed-count"></span>
+                      </div>
+                      <ul class="task-items" id="task-completed-items" aria-labelledby="task-completed-heading"></ul>
+                    </section>
+                  </div>
+                  <section class="task-history" id="task-history" aria-label="완료 기록" hidden>
+                    <div class="task-history-month">
+                      <div><span class="task-meta">실제 완료 날짜</span><h3 id="task-history-month"></h3></div>
+                      <div class="task-date-controls" role="group" aria-label="달력 월 이동">
+                        <button type="button" class="pixel-button icon-button" id="task-history-prev" aria-label="이전 달" data-tooltip="이전 달"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg></button>
+                        <button type="button" class="pixel-button icon-button" id="task-history-next" aria-label="다음 달" data-tooltip="다음 달"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#next-glyph"/></svg></button>
+                      </div>
+                    </div>
+                    <div class="task-calendar-week" aria-hidden="true"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
+                    <div class="task-calendar-days" id="task-calendar-days" role="group" aria-labelledby="task-history-month"></div>
+                    <section class="task-history-results" aria-labelledby="task-history-summary">
+                      <h3 id="task-history-summary" aria-live="polite"></h3>
+                      <ul class="task-items" id="task-history-items" aria-labelledby="task-history-summary"></ul>
+                      <p class="task-empty" id="task-history-empty" hidden>이날의 완료 기록이 없어요.</p>
+                    </section>
+                    <details class="task-history-older" id="task-older-history" hidden>
+                      <summary id="task-older-summary"></summary>
+                      <ul class="task-items" id="task-older-items"></ul>
+                    </details>
+                  </section>
+                </div>
+                <form id="task-quick-add" class="task-quick-add">
+                  <label class="sr-only" for="task-quick-title">새 할 일</label>
+                  <input type="text" id="task-quick-title" maxlength="60" placeholder="새 할 일" autocomplete="off">
+                  <button type="submit" class="pixel-button" id="task-add">추가</button>
+                </form>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="notice-anchor" id="notice-anchor">
+        <button type="button" class="pixel-button icon-button inbox-toggle" id="notice-toggle" aria-label="알림 보관함" data-tooltip="알림 보관함" aria-expanded="false" aria-controls="notice-inbox">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#notice-bell-glyph"/></svg>
+          <span id="notice-badge" class="notice-badge" aria-hidden="true" hidden></span>
+        </button>
+        <div class="notice-flyout room-flyout" id="notice-inbox" inert>
+          <section class="notice-inbox paper-panel" aria-labelledby="notice-heading">
+            <header class="notice-heading"><h2 id="notice-heading">알림 보관함</h2></header>
+            <div class="notice-pages" id="notice-pages">
+              <div id="notice-list-view">
+                <p class="notice-empty" id="notice-empty">보관된 알림이 없어요.</p>
+                <ol class="notice-archive" id="notice-archive" aria-label="보관된 알림" tabindex="0"></ol>
+              </div>
+              <article class="notice-detail" id="notice-report" aria-labelledby="notice-report-title" hidden>
+                <button type="button" class="text-button" id="notice-report-back"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg>목록</button>
+                <h3 id="notice-report-title" tabindex="-1">신고 내역</h3>
+                <p class="notice-detail-feedback" id="notice-report-feedback" role="status" hidden></p>
+                <button type="button" class="pixel-button" id="notice-report-retry" hidden>다시 불러오기</button>
+                <dl class="notice-detail-fields" id="notice-report-fields" hidden>
+                  <div id="notice-report-number-row"><dt>신고 번호</dt><dd id="notice-report-number"></dd></div>
+                  <div><dt>처리 상태</dt><dd id="notice-report-state"></dd></div>
+                  <div><dt>알림 시각</dt><dd><time id="notice-report-time"></time></dd></div>
+                </dl>
+                <section class="notice-detail-result" id="notice-report-result" hidden>
+                  <h4>처리 결과</h4>
+                  <p id="notice-report-message"></p>
+                </section>
+              </article>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="bulletin-anchor" id="bulletin-anchor">
+        <button type="button" class="pixel-button icon-button bulletin-toggle" id="bulletin-toggle" aria-label="공지 게시판" aria-expanded="false" aria-controls="bulletin-flyout">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#bulletin-glyph"/></svg>
+        </button>
+        <div class="bulletin-flyout room-flyout" id="bulletin-flyout" inert>
+          <section class="notice-inbox paper-panel" aria-labelledby="bulletin-heading">
+            <header class="notice-heading"><h2 id="bulletin-heading">카페 공지</h2></header>
+            <div class="bulletin-pages">
+              <p class="notice-empty" id="bulletin-status" role="status"></p>
+              <button type="button" class="pixel-button bulletin-retry" id="bulletin-retry" hidden>다시 불러오기</button>
+              <ol class="bulletin-list" id="bulletin-list" aria-label="공지 목록"></ol>
+              <article class="bulletin-post" id="bulletin-post" hidden>
+                <button type="button" id="bulletin-back" class="text-button"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg>목록</button>
+                <h3 id="bulletin-title"></h3>
+                <div id="bulletin-byline" class="bulletin-byline"></div>
+                <p id="bulletin-message"></p>
+                <div class="bulletin-actions">
+                  <span class="bulletin-views"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#post-views-glyph"/></svg><span id="bulletin-views"></span></span>
+                  <button type="button" id="bulletin-like" class="pixel-button bulletin-like" aria-pressed="false" disabled>
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#post-like-glyph"/></svg>
+                    <span>좋아요</span><span id="bulletin-likes"></span>
+                  </button>
+                </div>
+                <p id="bulletin-feedback" class="bulletin-feedback" role="status" hidden></p>
+              </article>
+            </div>
+          </section>
+        </div>
+      </div>
+      <button type="button" class="pixel-button icon-button settings-toggle report-toggle" id="report-toggle"
+        aria-label="손님 신고" aria-expanded="false" aria-controls="report-picker report-dialog">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#report-siren-glyph"/></svg>
+      </button>
+    </div>
+    <div class="camera-tools" id="camera-controls" role="group" aria-label="시점과 환경 설정" hidden>
+      <button type="button" class="pixel-button icon-button" id="view-toggle" aria-pressed="false" aria-label="1인칭 시점" data-tooltip="1인칭으로 전환 (2)"><svg class="icon pixel-glyph" aria-hidden="true"><use id="view-toggle-icon" href="#view-isometric-glyph"/></svg></button>
+      <button type="button" class="pixel-button icon-button" id="camera-home" aria-label="시점 원위치" data-tooltip="시점 원위치 (R)"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#home-camera"/></svg></button>
+      <button type="button" class="pixel-button icon-button outside-toggle" id="outside-toggle" aria-label="시간·날씨 설정"
+        data-tooltip="시간·날씨 설정" aria-expanded="false" aria-controls="outside-panel">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#time-weather-glyph"/></svg>
+      </button>
+      <button type="button" class="pixel-button icon-button sound-toggle" id="room-audio-toggle" aria-label="음악·환경음 설정"
+        data-tooltip="음악·환경음 설정" aria-expanded="false" aria-controls="sound-panel">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#sound-settings-glyph"/></svg>
+      </button>
+      <section class="outside-panel paper-panel" id="outside-panel" aria-labelledby="outside-heading" hidden>
+        <header class="outside-heading"><h2 id="outside-heading">시간·날씨 설정</h2></header>
+        <div class="outside-body">
+          <div class="outside-options">
+            <div class="outside-clock"><span id="outside-clock-label">서울 현재 시각</span><time id="outside-clock">–:–</time></div>
+            <div class="weather-picker" id="weather-picker">
+              <span id="weather-caption">날씨</span>
+              <button type="button" id="outside-weather" class="pixel-button weather-trigger" aria-labelledby="weather-caption weather-name" aria-haspopup="listbox" aria-expanded="false" aria-controls="weather-options">
+                <svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use id="weather-icon" href="#sky-clear"/></svg>
+                <span id="weather-name">맑음</span>
+                <svg class="icon pixel-glyph chevron" aria-hidden="true"><use href="#chevron-glyph"/></svg>
+              </button>
+              <div id="weather-options" class="weather-options paper-panel" role="listbox" aria-labelledby="weather-caption" hidden>
+                <button type="button" role="option" data-weather="clear" aria-selected="true" tabindex="-1"><svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use href="#sky-clear"/></svg>맑음</button>
+                <button type="button" role="option" data-weather="cloud" aria-selected="false" tabindex="-1"><svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use href="#sky-cloud"/></svg>흐림</button>
+                <button type="button" role="option" data-weather="rain" aria-selected="false" tabindex="-1"><svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use href="#sky-rain"/></svg>비</button>
+                <button type="button" role="option" data-weather="storm" aria-selected="false" tabindex="-1"><svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use href="#sky-storm"/></svg>폭풍우</button>
+              </div>
+            </div>
+          </div>
+          <div class="clear-cloud-control" id="clear-cloud-control">
+            <div class="control-label">
+              <label for="clear-cloud-amount">구름 양</label>
+              <output id="clear-cloud-value" for="clear-cloud-amount">70%</output>
+            </div>
+            <input id="clear-cloud-amount" type="range" min="0" max="100" step="1" value="70">
+            <div class="clear-cloud-scale" aria-hidden="true"><span>없음</span><span>많음</span></div>
+          </div>
+          <div class="time-simulation">
+            <label for="simulation-time">창밖 시간 조절</label>
+            <input id="simulation-time" type="range" min="0" max="1439" step="1" value="720">
+            <p id="simulation-sun"></p>
+            <p id="simulation-daylight"></p>
+            <div class="simulation-actions">
+              <button class="pixel-button" type="button" id="simulation-play">재생</button>
+              <button class="text-button" type="button" id="simulation-real-time" disabled>현재 시각으로</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="outside-panel sound-panel paper-panel" id="sound-panel" aria-labelledby="sound-heading" hidden>
+        <header class="outside-heading sound-heading">
+          <h2 id="sound-heading">음악·환경음 설정</h2>
+          <button class="pixel-button icon-button" type="button" id="sound-close" aria-label="음악·환경음 설정 닫기">
+            <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+          </button>
+        </header>
+        <div class="sound-body">
+          <section class="sound-music" aria-label="음악">
+            <section class="sound-cafe-music" aria-labelledby="cafe-music-heading">
+              <div class="sound-track-heading">
+                <h3 id="cafe-music-heading">카페 음악</h3>
+                <div class="cassette-bank cassette-options" role="group" aria-label="카페 음악 재생 설정">
+                  <button class="cassette-key cassette-option" id="cafe-music-shuffle" type="button" aria-label="셔플" aria-pressed="false">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#shuffle-glyph"/></svg>
+                  </button>
+                  <button class="cassette-key cassette-option" id="cafe-music-spatial" type="button" aria-label="공간 음향" aria-pressed="false"
+                    aria-description="공간 음향을 활성화하면, 실제 카페 처럼 좌석과 스피커 사이 거리에 따라 음량이 달라지고 은은한 잔향이 더해져요."
+                    data-tooltip-while-pressed>
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#spatial-audio-glyph"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="sound-cafe-track" aria-live="polite" aria-atomic="true">
+                <p class="sound-cafe-title" id="cafe-music-title"></p>
+                <p class="sound-cafe-author" id="cafe-music-author"></p>
+              </div>
+              <div class="cassette-bank sound-cafe-transport" role="group" aria-label="카페 음악 재생 조작">
+                <button class="cassette-key" id="cafe-music-previous" type="button" aria-label="이전 곡">
+                  <svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-back-glyph"/></svg>
+                </button>
+                <button class="cassette-key cassette-play" id="cafe-music-play" type="button" aria-label="카페 음악 재생·일시정지" aria-pressed="false" data-tooltip="재생">
+                  <svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>
+                </button>
+                <button class="cassette-key" id="cafe-music-next" type="button" aria-label="다음 곡">
+                  <svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg>
+                </button>
+              </div>
+              <label class="sound-volume" for="cafe-music-volume">
+                <span>볼륨</span><output for="cafe-music-volume" id="cafe-music-level">35%</output>
+                <input id="cafe-music-volume" type="range" min="0" max="100" value="35" aria-label="카페 음악 볼륨">
+              </label>
+              <p class="sound-feedback" id="cafe-music-feedback" role="status" hidden></p>
+              <audio id="cafe-music-audio" preload="none" hidden></audio>
+            </section>
+            <form id="youtube-link-form" class="sound-link-form">
+              <div class="sound-track-heading">
+                <label for="youtube-link">유튜브 링크</label>
+                <button class="cassette-key cassette-option" id="sound-spatial" type="button" aria-label="유튜브 공간 음향" aria-pressed="false">
+                  <svg class="icon pixel-glyph" aria-hidden="true"><use href="#spatial-audio-glyph"/></svg>
+                </button>
+              </div>
+              <div class="sound-track-row">
+                <input id="youtube-link" type="text" inputmode="url" autocomplete="off" autocapitalize="none"
+                  spellcheck="false" maxlength="500" placeholder="youtu.be/…" aria-describedby="youtube-link-feedback" required>
+                <button class="cassette-key" type="submit" aria-label="유튜브 링크 재생">
+                  <svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>
+                  <span>재생</span>
+                </button>
+              </div>
+              <button class="text-button youtube-start-link" type="submit" id="youtube-float-start" hidden>작은 창으로 재생</button>
+              <a class="text-button youtube-start-link" id="youtube-external-start" target="_blank" rel="noopener" hidden>YouTube에서 보기</a>
+              <p class="sound-feedback" id="youtube-link-feedback" role="status" hidden></p>
+            </form>
+          </section>
+          <section aria-labelledby="sound-ambience-heading">
+            <div class="sound-section-heading">
+              <h3 id="sound-ambience-heading">환경음</h3>
+              <button class="cassette-key" type="button" id="sound-stop-env" hidden>
+                <svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg>
+                <span>환경음 모두 끄기</span>
+              </button>
+            </div>
+            <div class="cassette-bank sound-effects" id="sound-effects" role="group" aria-label="환경음 재생"></div>
+            <div class="sound-effect-volumes" id="sound-effect-volumes"></div>
+          </section>
+          <p class="sound-feedback" id="sound-feedback" role="status" hidden></p>
+        </div>
+      </section>
+    </div>
+
+    <section id="youtube-dock" class="youtube-dock paper-panel" aria-label="유튜브 미니 플레이어" hidden>
+      <header class="youtube-dock-header">
+        <button id="youtube-drag" class="youtube-drag" type="button" aria-label="유튜브 플레이어 옮기기"
+          aria-description="드래그하거나 방향키로 위치를 옮길 수 있어요.">
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" shape-rendering="crispEdges">
+            <path fill="currentColor" d="M3 1h2v2H3zm4 0h2v2H7zM3 5h2v2H3zm4 0h2v2H7zM3 9h2v2H3zm4 0h2v2H7z"/>
+          </svg>
+          <span>YouTube</span>
+        </button>
+        <button id="youtube-options-toggle" class="pixel-button icon-button" type="button" aria-label="재생 옵션"
+          aria-expanded="false" aria-controls="youtube-options" title="재생 옵션">
+          <svg class="icon" aria-hidden="true"><use href="#volume"/></svg>
+        </button>
+        <button id="youtube-float" class="pixel-button icon-button" type="button" aria-label="작은 창으로 보기" title="작은 창으로 보기" hidden>
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#pip-glyph"/></svg>
+        </button>
+        <button id="youtube-close" class="pixel-button icon-button" type="button" aria-label="유튜브 플레이어 닫기" title="닫기">
+          <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+        </button>
+      </header>
+      <div id="youtube-video" class="youtube-video"></div>
+      <div id="youtube-options" class="youtube-options paper-panel" hidden>
+        <div class="cassette-bank youtube-playback" role="group" aria-label="유튜브 재생 조작">
+          <button id="youtube-play" class="cassette-key cassette-play" type="button" aria-label="유튜브 재생" aria-pressed="false" disabled>
+            <svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>
+          </button>
+          <button id="youtube-pause" class="cassette-key" type="button" aria-label="유튜브 일시정지" disabled>
+            <svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg>
+          </button>
+        </div>
+        <label class="sound-volume" for="youtube-volume">
+          <span>소리</span><output for="youtube-volume" id="youtube-volume-level">35%</output>
+          <input id="youtube-volume" type="range" min="0" max="100" value="35" aria-label="유튜브 소리" disabled>
+        </label>
+        <p class="sound-feedback" id="youtube-status" role="status" hidden></p>
+        <div class="youtube-utilities">
+          <a id="youtube-watch" target="_blank" rel="noopener">YouTube에서 보기</a>
+          <button id="youtube-reset-position" class="text-button" type="button" hidden>위치 초기화</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="paper-panel report-picker" id="report-picker" aria-labelledby="report-picker-heading" hidden>
+      <div>
+        <h2 id="report-picker-heading" tabindex="-1">신고할 손님 선택하기</h2>
+        <p id="report-picker-message" role="status"></p>
+      </div>
+      <button type="button" id="report-cancel-pick" class="pixel-button">취소</button>
+    </section>
+    <div class="presence-labels" id="presence-labels" aria-label="접속 중인 손님"></div>
+    <div class="avatar-name self-name" id="seat-pin" hidden>나</div>
+    <div class="avatar-name seat-hover" id="seat-hover" aria-hidden="true" hidden></div>
+    <button type="button" class="pixel-button menu-board-order" id="menu-board-order" hidden>커피 주문하기</button>
+    <div class="seat-choice paper-panel" id="seat-choice" role="group" aria-labelledby="seat-choice-name" hidden>
+      <span id="seat-choice-name"></span>
+      <button type="button" class="pixel-button pixel-primary" id="confirm-seat" aria-describedby="seat-choice-name">이 자리에 앉기</button>
+      <button type="button" class="pixel-button icon-button" id="cancel-seat-choice" aria-label="좌석 선택 취소">
+        <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+      </button>
+    </div>
+
+    <div class="timer-stack" id="timer-stack" hidden>
+      <div class="current-task" id="current-task" aria-label="지금 할 일" hidden>
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#sticky-glyph"/></svg>
+        <span id="current-task-text"></span>
+        <svg class="icon pixel-glyph current-task-scope" id="current-task-scope" role="img" aria-label="비공개"><use id="current-task-scope-icon" href="#lock-glyph"/></svg>
+      </div>
+      <section class="timer-dock" id="timer-dock" aria-label="미니 타이머" hidden>
+        <div class="timer-dock-controls paper-panel">
+          <button type="button" class="pixel-button icon-button dock-book" id="open-timer" aria-label="타이머 공책 펼치기" data-tooltip="타이머 공책 펼치기" aria-controls="timer-notebook" aria-expanded="false">
+            <svg class="icon pixel-glyph" aria-hidden="true"><use href="#book-glyph"/></svg>
+          </button>
+          <div class="dock-state">
+            <div class="dock-mode">
+              <span aria-hidden="true">짧은 휴식</span>
+              <span aria-hidden="true">긴 휴식</span>
+              <span id="dock-mode">집중</span>
+            </div>
+            <span id="dock-status">대기</span>
+          </div>
+          <output class="dock-time pixel-type" id="dock-time" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
+          <div class="dock-actions" role="group" aria-label="미니 타이머 조작">
+            <button type="button" class="pixel-button icon-button pixel-primary" id="dock-start" data-timer-action="start" aria-label="시작" data-tooltip="시작"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg></button>
+            <button type="button" class="pixel-button icon-button" data-timer-action="pause" aria-label="멈춤" data-tooltip="멈춤"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg></button>
+            <button type="button" class="pixel-button icon-button stop-button" data-timer-action="stop" aria-label="종료" data-tooltip="종료"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg></button>
+            <button type="button" class="pixel-button icon-button" data-timer-action="skip" aria-label="스킵" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg></button>
+            <button type="button" class="pixel-button icon-button" data-open-focus-timer aria-label="타이머 크게 보기" aria-haspopup="dialog" aria-controls="timer-focus-screen" data-tooltip="타이머 크게 보기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg></button>
+          </div>
+          <div class="dock-meters">
+            <div class="dock-cycle-meter" id="dock-cycle-meter" role="meter" aria-label="집중 사이클" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0" data-tooltip="집중 사이클" tabindex="0">
+              <span></span><span></span><span></span><span></span>
+            </div>
+            <div class="dock-meter" aria-hidden="true"><span id="dock-meter"></span></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="timer-notebook" class="timer-notebook" aria-labelledby="timer-heading" hidden>
+        <button type="button" class="pixel-button icon-button minimize-timer" id="minimize-timer" aria-label="타이머 최소화" data-tooltip="타이머 최소화">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#minimize-glyph"/></svg>
+        </button>
+        <div class="book-leaf clock-leaf">
+          <span class="book-paper" aria-hidden="true"></span>
+          <div class="book-heading">
+            <h2 id="timer-heading" class="pixel-type">집중 타이머</h2>
+            <button type="button" class="pixel-button edit-timer" id="edit-timer" aria-expanded="false" aria-controls="timer-settings"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pencil-glyph"/></svg>시간 편집</button>
+          </div>
+          <div class="timer-modes segmented" aria-label="타이머 모드 선택" role="group">
+            <button type="button" data-phase="focus" aria-pressed="true">집중</button>
+            <button type="button" data-phase="short" aria-pressed="false">짧은 휴식</button>
+            <button type="button" data-phase="long" aria-pressed="false">긴 휴식</button>
+          </div>
+          <div class="clock-block">
+            <p class="clock-label"><span id="timer-mode">집중</span><span id="timer-status" role="status">대기</span></p>
+            <button type="button" class="pixel-button icon-button clock-expand" data-open-focus-timer aria-label="타이머 크게 보기" aria-haspopup="dialog" aria-controls="timer-focus-screen" data-tooltip="타이머 크게 보기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg></button>
+            <output id="timer-display" class="clock-display pixel-type" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
+            <progress id="timer-progress" max="1500" value="1500" aria-label="남은 시간 비율"></progress>
+          </div>
+          <div class="timer-actions">
+            <button type="button" class="pixel-button pixel-primary" data-timer-action="start"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg><span id="timer-start-label">시작</span></button>
+            <button type="button" class="pixel-button" data-timer-action="pause"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg>멈춤</button>
+            <button type="button" class="pixel-button stop-button" data-timer-action="stop"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg>종료</button>
+            <button type="button" class="pixel-button" data-timer-action="skip" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg>스킵</button>
+          </div>
+        </div>
+        <div class="book-leaf notes-leaf">
+          <span class="book-paper" aria-hidden="true"></span>
+          <div class="book-memo" id="timer-memo">
+            <div class="book-heading"><label class="pixel-type" for="session-note">오늘의 메모</label></div>
+            <textarea id="session-note" maxlength="1200" rows="6" spellcheck="false"></textarea>
+            <p id="today-sessions">오늘 <strong>0회</strong> 집중 완료</p>
+          </div>
+          <form class="timer-settings-page" id="timer-settings" aria-labelledby="timer-settings-title" novalidate hidden>
+            <header class="book-heading">
+              <h2 id="timer-settings-title" class="pixel-type" tabindex="-1">타이머 시간 편집</h2>
+            </header>
+            <div class="segmented duration-modes" role="group" aria-label="편집할 모드">
+              <button type="button" data-duration-phase="focus" aria-pressed="true">집중</button>
+              <button type="button" data-duration-phase="short" aria-pressed="false">짧은 휴식</button>
+              <button type="button" data-duration-phase="long" aria-pressed="false">긴 휴식</button>
+            </div>
+            <div class="duration-face" role="group" aria-label="모드 시간">
+              <div class="wheel-column">
+                <label for="duration-minutes">분</label>
+                <div class="duration-wheel" data-unit="minutes">
+                  <div class="duration-reel" aria-hidden="true"></div>
+                  <input type="number" id="duration-minutes" min="0" max="999" step="1" inputmode="numeric" required>
+                </div>
+              </div>
+              <span class="duration-colon" aria-hidden="true">:</span>
+              <div class="wheel-column">
+                <label for="duration-seconds">초</label>
+                <div class="duration-wheel" data-unit="seconds">
+                  <div class="duration-reel" aria-hidden="true"></div>
+                  <input type="number" id="duration-seconds" min="0" max="59" step="1" inputmode="numeric" required>
+                </div>
+              </div>
+            </div>
+            <p class="duration-hint">휠을 돌리거나 숫자를 눌러 입력하세요.</p>
+            <p class="duration-error" id="duration-error" role="alert" hidden></p>
+            <div class="auto-start-row">
+              <span id="auto-start-label">다음 구간 자동 시작</span>
+              <button type="button" id="timer-auto-start" class="timer-switch" role="switch" aria-checked="false" aria-labelledby="auto-start-label">
+                <span class="switch-state" aria-hidden="true">끔</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="duration-actions">
+              <button type="button" class="pixel-button" id="timer-settings-cancel">취소</button>
+              <button type="submit" class="pixel-button pixel-primary">저장</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+    <aside class="room-status paper-panel" id="room-status" aria-label="카페 현황" hidden>
+      <time id="room-clock" aria-label="서울 현재 시각">–:–</time>
+      <span class="room-weather"><svg class="icon pixel-glyph" aria-hidden="true"><use id="room-weather-icon" href="#sky-clear"/></svg><span id="room-weather">맑음</span></span>
+      <span class="room-online" id="room-online-group" hidden><i class="presence-dot" aria-hidden="true"></i><span id="room-online">연결 중</span></span>
+    </aside>
+    <aside class="notice-toasts" id="notice-toasts" aria-label="실시간 알림" aria-live="polite" aria-relevant="additions"></aside>
+  </main>
+  <div class="sr-only" id="announcement" role="status" aria-live="polite"></div>
+
+  <dialog id="timer-focus-screen" class="timer-focus-screen" aria-labelledby="focus-timer-heading">
+    <canvas class="focus-visualizer" id="focus-visualizer" width="1" height="1" aria-hidden="true"></canvas>
+    <div class="focus-screen-layout">
+      <header class="focus-screen-header">
+        <div class="focus-screen-brand" aria-hidden="true">
+          <img src="./assets/kkagong_brand_logo.webp" width="26" height="26" alt="">
+          <span>까공</span>
+        </div>
+        <div class="focus-screen-task-area">
+          <button type="button" class="focus-screen-task" id="focus-screen-task" aria-labelledby="focus-screen-task-title focus-screen-task-action" data-tooltip="지금 할 일 완료" hidden>
+            <span class="focus-screen-task-label">
+              <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-check-glyph"/></svg><span>지금 할 일</span>
+            </span>
+            <span class="focus-screen-task-title" id="focus-screen-task-title"></span>
+            <span class="sr-only" id="focus-screen-task-action">완료</span>
+          </button>
+          <p class="focus-screen-task-feedback" id="focus-screen-task-feedback" role="status">
+            <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-stamp-glyph"/></svg>
+            <span class="focus-screen-task-feedback-text" id="focus-screen-task-feedback-text"></span>
+          </p>
+          <p class="focus-screen-task-empty">지금 할 일이 없어요.</p>
+        </div>
+        <div class="focus-screen-actions">
+          <button type="button" class="focus-button focus-panel-toggle" id="focus-tasks-toggle" aria-expanded="false" aria-controls="focus-tasks">
+            <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-check-glyph"/></svg><span>할 일</span>
+            <svg class="icon pixel-glyph focus-panel-chevron" aria-hidden="true"><use href="#chevron-glyph"/></svg>
+          </button>
+          <button type="button" class="focus-button focus-panel-toggle" id="focus-audio-toggle" aria-expanded="false" aria-controls="focus-audio">
+            <svg class="icon pixel-glyph" aria-hidden="true"><use href="#spectrum-glyph"/></svg><span>소리</span>
+            <svg class="icon pixel-glyph focus-panel-chevron" aria-hidden="true"><use href="#chevron-glyph"/></svg>
+          </button>
+          <button type="button" class="focus-button icon-button focus-screen-fullscreen" id="focus-screen-fullscreen" data-fullscreen-toggle aria-label="전체화면" aria-pressed="false" data-tooltip="전체화면" hidden>
+            <svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg>
+          </button>
+          <button type="button" class="focus-button focus-screen-exit" id="focus-screen-exit" aria-label="확장 타이머 닫기" autofocus>
+            <svg class="icon" aria-hidden="true"><use href="#x"/></svg><span>나가기</span><kbd aria-hidden="true">Esc</kbd>
+          </button>
+          <p class="focus-fullscreen-notice" id="focus-fullscreen-notice" role="status" hidden>이 창에서는 전체화면을 켤 수 없어요.</p>
+        </div>
+      </header>
+      <div class="focus-screen-main">
+        <section class="focus-screen-clock" aria-labelledby="focus-timer-heading">
+          <h2 class="sr-only" id="focus-timer-heading">확장 타이머</h2>
+          <p class="focus-screen-status" role="status" aria-atomic="true">
+            <span id="focus-screen-mode">집중</span><span id="focus-screen-state">대기</span>
+          </p>
+          <output id="focus-screen-time" class="focus-screen-time pixel-type" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
+          <div class="focus-screen-cycle">
+            <span>집중 사이클</span>
+            <ol class="focus-cycle-marks" id="focus-cycle-marks" aria-hidden="true">
+              <li class="focus-cycle-mark"></li><li class="focus-cycle-mark"></li>
+              <li class="focus-cycle-mark"></li><li class="focus-cycle-mark"></li>
+            </ol>
+            <span id="focus-cycle-count">0 / 4</span>
+          </div>
+          <div class="focus-screen-controls" role="group" aria-label="확장 타이머 조작">
+            <button type="button" class="focus-button focus-screen-start" data-timer-action="start"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg><span id="focus-screen-start-label">시작</span></button>
+            <button type="button" class="focus-button icon-button" data-timer-action="pause" aria-label="멈춤" data-tooltip="멈춤"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg></button>
+            <button type="button" class="focus-button icon-button" data-timer-action="stop" aria-label="종료" data-tooltip="현재 타이머 종료"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg></button>
+            <button type="button" class="focus-button icon-button" data-timer-action="skip" aria-label="스킵" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg></button>
+          </div>
+          <p id="focus-timer-feedback" class="focus-timer-feedback" role="alert" hidden></p>
+        </section>
+        <div class="focus-side-rail">
+          <section class="focus-side-panel focus-tasks" id="focus-tasks" aria-labelledby="focus-tasks-heading" inert>
+            <h3 id="focus-tasks-heading">오늘 할 일</h3>
+            <ul class="focus-task-list" id="focus-task-list" aria-labelledby="focus-tasks-heading"></ul>
+            <p class="focus-task-empty" id="focus-task-empty">아직 할 일이 없어요.</p>
+            <div class="focus-task-entry" id="focus-task-entry">
+              <div class="focus-task-entry-inner">
+                <form class="focus-task-add" id="focus-task-add">
+                  <label class="sr-only" for="focus-task-input">새 할 일</label>
+                  <input type="text" id="focus-task-input" maxlength="60" placeholder="새 할 일" autocomplete="off" required>
+                  <button type="submit" aria-label="할 일 추가"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg></button>
+                </form>
+              </div>
+            </div>
+          </section>
+          <section class="focus-side-panel focus-audio" id="focus-audio" aria-label="소리 설정" hidden inert>
+            <div class="focus-audio-heading">
+              <h3 class="focus-audio-title">
+                <span>카페 음악</span>
+                <span class="focus-now-playing" lang="en" aria-hidden="true"><span class="focus-music-disc" aria-hidden="true"></span>Now Playing</span>
+              </h3>
+              <button type="button" class="focus-sound-button focus-visualizer-toggle" id="focus-visualizer-toggle" aria-pressed="false">
+                <svg class="icon pixel-glyph" aria-hidden="true"><use href="#spectrum-glyph"/></svg>비주얼라이저
+              </button>
+            </div>
+            <div class="focus-track" aria-live="polite" aria-atomic="true">
+              <p id="focus-music-title"></p>
+              <p class="focus-sound-note" id="focus-music-author"></p>
+            </div>
+            <progress class="focus-music-progress" id="focus-music-progress" aria-label="카페 음악 재생 진행률" value="0" max="1"></progress>
+            <div class="focus-audio-settings">
+              <div class="focus-audio-settings-inner">
+                <div class="focus-music-controls" role="group" aria-label="카페 음악 재생 조작">
+                  <button type="button" class="focus-sound-button icon-button" id="focus-music-previous" aria-label="이전 곡" data-tooltip="이전 곡">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-back-glyph"/></svg>
+                  </button>
+                  <button type="button" class="focus-sound-button icon-button focus-music-play" id="focus-music-play" aria-label="카페 음악 재생·일시정지" aria-pressed="false">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>
+                  </button>
+                  <button type="button" class="focus-sound-button icon-button" id="focus-music-next" aria-label="다음 곡" data-tooltip="다음 곡">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg>
+                  </button>
+                  <button type="button" class="focus-sound-button icon-button" id="focus-music-shuffle" aria-label="무작위 재생" aria-pressed="false" data-tooltip="무작위 재생">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#shuffle-glyph"/></svg>
+                  </button>
+                  <button type="button" class="focus-sound-button icon-button" id="focus-music-spatial" aria-label="공간 음향" aria-pressed="false" data-tooltip="공간 음향">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#spatial-audio-glyph"/></svg>
+                  </button>
+                </div>
+                <label class="focus-sound-volume" for="focus-music-volume">
+                  <svg class="icon" aria-hidden="true"><use href="#volume"/></svg>
+                  <input id="focus-music-volume" type="range" min="0" max="100" value="35" aria-label="카페 음악 볼륨">
+                  <output for="focus-music-volume" id="focus-music-level">35%</output>
+                </label>
+                <p class="focus-sound-note" id="focus-music-feedback" role="status" hidden></p>
+                <section class="focus-sound-section" aria-labelledby="focus-effects-heading">
+                  <div class="focus-audio-heading">
+                    <h4 id="focus-effects-heading">환경음</h4>
+                    <button type="button" class="focus-sound-button" id="focus-stop-effects" hidden>모두 끄기</button>
+                  </div>
+                  <ul class="focus-effects" id="focus-effects"></ul>
+                  <p class="focus-sound-note" id="focus-effects-feedback" role="status" hidden></p>
+                </section>
+                <div class="focus-sound-section focus-timer-sound">
+                  <button type="button" class="focus-sound-row" id="focus-timer-sound" aria-pressed="true">타이머 알림음</button>
+                  <div class="timer-sound-preview">
+                    <select id="focus-timer-sound-preview-phase" aria-label="타이머 모드 선택">
+                      <option value="focus">집중</option>
+                      <option value="short">짧은 휴식</option>
+                      <option value="long">긴 휴식</option>
+                    </select>
+                    <button type="button" class="focus-sound-button" id="focus-timer-sound-preview">미리듣기</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <template id="focus-task-row-template">
+    <li class="focus-task-row">
+      <label class="focus-task-check">
+        <input type="checkbox">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-check-glyph"/></svg>
+      </label>
+      <span class="focus-task-title"><span class="focus-task-title-text"></span></span>
+      <button type="button" class="focus-task-pick"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg></button>
+      <button type="button" class="focus-task-delete" data-tooltip="할 일 삭제"><svg class="icon" aria-hidden="true"><use href="#minus"/></svg></button>
+    </li>
+  </template>
+
+  <dialog id="report-dialog" class="dialog report-dialog" aria-labelledby="report-heading">
+    <form id="report-form">
+      <header class="report-heading">
+        <h2 id="report-heading" tabindex="-1"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#report-siren-glyph"/></svg>손님 신고</h2>
+        <button class="pixel-button icon-button" id="report-close" type="button" aria-label="신고 창 닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+      </header>
+      <div class="report-fields">
+        <div class="report-subject">
+          <div>
+            <span>신고 대상</span>
+            <strong id="report-target-name"></strong>
+            <small id="report-target-seat" hidden></small>
+          </div>
+          <button type="button" id="report-change-target" class="pixel-button" hidden>다른 손님 선택</button>
+        </div>
+        <label for="report-reason">신고 사유</label>
+        <select id="report-reason" name="reason" required>
+          <option value="" disabled selected>사유를 선택해 주세요</option>
+          <option value="harassment">타인에게 불쾌감을 줌</option>
+          <option value="nickname">부적절한 닉네임</option>
+          <option value="bug-abuse">버그 악용</option>
+          <option value="unauthorized-program">비인가 프로그램 또는 봇 사용</option>
+          <option value="other">기타</option>
+        </select>
+        <label for="report-description">신고 내용</label>
+        <textarea id="report-description" name="description" rows="4" maxlength="1000" required aria-describedby="report-count"></textarea>
+        <div class="report-details">
+          <p id="report-feedback" class="report-feedback" role="status"></p>
+          <span class="report-count" id="report-count">0 / 1000</span>
+        </div>
+        <div class="report-actions">
+          <button id="report-send" class="pixel-button pixel-primary" type="submit" disabled>신고 보내기</button>
+          <button id="report-done" class="pixel-button pixel-primary" type="button" hidden>확인</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="inquiry-dialog" class="dialog inquiry-dialog" aria-labelledby="inquiry-heading">
+    <div class="dialog-header">
+      <h2 id="inquiry-heading" class="pixel-type">1:1 문의하기</h2>
+    </div>
+    <form id="inquiry-form" method="post" enctype="multipart/form-data">
+      <div id="inquiry-fields" class="inquiry-fields">
+        <div class="inquiry-field">
+          <label for="inquiry-title">문의 제목</label>
+          <input type="text" id="inquiry-title" name="title" aria-describedby="inquiry-title-limit" required>
+          <small id="inquiry-title-limit">최대 80자</small>
+        </div>
+        <div class="inquiry-field">
+          <label for="inquiry-message">문의 내용</label>
+          <textarea id="inquiry-message" name="body" rows="5" aria-describedby="inquiry-body-limit" required></textarea>
+          <small id="inquiry-body-limit">최대 3,000자</small>
+        </div>
+        <div class="inquiry-field">
+          <label for="inquiry-attachments">이미지 첨부 (선택)</label>
+          <input type="file" id="inquiry-attachments" name="attachments" accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+            aria-describedby="inquiry-attachment-limit" multiple>
+          <small id="inquiry-attachment-limit">PNG·JPG·JPEG, 최대 3개, 파일당 5 MiB 이하</small>
+        </div>
+      </div>
+      <p id="inquiry-feedback" role="status" hidden></p>
+      <div class="inquiry-actions">
+        <button type="button" class="text-button" id="inquiry-close">취소</button>
+        <button type="submit" class="pixel-button pixel-primary" id="inquiry-send">문의 보내기</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="guest-notebook" class="guest-notebook" aria-labelledby="guest-name">
+    <div class="guest-sheet">
+      <div class="guest-binding" aria-hidden="true"></div>
+      <div class="guest-paper">
+        <header class="guest-header">
+          <canvas id="guest-portrait" class="guest-portrait" width="48" height="48" aria-hidden="true"></canvas>
+          <div class="guest-heading">
+            <h2 id="guest-name" tabindex="-1"></h2>
+            <p id="guest-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="guest-activity-label"></span></p>
+          </div>
+          <div class="guest-header-actions">
+            <button type="button" id="guest-close" class="pixel-button icon-button" aria-label="손님 공책 닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+            <button type="button" id="guest-report" class="pixel-button icon-button"
+              aria-label="이 손님 신고" aria-haspopup="dialog" aria-controls="report-dialog" disabled>
+              <svg class="icon pixel-glyph" aria-hidden="true"><use href="#report-siren-glyph"/></svg>
+            </button>
+          </div>
+        </header>
+        <p class="guest-loading" id="guest-loading" role="status"></p>
+        <div id="guest-details" hidden>
+          <div class="profile-overview guest-overview">
+            <section class="profile-month" aria-labelledby="guest-month-heading">
+              <div class="profile-month-heading">
+                <h3 id="guest-month-heading">이번 달 집중</h3>
+                <strong id="guest-month-total" hidden></strong>
+              </div>
+              <div id="guest-focus-chart" hidden>
+                <div class="profile-heatmap">
+                  <div class="profile-heatmap-week" aria-hidden="true"><span>일</span><span>수</span><span>토</span></div>
+                  <div class="profile-heatmap-month">
+                    <span id="guest-prev-heatmap-label" class="profile-heatmap-label"></span>
+                    <div class="profile-heatmap-cells" id="guest-prev-focus-heatmap" role="group"></div>
+                  </div>
+                  <div class="profile-heatmap-month">
+                    <span id="guest-heatmap-label" class="profile-heatmap-label"></span>
+                    <div class="profile-heatmap-cells" id="guest-focus-heatmap" role="group"></div>
+                  </div>
+                </div>
+                <div class="profile-heatmap-legend" aria-hidden="true">
+                  적음 <i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i> 많음
+                </div>
+                <p class="guest-focus-note" id="guest-focus-day" role="status" hidden></p>
+              </div>
+              <p class="guest-focus-note" id="guest-focus-unavailable" hidden>날짜별 집중 기록을 불러오지 못했어요.</p>
+            </section>
+            <dl class="guest-stats profile-today">
+              <div>
+                <dt><svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-clock-glyph"/></svg><span id="guest-joined-label">오늘 접속</span></dt>
+                <dd><time id="guest-joined"></time></dd>
+              </div>
+              <div>
+                <dt><svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-hourglass-glyph"/></svg>세션 집중 시간</dt>
+                <dd id="guest-focus"></dd>
+              </div>
+            </dl>
+          </div>
+          <section class="guest-current" aria-labelledby="guest-current-heading">
+            <h3 id="guest-current-heading"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#sticky-glyph"/></svg>지금 할 일</h3>
+            <p id="guest-current-task"></p>
+          </section>
+          <p id="guest-lists-private" class="guest-list-empty">오늘의 할 일 목록은 비공개예요.</p>
+          <div id="guest-task-lists" class="guest-task-lists" hidden>
+            <section aria-labelledby="guest-completed-heading">
+              <div class="task-list-heading">
+                <h3 id="guest-completed-heading">오늘 완료한 할 일</h3>
+                <span class="task-meta" id="guest-completed-count"></span>
+              </div>
+              <ul id="guest-completed" class="task-items"></ul>
+            </section>
+            <section aria-labelledby="guest-pending-heading">
+              <div class="task-list-heading">
+                <h3 id="guest-pending-heading">오늘의 미완료 할 일</h3>
+                <span class="task-meta" id="guest-pending-count"></span>
+              </div>
+              <ul id="guest-pending" class="task-items"></ul>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="self-notebook" class="guest-notebook profile-notebook" aria-labelledby="self-name">
+    <div class="guest-sheet profile-sheet">
+      <div class="profile-pages">
+        <section class="guest-paper profile-info" aria-label="내 카페 정보">
+          <header class="guest-header profile-heading">
+            <canvas id="self-portrait" class="guest-portrait" width="48" height="48" aria-hidden="true"></canvas>
+            <div class="guest-heading">
+              <h2 id="self-name" tabindex="-1"></h2>
+              <p id="self-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="self-activity-label"></span></p>
+            </div>
+          </header>
+          <div class="profile-overview">
+            <section class="profile-month" aria-labelledby="self-month-heading">
+              <div class="profile-month-heading">
+                <h3 id="self-month-heading">이번 달 집중</h3>
+                <strong id="self-month-total"></strong>
+              </div>
+              <div class="profile-heatmap">
+                <div class="profile-heatmap-week" aria-hidden="true"><span>일</span><span>수</span><span>토</span></div>
+                <div class="profile-heatmap-month">
+                  <span id="self-prev-heatmap-label" class="profile-heatmap-label"></span>
+                  <div class="profile-heatmap-cells" id="self-prev-focus-heatmap" role="group"></div>
+                </div>
+                <div class="profile-heatmap-month">
+                  <span id="self-heatmap-label" class="profile-heatmap-label"></span>
+                  <div class="profile-heatmap-cells" id="self-focus-heatmap" role="group"></div>
+                </div>
+              </div>
+              <div class="profile-heatmap-legend" aria-hidden="true">
+                적음 <i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i> 많음
+              </div>
+            </section>
+            <dl class="guest-stats profile-today">
+              <div>
+                <dt><svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-clock-glyph"/></svg>접속 시각</dt>
+                <dd><time id="self-joined"></time></dd>
+              </div>
+              <div>
+                <dt><svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-hourglass-glyph"/></svg>오늘 집중</dt>
+                <dd><span id="self-focus"></span><small id="self-focus-note" hidden>일부 기록이 누락됐을 수 있어요.</small></dd>
+              </div>
+              <div>
+                <dt><svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-coffee-glyph"/></svg>주문</dt>
+                <dd id="self-coffee"></dd>
+              </div>
+            </dl>
+          </div>
+          <section class="guest-current" aria-labelledby="self-task-heading">
+            <h3 id="self-task-heading"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#sticky-glyph"/></svg>지금 할 일</h3>
+            <p id="self-current-task"></p>
+          </section>
+        </section>
+        <div class="profile-leaf" id="self-focus-page" inert aria-hidden="true">
+          <section class="guest-paper profile-history" aria-labelledby="self-focus-heading">
+            <header class="profile-history-heading">
+              <h2 id="self-focus-heading" tabindex="-1">집중 기록</h2>
+            </header>
+            <div class="profile-period">
+              <button type="button" id="focus-period-prev" class="pixel-button icon-button" aria-label="이전 7일"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg></button>
+              <span id="focus-period"></span>
+              <button type="button" id="focus-calendar-toggle" class="pixel-button icon-button profile-calendar-toggle" aria-label="집중 기록 달력 열기" aria-expanded="false" aria-controls="self-calendar-page"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#calendar-glyph"/></svg></button>
+              <button type="button" id="focus-period-next" class="pixel-button icon-button" aria-label="다음 7일"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#next-glyph"/></svg></button>
+            </div>
+            <div class="profile-chart-block">
+              <div id="focus-chart" class="profile-chart" data-chart="bar" role="group" aria-label="날짜별 집중 시간 막대 차트">
+                <div id="focus-chart-scale" class="profile-chart-scale" aria-hidden="true"><span></span><span></span><span></span><span>0</span></div>
+                <div class="profile-chart-plot">
+                  <div class="profile-chart-grid" aria-hidden="true"></div>
+                  <svg class="profile-chart-line" viewBox="0 0 700 120" preserveAspectRatio="none" aria-hidden="true"><polyline id="focus-chart-line" vector-effect="non-scaling-stroke"/></svg>
+                  <div id="focus-chart-days" class="profile-chart-days"></div>
+                </div>
+              </div>
+              <div class="profile-chart-modes" role="group" aria-label="집중 기록 차트 종류">
+                <button type="button" class="profile-chart-bookmark" data-focus-chart="bar" aria-label="막대 차트" aria-pressed="true" aria-controls="focus-chart">
+                  <svg class="icon pixel-glyph" aria-hidden="true"><use href="#focus-bars-glyph"/></svg>
+                </button>
+                <button type="button" class="profile-chart-bookmark" data-focus-chart="line" aria-label="선 차트" aria-pressed="false" aria-controls="focus-chart">
+                  <svg class="icon pixel-glyph" aria-hidden="true"><use href="#focus-line-glyph"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="profile-day-detail">
+              <time id="focus-selected-day"></time>
+              <strong id="focus-selected-time"></strong>
+              <span id="focus-selected-change" class="profile-day-change" hidden></span>
+            </div>
+            <dl class="profile-totals">
+              <div><dt>기간 합계</dt><dd id="focus-period-total"></dd></div>
+              <div><dt>하루 평균</dt><dd id="focus-period-average"></dd></div>
+            </dl>
+            <p id="focus-empty" class="guest-list-empty" hidden>이 기간에 기록된 집중 시간이 없어요.</p>
+          </section>
+        </div>
+        <div class="profile-leaf profile-calendar-leaf" id="self-calendar-page" inert aria-hidden="true">
+          <section class="guest-paper profile-calendar" aria-labelledby="self-calendar-heading">
+            <h2 id="self-calendar-heading">날짜 선택</h2>
+            <div class="profile-calendar-navigation">
+              <button type="button" id="focus-month-prev" class="pixel-button icon-button" aria-label="이전 달"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg></button>
+              <select id="focus-calendar-year" aria-label="연도 선택"></select>
+              <select id="focus-calendar-month" aria-label="월 선택"></select>
+              <button type="button" id="focus-month-next" class="pixel-button icon-button" aria-label="다음 달"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#next-glyph"/></svg></button>
+            </div>
+            <div class="task-calendar-week" aria-hidden="true"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
+            <div id="focus-calendar-days" class="task-calendar-days profile-calendar-days" role="group" aria-label="집중 기록 날짜 선택"></div>
+            <p class="profile-calendar-legend"><i aria-hidden="true"></i> 집중 기록이 있는 날</p>
+          </section>
+        </div>
+      </div>
+      <div class="guest-binding profile-binding" aria-hidden="true"></div>
+      <button type="button" id="self-history-toggle" class="task-index-tab profile-index"
+        aria-label="집중 기록 펼치기" aria-expanded="false" aria-controls="self-focus-page">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#focus-bars-glyph"/></svg>
+      </button>
+      <button type="button" id="self-profile-close" class="pixel-button icon-button profile-close" aria-label="내 공책 닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+    </div>
+  </dialog>
+
+  <dialog id="visit-dialog" class="dialog visit-dialog" aria-labelledby="profile-title">
+    <form id="visit-profile" class="visit-profile" hidden>
+      <div class="dialog-header">
+        <h2 id="profile-title" class="pixel-type">캐릭터와 닉네임</h2>
+        <button type="button" class="pixel-button icon-button visit-close" aria-label="닫기" hidden><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+      </div>
+      <div class="visit-profile-body">
+        <div class="profile-avatars" role="group" aria-label="캐릭터 선택">
+          <button type="button" class="pixel-button avatar-button" data-avatar="woman" aria-pressed="true" aria-label="단발 머리 캐릭터">
+            <img src="./assets/sweetsants-woman-selection.png" width="96" height="96" alt="">
+            <svg class="icon pixel-glyph avatar-selection-mark" aria-hidden="true"><use href="#task-check-glyph"/></svg>
+          </button>
+          <button type="button" class="pixel-button avatar-button" data-avatar="man" aria-pressed="false" aria-label="짧은 머리 캐릭터">
+            <img src="./assets/sweetsants-man-selection.png" width="96" height="96" alt="">
+            <svg class="icon pixel-glyph avatar-selection-mark" aria-hidden="true"><use href="#task-check-glyph"/></svg>
+          </button>
+        </div>
+        <label class="nickname-field" for="nickname">닉네임
+          <input id="nickname" name="nickname" required maxlength="16" autocomplete="nickname">
+        </label>
+        <p id="visit-profile-error" role="alert" hidden></p>
+        <div class="visit-actions">
+          <button type="submit" class="pixel-button pixel-primary" id="profile-next">음료 고르기</button>
+          <button type="submit" class="pixel-button" id="profile-solo">마이룸 입장</button>
+        </div>
+      </div>
+    </form>
+
+    <form id="visit-menu" class="visit-menu" hidden>
+      <section class="coffee-board">
+        <header class="coffee-board-header">
+          <h2 id="menu-title" aria-label="음료 메뉴">
+            <img src="./assets/menu-lettering.png" alt="Menu" lang="en" width="120" height="44">
+          </h2>
+        </header>
+        <button type="button" class="pixel-button icon-button visit-close" aria-label="닫기" hidden><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+        <fieldset class="coffee-menu-list">
+          <legend class="sr-only">음료 종류</legend>
+        </fieldset>
+      </section>
+      <section class="coffee-order-detail" aria-labelledby="menu-drink-title">
+        <figure class="coffee-illustration">
+          <img id="menu-illustration" src="./assets/menu-iced-americano.webp" width="128" height="128" alt="투명한 유리잔에 담긴 아메리카노와 얼음">
+        </figure>
+        <h3 id="menu-drink-title">
+          <span id="menu-drink-name"><img class="coffee-menu-lettering" src="./assets/menu-americano-lettering.png" alt="아메리카노 Americano" width="66" height="31"></span>
+          <img id="menu-drink-temperature" class="coffee-temperature-lettering" src="./assets/menu-ice-lettering.png" alt="ICE" lang="en" width="32" height="17">
+        </h3>
+        <fieldset class="coffee-temperature">
+          <legend class="sr-only">음료 온도</legend>
+          <label class="coffee-temperature-option" data-temperature="hot">
+            <input type="radio" name="temperature" value="hot" aria-label="HOT (따뜻하게)">
+            <span class="coffee-temperature-symbol" aria-hidden="true">♨&#xfe0e;</span>
+            <img class="coffee-temperature-lettering" src="./assets/menu-hot-lettering.png" alt="" width="32" height="17">
+          </label>
+          <label class="coffee-temperature-option" data-temperature="ice">
+            <input type="radio" name="temperature" value="ice" aria-label="ICE (차갑게)" checked>
+            <span class="coffee-temperature-symbol" aria-hidden="true">❄&#xfe0e;</span>
+            <img class="coffee-temperature-lettering" src="./assets/menu-ice-lettering.png" alt="" width="32" height="17">
+          </label>
+        </fieldset>
+        <p id="menu-description" class="coffee-description" aria-live="polite">진하게 내린 에스프레소에 차가운 물과 얼음을 더했어요.</p>
+        <p id="visit-menu-error" role="alert" hidden></p>
+        <div class="visit-actions">
+          <button type="button" class="text-button" id="menu-back">뒤로</button>
+          <button type="submit" class="pixel-button pixel-primary" id="menu-order">주문하기</button>
+        </div>
+      </section>
+    </form>
+  </dialog>
+
+  <template id="task-row-template">
+    <li class="task-row">
+      <label class="task-summary">
+        <span class="task-checkbox">
+          <input type="checkbox">
+          <span class="task-box" aria-hidden="true"><svg class="icon pixel-glyph"><use href="#task-check-glyph"/></svg></span>
+        </span>
+        <span class="task-details"><span class="task-title"></span><span class="task-meta task-times" hidden></span></span>
+      </label>
+      <time class="task-completed-time" hidden></time>
+      <div class="task-row-actions">
+        <button type="button" class="task-pick">지금 하기</button>
+        <button type="button" class="task-edit"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pencil-glyph"/></svg></button>
+        <button type="button" class="task-trash"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#trash-glyph"/></svg></button>
+      </div>
+      <svg class="icon pixel-glyph task-stamp" aria-hidden="true"><use href="#task-stamp-glyph"/></svg>
+    </li>
+  </template>
+
+  <dialog id="task-editor" class="dialog task-editor" aria-labelledby="task-editor-heading">
+    <form id="task-form">
+      <header class="task-editor-header">
+        <h2 id="task-editor-heading">할 일 추가</h2>
+        <button type="button" class="pixel-button icon-button" data-close-editor aria-label="할 일 편집 닫기">
+          <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+        </button>
+      </header>
+      <div class="task-editor-fields">
+        <label for="task-title-input">제목
+          <input id="task-title-input" name="title" maxlength="60" placeholder="무엇을 할까요?" required aria-describedby="task-title-help">
+          <small id="task-title-help" class="task-meta">1~60자</small>
+        </label>
+        <label for="task-planned-date">계획 날짜
+          <input id="task-planned-date" name="date" type="date" required min="0001-01-01" max="9999-12-31">
+        </label>
+        <div class="task-times-fields">
+          <label for="task-start-time">참고 시작 <span class="task-meta">선택</span>
+            <input id="task-start-time" name="start" type="time">
+          </label>
+          <label for="task-end-time">참고 종료 <span class="task-meta">선택</span>
+            <input id="task-end-time" name="end" type="time">
+          </label>
+        </div>
+        <p class="task-meta">참고 시간은 공책에 표시돼요.</p>
+        <div class="task-editor-actions">
+          <button type="button" class="pixel-button" data-close-editor>취소</button>
+          <button type="submit" class="pixel-button pixel-primary">저장</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

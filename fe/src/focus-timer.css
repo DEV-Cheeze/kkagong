@@ -1,0 +1,437 @@
+:root {
+  --focus-panel-motion: .30s;
+  --focus-panel-ease: cubic-bezier(.25, .08, .23, 1);
+  --timer-focus-accent: #efc587;
+  --timer-break-accent: #c9d6a6;
+}
+
+.clock-block { position: relative; }
+.clock-expand.pixel-button {
+  position: absolute; top: 11px; right: 0;
+  width: 30px; height: 28px; min-height: 28px;
+  --button-face: #f9edd3; --button-top: #fff7e3; --button-bottom: #e1c5a1;
+}
+.clock-expand .icon { width: 14px; height: 14px; }
+
+@property --focus-phase-mix {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.timer-focus-screen {
+  --screen-cream: #fceccc;
+  --screen-muted: #cdb497;
+  --focus-phase-mix: 0;
+  --screen-accent: color-mix(in srgb, var(--timer-break-accent) calc(var(--focus-phase-mix) * 100%), var(--timer-focus-accent));
+  --screen-edge: #81634b;
+  --screen-divider: #c19a7042;
+  --screen-pad: clamp(14px, 3vw, 44px);
+  --screen-gap: clamp(10px, 1.7vw, 24px);
+  --focus-motion: .28s;
+  --focus-ease: cubic-bezier(.24, .72, .28, 1);
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; overflow: auto; overscroll-behavior: contain;
+  background: radial-gradient(ellipse at 48% 48%, #93674229, transparent 68%);
+  color: var(--screen-cream); color-scheme: dark;
+  transition: --focus-phase-mix 1.15s ease-in-out;
+}
+.timer-focus-screen::backdrop {
+  background: #241a15dc;
+  transition: opacity var(--focus-panel-motion) var(--focus-panel-ease);
+}
+.timer-focus-screen[data-closing]::backdrop { opacity: 0; }
+.timer-focus-screen[data-closing] .focus-screen-layout { opacity: 0; transform: translateY(6px) scale(.994); }
+body:has(.timer-focus-screen[open]) .scene-viewport {
+  transition: filter var(--focus-panel-motion) var(--focus-panel-ease);
+}
+body:has(.timer-focus-screen[open]:not([data-closing])) .scene-viewport { filter: blur(3px); }
+body:has(.timer-focus-screen[open]) #cafe-canvas {
+  width: 100% !important; height: 100% !important; margin: 0 !important; object-fit: cover;
+}
+body:has(.timer-focus-screen[open]) .stage > :not(.scene-viewport),
+body:has(.timer-focus-screen[open]) .stage-status { visibility: hidden; }
+.timer-focus-screen:has(.focus-panel-toggle:hover, .focus-audio[data-quiet]) > .button-tooltip { visibility: hidden; }
+.timer-focus-screen[data-timer-phase="short"],
+.timer-focus-screen[data-timer-phase="long"] { --focus-phase-mix: 1; }
+
+.focus-screen-layout {
+  position: relative; z-index: 1; contain: layout;
+  display: grid; grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--screen-gap); height: 100%; min-height: 340px;
+  max-width: 1280px; margin-inline: auto;
+  padding: max(var(--screen-pad), env(safe-area-inset-top))
+    max(var(--screen-pad), env(safe-area-inset-right))
+    max(var(--screen-pad), env(safe-area-inset-bottom))
+    max(var(--screen-pad), env(safe-area-inset-left));
+  transition: opacity var(--focus-panel-motion) var(--focus-panel-ease),
+    transform var(--focus-panel-motion) var(--focus-panel-ease);
+}
+@starting-style {
+  .timer-focus-screen[open]:not([data-fullscreen-reopen])::backdrop { opacity: 0; }
+  .timer-focus-screen[open]:not([data-fullscreen-reopen]) .focus-screen-layout { opacity: 0; transform: translateY(9px) scale(.992); }
+}
+.focus-screen-header {
+  display: grid; grid-template-areas: "brand task actions";
+  grid-template-columns: minmax(0, 1fr) minmax(0, 40%) minmax(0, 1fr);
+  align-items: center; column-gap: var(--screen-gap);
+}
+.focus-screen-actions {
+  position: relative; grid-area: actions; display: flex; justify-content: flex-end; gap: clamp(4px, .8vw, 12px);
+  transition: opacity var(--focus-motion) var(--focus-ease), transform var(--focus-motion) var(--focus-ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .timer-focus-screen[data-actions-idle] .focus-screen-actions:not(:has(:focus-visible)) {
+    opacity: 0; transform: translateY(-4px); pointer-events: none;
+  }
+}
+.focus-screen-main {
+  --focus-task-width: clamp(18rem, 34vw, 29rem);
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0px); min-height: 0;
+  transition: grid-template-columns var(--focus-panel-motion) var(--focus-panel-ease);
+}
+.focus-screen-main[data-panel-open] { grid-template-columns: minmax(0, 1fr) minmax(0, var(--focus-task-width)); }
+.focus-screen-brand {
+  grid-area: brand; display: flex; align-items: center; gap: 8px; min-height: 41px;
+  font: 1.12rem/1 var(--pixel);
+}
+.focus-screen-brand img { flex: none; width: 26px; height: 26px; object-fit: contain; }
+.focus-screen-exit kbd {
+  font: .68rem/1.2 var(--pixel); color: var(--screen-muted); opacity: .7;
+}
+.focus-button, .focus-sound-button, .focus-sound-row {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid transparent; padding: 3px 6px; min-height: 32px;
+  background: transparent; color: var(--screen-muted); font-size: .85rem;
+}
+.focus-button {
+  min-height: 38px; padding-inline: 9px; border-radius: 2px; white-space: nowrap;
+  transition: background-color var(--focus-motion) var(--focus-ease), transform var(--focus-motion) var(--focus-ease);
+}
+.focus-button:hover:not(:disabled), .focus-panel-toggle[aria-expanded="true"], .focus-screen-fullscreen[aria-pressed="true"] {
+  background: #c19a701a; color: var(--screen-accent);
+}
+.focus-button:active:not(:disabled), .focus-sound-button:active:not(:disabled) { transform: translateY(1px); }
+.focus-button.icon-button { width: 38px; padding-inline: 0; }
+.focus-button .icon { width: 14px; height: 14px; }
+.focus-button:focus-visible, .focus-screen-task:focus-visible, .focus-side-panel :focus-visible { outline-color: #ffd99f; }
+.focus-fullscreen-notice {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 2;
+  width: max-content; max-width: min(260px, 84vw); padding: 6px 8px;
+  background: #352820; border: 1px solid var(--screen-divider); color: var(--screen-muted); font-size: .83rem;
+}
+
+.focus-screen-clock {
+  container-type: inline-size; min-width: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; padding-block: 12px 24px;
+}
+.focus-screen-status {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin-bottom: 10px; font: clamp(1.05rem, 2.7cqi, 1.5rem)/1.4 var(--pixel);
+}
+.focus-screen-status::before {
+  content: ""; width: 7px; height: 7px; border: 1px solid var(--screen-accent);
+}
+.timer-focus-screen[data-timer-running="true"] .focus-screen-status::before { background: var(--screen-accent); }
+#focus-screen-state { color: var(--screen-muted); font-size: .72em; }
+.focus-screen-time {
+  display: block; width: 100%; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums;
+  font-size: clamp(3.1rem, min(19cqi, 28dvh), 13rem); line-height: 1.1;
+  text-shadow: 0 4px #18110d;
+}
+.focus-screen-time > span { display: inline-block; }
+.focus-screen-cycle {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 9px; margin-top: 12px; color: var(--screen-muted); font-size: clamp(.78rem, 1.8cqi, .94rem);
+}
+#focus-cycle-count { min-width: 3ch; color: var(--screen-cream); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.focus-cycle-marks { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.focus-cycle-mark {
+  width: clamp(16px, 4cqi, 40px); height: 8px; border: 1px solid #81664d; background: #382920;
+}
+.focus-cycle-mark[data-step="done"] { border-color: var(--screen-accent); background: var(--screen-accent); }
+.focus-cycle-mark[data-step="current"] { border-color: var(--screen-accent); background: #76563d; }
+.focus-visualizer {
+  position: fixed; inset: auto 0 0; z-index: 0;
+  width: 100%; height: clamp(104px, 27dvh, 280px); pointer-events: none;
+  opacity: 0; transition: opacity var(--focus-panel-motion) var(--focus-panel-ease);
+}
+.focus-visualizer[data-visible] { opacity: 1; }
+.focus-screen-task-area {
+  grid-area: task; display: grid; place-items: center; min-width: 0; font-size: 1rem; line-height: 1.35;
+}
+.focus-screen-task-area > * { grid-area: 1 / 1; }
+.focus-screen-task {
+  display: flex; align-items: baseline; gap: 8px; max-width: 100%; min-height: 44px;
+  padding: 12px 8px; border: 0; background: transparent; text-align: start;
+}
+.focus-screen-task-label {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; padding-inline-end: 8px;
+  color: var(--screen-muted); border-inline-end: 1px solid #c19a705e; white-space: nowrap;
+}
+.focus-screen-task-label .icon { width: 14px; height: 14px; color: var(--screen-accent); }
+.focus-screen-task-title {
+  min-width: 0; color: var(--screen-accent); overflow-wrap: anywhere;
+}
+.focus-screen-task:hover .focus-screen-task-title { text-decoration: underline; text-underline-offset: 4px; }
+.focus-screen-task-feedback { display: flex; align-items: center; gap: 6px; color: #c9d6a6; }
+.focus-screen-task-feedback .icon { display: none; width: 20px; height: 20px; }
+.focus-screen-task-feedback:has(.focus-screen-task-feedback-text:not(:empty)) { min-height: 44px; }
+.focus-screen-task-feedback:has(.focus-screen-task-feedback-text:not(:empty)) .icon { display: block; }
+.focus-screen-task-empty { display: grid; align-items: center; min-height: 44px; color: var(--screen-muted); }
+.focus-screen-task-area:has(.focus-screen-task:not([hidden]), .focus-screen-task-feedback-text:not(:empty)) .focus-screen-task-empty {
+  display: none;
+}
+.focus-screen-controls {
+  display: flex; justify-content: center; align-items: center; gap: 6px; margin-top: clamp(20px, 4dvh, 38px);
+}
+.focus-screen-start {
+  min-width: 78px; border-color: var(--screen-edge); color: var(--screen-accent);
+}
+.focus-screen-controls .focus-button:disabled { opacity: .42; }
+.focus-timer-feedback { margin-top: 7px; color: #ffc4ae; font-size: .82rem; text-align: center; }
+
+.focus-panel-toggle > .icon { width: 13px; height: 13px; color: var(--screen-accent); }
+.focus-panel-toggle > .focus-panel-chevron {
+  width: 11px; height: 11px; color: var(--screen-muted); transition: transform var(--focus-motion) var(--focus-ease);
+}
+.focus-panel-toggle[aria-expanded="true"] .focus-panel-chevron { transform: rotate(180deg); }
+
+.focus-side-rail {
+  display: grid; grid-template-columns: var(--focus-task-width); align-items: center;
+  min-width: 0; min-height: 0; overflow: clip; contain: layout paint;
+}
+.focus-side-panel {
+  --focus-panel-offset: translateX(12px);
+  min-width: 0; min-height: 0; padding: 6px 4px 6px clamp(14px, 2.2vw, 30px);
+  border-inline-start: 1px solid var(--screen-divider);
+  opacity: 0; visibility: hidden; transform: var(--focus-panel-offset);
+  transition: opacity var(--focus-panel-motion) var(--focus-panel-ease),
+    transform var(--focus-panel-motion) var(--focus-panel-ease), visibility 0s var(--focus-panel-motion);
+}
+.focus-screen-main[data-panel-open] .focus-side-panel:not([inert]) {
+  opacity: 1; visibility: visible; transform: none; transition-delay: 0s;
+}
+@starting-style {
+  .focus-screen-main[data-panel-open] .focus-side-panel:not([inert]) { opacity: 0; transform: var(--focus-panel-offset); }
+}
+.focus-side-panel h3 { font-size: 1.05rem; font-weight: 400; color: var(--screen-cream); }
+.focus-tasks h3 { padding-bottom: 10px; }
+.focus-task-list {
+  margin: 0; padding: 0; max-height: min(40dvh, 330px); list-style: none;
+  overflow: auto; overscroll-behavior: contain; scrollbar-color: var(--screen-edge) transparent;
+}
+.focus-task-row {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) repeat(2, 30px); align-items: center; gap: 5px;
+  min-height: 42px; border-bottom: 1px solid var(--screen-divider);
+}
+.focus-task-check {
+  position: relative; display: grid; place-items: center; width: 30px; height: 36px; cursor: pointer;
+}
+.focus-task-check input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.focus-task-check::before, .focus-task-check .icon { grid-area: 1 / 1; pointer-events: none; }
+.focus-task-check::before { content: ""; width: 15px; height: 15px; border: 1px solid #b5997d; }
+.focus-task-check .icon { width: 11px; height: 11px; visibility: hidden; }
+.focus-task-check:has(input:checked)::before { border-color: #9eab84; background: #59644b; }
+.focus-task-check:has(input:checked) .icon { visibility: visible; }
+.focus-task-check:has(input:focus-visible)::before { outline: 2px solid #ffd99f; outline-offset: 2px; }
+.focus-task-title { padding-block: 5px; font-size: .91rem; overflow-wrap: anywhere; }
+.focus-task-row:has(input:checked) .focus-task-title { color: var(--screen-muted); text-decoration: line-through; }
+.focus-task-row:has(.focus-task-pick[aria-pressed="true"]) .focus-task-title { color: var(--screen-accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .focus-screen-task-feedback:has(.focus-screen-task-feedback-text:not(:empty)) .icon,
+  .focus-task-completing .focus-task-check .icon { animation: stamp-task .32s steps(4, end) both; }
+  .focus-screen-task-feedback[data-leaving] { animation: focus-task-feedback-out var(--focus-motion) ease-in both; }
+  @keyframes focus-task-feedback-out {
+    to { opacity: 0; transform: translateY(-4px); }
+  }
+  .focus-task-completing:has(input:checked) .focus-task-title { text-decoration: none; }
+  .focus-task-completing .focus-task-title-text {
+    background: linear-gradient(currentColor, currentColor) left 57% / 0 2px no-repeat;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone;
+    animation: strike-task .32s steps(8, end) both;
+  }
+}
+.focus-task-pick, .focus-task-delete, .focus-task-add button {
+  display: grid; place-items: center; width: 30px; height: 32px; padding: 0; border: 0;
+  background: transparent; color: var(--screen-muted);
+}
+.focus-task-pick .icon { width: 12px; height: 12px; }
+.focus-task-delete { grid-column: 4; }
+.focus-task-delete .icon { width: 15px; height: 15px; }
+.focus-task-delete:hover { color: #f3b4a6; }
+.focus-task-pick:hover, .focus-task-pick[aria-pressed="true"], .focus-task-add button:hover { color: var(--screen-accent); }
+.focus-task-empty { margin: 6px 0 12px; color: var(--screen-muted); font-size: .85rem; }
+.focus-task-add {
+  display: flex; align-items: center; gap: 6px; margin-top: 12px; border-bottom: 1px solid var(--screen-divider);
+}
+.focus-task-add:focus-within { border-color: var(--screen-accent); }
+.focus-task-add input {
+  flex: 1; min-width: 0; padding: 6px 0; border: 0; background: transparent; font-size: .9rem;
+}
+.focus-task-add input::placeholder { color: var(--screen-muted); }
+
+.focus-audio {
+  max-height: min(76dvh, 580px); overflow: auto; overscroll-behavior: contain;
+  scrollbar-color: var(--screen-edge) transparent;
+}
+.focus-audio-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+.focus-audio-title { display: grid; }
+.focus-audio-title > span {
+  grid-area: 1 / 1;
+  transition: opacity var(--focus-panel-motion) var(--focus-panel-ease),
+    transform var(--focus-panel-motion) var(--focus-panel-ease);
+}
+.focus-audio-title > span:last-child { opacity: 0; transform: translateY(4px); }
+.focus-audio[data-quiet] .focus-audio-title > span:first-child { opacity: 0; transform: translateY(-4px); }
+.focus-audio[data-quiet] .focus-audio-title > span:last-child { opacity: 1; transform: none; }
+.focus-now-playing {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--screen-muted); font-size: .8rem; letter-spacing: .04em;
+}
+.focus-music-disc {
+  --disc-reflection: color-mix(in srgb, currentColor 46%, transparent);
+  flex: none; display: grid; place-items: center; width: .875rem; height: .875rem;
+  border: 1px solid currentColor; border-radius: 50%; color: var(--screen-accent);
+  background: conic-gradient(from 18deg, var(--disc-reflection) 0 38deg,
+    transparent 38deg 190deg, var(--disc-reflection) 190deg 213deg, transparent 213deg);
+}
+.focus-music-disc::after {
+  content: ""; width: 4px; height: 4px;
+  border: 1px solid currentColor; border-radius: 50%; background: #34251c;
+}
+.focus-audio[data-music-playing] { --focus-disc-play-state: running; }
+@media (prefers-reduced-motion: no-preference) {
+  .timer-focus-screen[open]:not([data-closing]) .focus-audio[data-quiet]:not([inert]) .focus-music-disc {
+    animation: focus-disc-spin 3.2s linear infinite var(--focus-disc-play-state, paused);
+  }
+  @keyframes focus-disc-spin { to { transform: rotate(1turn); } }
+}
+.focus-sound-section { border-top: 1px solid var(--screen-divider); padding-block: 12px; margin-top: 7px; }
+.focus-sound-section h4 { margin: 0; font-size: .89rem; font-weight: 400; color: var(--screen-muted); }
+.focus-track { margin-top: 8px; line-height: 1.4; overflow-wrap: anywhere; }
+#focus-music-title { color: var(--screen-cream); }
+.focus-sound-note { color: var(--screen-muted); font-size: .81rem; line-height: 1.45; }
+.focus-music-progress {
+  appearance: none; display: block; width: 100%; height: 2px; margin: 10px 0 5px; border: 0;
+  background: var(--screen-divider); color: var(--screen-accent);
+}
+.focus-music-progress::-webkit-progress-bar { background: var(--screen-divider); }
+.focus-music-progress::-webkit-progress-value { background: var(--screen-accent); }
+.focus-music-progress::-moz-progress-bar { background: var(--screen-accent); }
+.focus-task-entry, .focus-audio-settings {
+  display: grid; grid-template-rows: 1fr; opacity: 1;
+  transition: grid-template-rows var(--focus-panel-motion) var(--focus-panel-ease),
+    opacity var(--focus-panel-motion) var(--focus-panel-ease), transform var(--focus-panel-motion) var(--focus-panel-ease);
+}
+.focus-task-entry[inert], .focus-audio-settings[inert] { grid-template-rows: 0fr; opacity: 0; transform: translateY(-5px); }
+.focus-task-entry-inner, .focus-audio-settings-inner { min-height: 0; overflow: clip; margin-inline: -3px; padding-inline: 3px; }
+.focus-music-controls { display: flex; align-items: center; gap: 5px; margin-block: 6px; }
+.focus-sound-button {
+  transition: opacity var(--focus-motion) var(--focus-ease), background-color var(--focus-motion) var(--focus-ease),
+    transform var(--focus-motion) var(--focus-ease);
+}
+.focus-sound-button.icon-button { width: 34px; height: 34px; }
+.focus-sound-button .icon { width: 14px; height: 14px; }
+.focus-sound-button:hover:not(:disabled), .focus-sound-row:hover:not(:disabled),
+.focus-sound-button[aria-pressed="true"], .focus-sound-row[aria-pressed="true"] { color: var(--screen-accent); }
+.focus-sound-button:disabled { opacity: .5; }
+.focus-visualizer-toggle { border-color: var(--screen-divider); }
+.focus-visualizer-toggle[inert] { opacity: 0; transform: translateY(-3px); }
+.focus-visualizer-toggle[aria-pressed="true"], .focus-music-play {
+  border-color: var(--screen-edge); background: #76563d35; color: var(--screen-accent);
+}
+.focus-sound-volume {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) 4ch; align-items: center; gap: 8px;
+  color: var(--screen-muted); font-size: .81rem;
+}
+.focus-sound-volume .icon { width: 14px; height: 14px; }
+.focus-sound-volume input {
+  --volume-track: linear-gradient(to right, var(--screen-accent) var(--sound-level, 0%), var(--screen-divider) var(--sound-level, 0%));
+  appearance: none; min-width: 0; width: 100%; margin: 0; background: transparent;
+}
+.focus-sound-volume input:focus-visible { outline-width: 1px; outline-offset: -1px; }
+.focus-sound-volume input::-webkit-slider-runnable-track { height: 2px; background: var(--volume-track); }
+.focus-sound-volume input::-webkit-slider-thumb {
+  appearance: none; width: 7px; height: 7px; margin-top: -2.5px; border: 0; border-radius: 50%;
+  background: var(--screen-accent);
+}
+.focus-sound-volume input::-moz-range-track { height: 2px; background: var(--volume-track); }
+.focus-sound-volume input::-moz-range-thumb {
+  width: 7px; height: 7px; border: 0; border-radius: 50%; background: var(--screen-accent);
+}
+.focus-sound-volume output { text-align: end; font-variant-numeric: tabular-nums; }
+.focus-effects { margin: 4px 0 0; padding: 0; list-style: none; }
+.focus-sound-row {
+  justify-content: flex-start; text-align: start; padding-inline-start: 0;
+  transition: color var(--focus-motion) var(--focus-ease);
+}
+.focus-sound-row::before {
+  content: ""; flex: none; width: 10px; height: 10px; margin-inline-end: 3px;
+  border: 1px solid var(--screen-edge);
+  transition: transform var(--focus-motion) var(--focus-ease), background-color var(--focus-motion),
+    border-color var(--focus-motion);
+}
+.focus-sound-row[aria-pressed="true"]::before {
+  background: var(--screen-accent); border-color: var(--screen-accent); transform: scale(.8);
+}
+.focus-sound-row:active::before { transform: scale(.55); }
+.focus-effects > li {
+  transition: background-color var(--focus-motion) var(--focus-ease);
+}
+.focus-effects > li:has(.focus-sound-row[aria-pressed="true"]) { background-color: #c19a7012; }
+.focus-effects .focus-sound-row { width: 100%; padding-inline: 7px; }
+.focus-effect-volume {
+  display: grid; grid-template-rows: 1fr; opacity: 1; transform: translateY(0);
+  transition: grid-template-rows var(--focus-motion) var(--focus-ease),
+    opacity var(--focus-motion) var(--focus-ease), transform var(--focus-motion) var(--focus-ease);
+}
+.focus-effect-volume[inert] { grid-template-rows: 0fr; opacity: 0; transform: translateY(-4px); }
+.focus-effect-volume > div { min-height: 0; overflow: clip; }
+.focus-effects .focus-sound-volume { padding: 0 9px 6px 25px; }
+.focus-timer-sound { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; padding-bottom: 0; }
+.focus-timer-sound select { min-height: 32px; background: #34251c; border-color: var(--screen-edge); font-size: .85rem; }
+.focus-timer-sound .focus-sound-button:disabled { background: #c19a7012; color: var(--screen-accent); opacity: .85; }
+
+@media (max-width: 1120px) {
+  .focus-screen-header {
+    grid-template-areas: "brand actions" "task task"; grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+@media (max-width: 760px) {
+  .focus-screen-main, .focus-screen-main[data-panel-open] {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto;
+    align-content: safe center; transition: none;
+  }
+  .focus-screen-clock { padding-block: 8px 16px; }
+  .focus-screen-time { transition: font-size var(--focus-panel-motion) var(--focus-panel-ease); }
+  .focus-screen-main[data-panel-open] .focus-screen-time { font-size: clamp(2.6rem, min(15cqi, 16dvh), 6.5rem); }
+  .focus-screen-controls { margin-top: 16px; }
+  .focus-side-rail {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; align-items: stretch;
+    transition: grid-template-rows var(--focus-panel-motion) var(--focus-panel-ease);
+  }
+  .focus-screen-main[data-panel-open] .focus-side-rail { grid-template-rows: 1fr; }
+  .focus-side-panel {
+    --focus-panel-offset: translateY(10px);
+    justify-self: center; width: min(100%, 380px); padding: 0 4px; border-inline-start: 0; overflow: clip;
+  }
+  .focus-tasks h3, .focus-audio > .focus-audio-heading { padding-top: 12px; border-block-start: 1px solid var(--screen-divider); }
+  .focus-audio { max-height: min(45dvh, 430px); overflow: auto; }
+  .focus-task-list { max-height: min(30dvh, 275px); }
+  .focus-screen-exit kbd { display: none; }
+}
+@media (max-width: 380px) {
+  .timer-dock [data-open-focus-timer] { display: none; }
+  .focus-screen-actions .focus-button { padding-inline: 6px; }
+  .focus-screen-actions .focus-screen-fullscreen { width: 30px; padding-inline: 0; }
+  .focus-panel-toggle > .focus-panel-chevron { display: none; }
+}
+@media (max-width: 350px) {
+  .focus-screen-header:has(.focus-screen-fullscreen:not([hidden])) .focus-screen-brand span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --focus-panel-motion: 0s; }
+  .timer-focus-screen { --focus-motion: 0s; transition: none; }
+  body:has(.timer-focus-screen[open]) .scene-viewport { transition: none; }
+}

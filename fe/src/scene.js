@@ -1,0 +1,1135 @@
+import { t } from './localization.js';
+import * as THREE from './vendor/three.module.min.js';
+import { canvasTexture, createCafeMap, defaultSeatId, groupAt, plane, storefrontOpenings } from './cafe-map.js';
+import { WebGLPixelRenderer } from './webgl-pixel-renderer.js';
+import { counterReflectionLayer } from './counter-mirror.js';
+import { cafeAtmosphere, homeLight, makeAtmosphere, seoulClock, seoulSolarDay } from './atmosphere.js';
+import { createStreet, createWindowFlash } from './street.js';
+import { cafeFlashStrength, cafeStorefrontShell, ceilingLamps, defaultLampAppearance, lampAppearance, room } from './cafe-lighting.js';
+import { createAvatarFrames } from './avatar-art.js';
+import { createTableDrink, createTableSetting } from './seat-props.js';
+import { fullCupMs, remainingCoffee } from './coffee-state.js';
+import { createMyRoom } from './my-room.js';
+import { riverFrameMs } from './river-view.js';
+import { projectWindowLight } from './window-sunlight.js';
+import { createCloudField } from './sky-clouds.js';
+import { createTabletopShadows } from './tabletop-shadows.js';
+
+const TAU = Math.PI * 2;
+const PIXEL_SCALE = 2;
+const MIN_ZOOM = .67;
+const MAX_ZOOM = 2.75;
+const HOME_YAW = .69;
+const HOME_ELEVATION = .615;
+const ROOM_ANIMATION_MS = 42;
+const DRINK_TURN_MS = 1120;
+const indoorNight = new THREE.Color('#0c111b');
+const indoorDay = new THREE.Color('#dfd2b9');
+const ASSETS = './assets/';
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const cafeWindowLimit = (room.halfWidth - .082) * room.widthScale;
+const cafeSunWindow = {
+  facing: 1, z: room.frontZ,
+  min: [-cafeWindowLimit, .001, room.backZ + .075],
+  max: [cafeWindowLimit, room.height, room.frontZ - .135],
+  panes: storefrontOpenings.map(pane => ({
+    ...pane, left: pane.left * room.widthScale, right: pane.right * room.widthScale, z: room.frontZ + pane.z
+  })),
+  blockers: [cafeStorefrontShell.upperWall, cafeStorefrontShell.canopy].map(({ center: [x, y, z], size: [w, h, d] }) => ({
+    center: [-x * room.widthScale, y, room.frontZ + cafeStorefrontShell.offset - z],
+    halfSize: [w * room.widthScale / 2, h / 2, d / 2]
+  }))
+};
+
+function loadImage(path) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Could not load ' + path));
+    image.src = ASSETS + path;
+  });
+}
+
+function buildCharacter(scene) {
+  const sprite = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.62, 1.62),
+    new THREE.MeshBasicMaterial({ color: '#ffffff', alphaTest: .5, side: THREE.DoubleSide, toneMapped: false })
+  );
+  sprite.rotation.order = 'YXZ';
+  scene.add(sprite);
+  return sprite;
+}
+
+function seatPicks(seats, widthScale) {
+  const chairBounds = new THREE.BoxGeometry(.73 * widthScale, 1.10, .73);
+  const benchBounds = seats.some(seat => seat.kind === 'bench') ? new THREE.BoxGeometry(.72 * widthScale, .51, .70) : null;
+  const material = new THREE.MeshBasicMaterial();
+  return seats.map(seat => {
+    const bench = seat.kind === 'bench';
+    const mesh = new THREE.Mesh(bench ? benchBounds : chairBounds, material);
+    mesh.position.set(seat.x, bench ? .41 : .57, seat.z);
+    mesh.updateMatrixWorld(true);
+    mesh.userData.seat = seat;
+    return mesh;
+  });
+}
+
+function lensGlowTexture(tone) {
+  return canvasTexture(24, 24, ctx => {
+    const rings = [
+      [.96, 250, 182, 92, .079], [.78, 255, 194, 105, .157],
+      [.61, 255, 210, 135, .255], [.46, 255, 222, 158, .385],
+      [.32, 255, 235, 185, .645], [.19, 255, 250, 223, .92]
+    ].map(([limit, r, g, b, alpha]) => {
+      const rgb = [r, g, b].map(channel => Math.round(THREE.MathUtils.lerp(channel, 255, tone)));
+      return [limit, `rgba(${rgb.join(',')},${alpha})`];
+    });
+    for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) {
+      const distance = Math.hypot(x - 11.5, y - 11.5) / 12;
+      let color;
+      for (const [limit, ring] of rings) {
+        if (distance <= limit) color = ring;
+      }
+      if (!color) continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  });
+}
+
+function buildLensGlows(scene) {
+  const group = groupAt(scene);
+  let active = defaultLampAppearance;
+  const material = new THREE.MeshBasicMaterial({ map: lensGlowTexture(active.tone), transparent: true, depthWrite: false });
+  const spots = ceilingLamps.map(lamp => {
+    const direction = new THREE.Vector3(...lamp.direction);
+    const size = lamp.power > .65 ? .41 : .33;
+    const position = new THREE.Vector3(...lamp.source).addScaledVector(direction, .051);
+    position.x *= room.widthScale;
+    direction.x *= room.widthScale;
+    direction.normalize();
+    const glow = plane(group, material, position.x, position.y, position.z, size, size);
+    glow.scale.setScalar(active.glowScale);
+    glow.renderOrder = 16;
+    return { glow, direction };
+  });
+  const view = new THREE.Vector3();
+  group.visible = false;
+  return {
+    setLampAppearance(appearance) {
+      if (appearance.tone !== active.tone) {
+        material.map.dispose();
+        material.map = lensGlowTexture(appearance.tone);
+      }
+      for (const { glow } of spots) glow.scale.setScalar(appearance.glowScale);
+      active = appearance;
+    },
+    update(camera, daylightStrength) {
+      group.visible = !!camera && active.glowStrength > 0;
+      if (!group.visible) return;
+      material.opacity = Math.min(1, (.86 + (1 - daylightStrength) * .13) * Math.sqrt(active.glowStrength));
+      for (const { glow, direction } of spots) {
+        view.subVectors(camera.position, glow.position);
+        glow.visible = view.dot(direction) > .09;
+        if (glow.visible) glow.quaternion.copy(camera.quaternion);
+      }
+    }
+  };
+}
+
+function lighting(scene) {
+  const hemisphere = new THREE.HemisphereLight('#fff8e8', '#b2a48d', 1.74);
+  const ambient = new THREE.AmbientLight('#fff8ee', .43);
+  const sun = new THREE.DirectionalLight('#fff2d8', 1.52);
+  sun.position.set(...homeLight.sun);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  Object.assign(sun.shadow.camera, { left: -9.7, right: 9.7, top: 9.7, bottom: -9.7, near: 1.0, far: 30 });
+  sun.shadow.intensity = homeLight.shadow;
+  sun.shadow.bias = -.00037;
+  sun.shadow.normalBias = .023;
+  for (const light of [hemisphere, ambient, sun]) light.layers.enable(counterReflectionLayer);
+  scene.add(hemisphere, ambient, sun);
+  return { hemisphere, ambient, sun };
+}
+
+function myRoomLight(outside, opening, lamp) {
+  const daylight = opening * outside.interiorDaylight;
+  const electric = .39 * (1 - Math.exp(-1.15 * lamp.strength));
+  const ambient = .026 + .56 * daylight + electric;
+  const warmth = electric / ambient * (1 - lamp.tone);
+  const surfaceTint = [1 + warmth * .092, 1 - warmth * .025, 1 - warmth * .19];
+  // Light the room's surfaces while keeping the laptop and other emissive materials at full exposure.
+  return {
+    ...homeLight, sun: [3.9, 6.1, -9.3], sunColor: outside.sunColor, surfaceTint,
+    direct: .86 * daylight * (.40 + .60 * outside.direct), ambient
+  };
+}
+
+function roomBounds(root) {
+  root.updateWorldMatrix(true, true);
+  const entries = [];
+  root.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    mesh.geometry.computeBoundingBox();
+    const bounds = mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+    if (bounds.isEmpty()) return;
+    const parents = [];
+    for (let node = mesh; node; node = node === root ? null : node.parent) parents.push(node);
+    entries.push({ bounds, parents });
+  });
+  return entries;
+}
+
+function highestPoint(entries, camera) {
+  const [, x, , , , y, , , , z, , , , offset] = camera.matrixWorldInverse.elements;
+  let top = -Infinity;
+  for (const { bounds: { min, max }, parents } of entries) {
+    if (parents.some(node => !node.visible)) continue;
+    top = Math.max(top, x * (x < 0 ? min.x : max.x) + y * (y < 0 ? min.y : max.y) + z * (z < 0 ? min.z : max.z) + offset);
+  }
+  return top;
+}
+
+export async function createScene(options) {
+  const [woman, man] = await Promise.all([
+    loadImage('sweetsants-woman-sprites.png'), loadImage('sweetsants-man-sprites.png')
+  ]);
+  let renderer = WebGLPixelRenderer.create(options.canvas);
+  if (!renderer) {
+    const { SoftwareRenderer } = await import('./software-renderer.js');
+    renderer = new SoftwareRenderer(options.canvas);
+  }
+  return new CafeScene(options, { woman: createAvatarFrames(woman), man: createAvatarFrames(man) }, renderer);
+}
+
+class CafeScene {
+  constructor({
+    canvas, viewport, onSeat, canSelectSeat = () => true, onSeatMarker = () => {},
+    onGuest = () => {}, onZoom, onMarker, onVisitors = () => {},
+    menuBoardButton, onMenuBoard = () => {}, onOrderMenu = () => {},
+    onSpaceGap = () => {}, onBlind = () => {}, spaceHeadroom = () => 70, seated = true, tableProp = 'none'
+  }, frames, renderer) {
+    this.canvas = canvas;
+    this.viewport = viewport;
+    this.onSeat = onSeat;
+    this.canSelectSeat = canSelectSeat;
+    this.onSeatMarker = onSeatMarker;
+    this.onGuest = onGuest;
+    this.onZoom = onZoom;
+    this.onMarker = onMarker;
+    this.onVisitors = onVisitors;
+    this.menuBoardButton = menuBoardButton;
+    this.onMenuBoard = onMenuBoard;
+    this.onOrderMenu = onOrderMenu;
+    this.onSpaceGap = onSpaceGap;
+    this.onBlind = onBlind;
+    this.spaceHeadroom = spaceHeadroom;
+    this.frames = frames;
+    this.renderer = renderer;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.world = new THREE.Scene();
+    this.world.tabletopShadows = createTabletopShadows();
+    this.interiorColor = indoorDay.clone();
+    this.lightTint = new THREE.Color();
+    this.lights = lighting(this.world);
+    this.cafe = groupAt(this.world);
+    this.map = createCafeMap(this.cafe);
+    this.mapBounds = roomBounds(this.map.root);
+    this.space = 'cafe';
+    this.myRoom = null;
+    this.lamp = defaultLampAppearance;
+    this.lensGlows = buildLensGlows(this.cafe);
+    this.windowFlash = createWindowFlash(this.cafe);
+    const clock = seoulClock();
+    this.conditions = makeAtmosphere(clock.minutes, 'clear', seoulSolarDay(clock.day, clock.dateStamp));
+    this.cafeConditions = cafeAtmosphere(this.conditions);
+    this.conditionsChanged = true;
+    this.flash = 0;
+    this.skySeed = Math.floor(Math.random() * 0x7ffffffe) + 1;
+    this.cloudField = createCloudField(this.skySeed);
+    this.sunTransmission = 1;
+    this.filteredSunlight = 1;
+    this.street = null;
+    this.seats = this.map.seats;
+    this.visitors = new Map();
+    this.spritePixels = new WeakMap();
+    this.hoverPointer = null;
+    this.previewedSeat = null;
+    this.reportPicking = false;
+    this.reportGuestFocus = null;
+    this.selection = this.seats.find(seat => seat.id === defaultSeatId);
+    this.seated = seated;
+    this.player = buildCharacter(this.world);
+
+    this.view = 'iso';
+    this.avatar = 'woman';
+    this.activity = 'idle';
+    this.drink = 'mug';
+    this.tableProp = tableProp;
+    this.coffeeAmount = { ms: fullCupMs, since: 0, until: 0 };
+    this.tableSetting = createTableSetting(this.world);
+    this.updateTableSetting();
+    this.goalYaw = this.yaw = HOME_YAW;
+    this.goalElevation = this.elevation = HOME_ELEVATION;
+    this.goalZoom = this.zoom = 1;
+    this.firstYaw = this.firstPitch = 0;
+    this.firstHeightOffset = 0;
+    this.aspect = 1;
+    this.ortho = new THREE.OrthographicCamera(-10, 10, 8, -8, .02, 100);
+    this.first = new THREE.PerspectiveCamera(65, 1, .055, 100);
+    this.first.rotation.order = 'YXZ';
+    this.frameTarget = new THREE.Vector3();
+    this.pickPoint = new THREE.Vector2();
+    this.markerPoint = new THREE.Vector3();
+    this.cast = new THREE.Raycaster();
+    this.keys = new Set();
+
+    this.cafePicks = seatPicks(this.seats, room.widthScale);
+    this.wirePointer();
+    this.resize();
+    this.resetFirst();
+    this.renderingSuspended = false;
+    this.raf = 0;
+    this.roomAnimationTimer = 0;
+    this.skyStart = this.lastTime = performance.now();
+    this.frame = this.frame.bind(this);
+    this.riverFrame = this.riverFrame.bind(this);
+    this.invalidate();
+    this.observer = new ResizeObserver(() => {
+      // Keep the last frame available while the expanded timer covers the scene.
+      if (this.renderingSuspended) return;
+      this.resize();
+      this.invalidate();
+    });
+    this.observer.observe(viewport);
+  }
+
+  resize() {
+    const w = Math.max(1, Math.round(this.viewport.clientWidth / PIXEL_SCALE));
+    const h = Math.max(1, Math.round(this.viewport.clientHeight / PIXEL_SCALE));
+    const width = w * PIXEL_SCALE;
+    const height = h * PIXEL_SCALE;
+    this.renderer.setSize(w, h, false);
+    this.canvas.style.width = width + 'px';
+    this.canvas.style.height = height + 'px';
+    this.canvas.style.marginLeft = (this.viewport.clientWidth - width) / 2 + 'px';
+    this.canvas.style.marginTop = (this.viewport.clientHeight - height) / 2 + 'px';
+    this.aspect = width / height;
+    this.first.aspect = this.aspect;
+    this.first.updateProjectionMatrix();
+  }
+
+  setView(view) {
+    if (this.view === view) return;
+    this.view = view;
+    this.keys.clear();
+    this.canvas.classList.remove('is-seat', 'is-blind', 'is-raising-blind');
+    if (view === 'first' && this.space === 'cafe' && !this.street) {
+      this.street = createStreet(this.cafe, this.frames, this.first.position, this.skySeed, this.cloudField);
+    }
+    this.applyLighting();
+    this.invalidate();
+  }
+
+  setFirstHeightOffset(offset) {
+    this.firstHeightOffset = offset;
+    if (this.view === 'first') this.invalidate();
+  }
+
+  setSpace(space, cafeSeat = defaultSeatId) {
+    if (space === this.space || (space !== 'cafe' && space !== 'my-room')) return;
+    const solo = space === 'my-room';
+    if (solo && !this.myRoom) {
+      this.myRoom = createMyRoom(this.world, this.skySeed, this.cloudField);
+      this.myRoomBounds = roomBounds(this.myRoom.root);
+      this.myRoomPicks = seatPicks(this.myRoom.seats, 1.05);
+    }
+    this.space = space;
+    this.cafe.visible = !solo;
+    if (this.myRoom) this.myRoom.root.visible = solo;
+    this.seats = solo ? this.myRoom.seats : this.map.seats;
+    this.selection = this.seats.find(seat => seat.id === cafeSeat) ?? this.seats[0];
+    this.seated = solo;
+    this.hoverPointer = null;
+    this.previewedSeat = null;
+    this.canvas.classList.remove('is-blind', 'is-raising-blind');
+    this.onBlind(solo ? this.myRoom.blind.openness : null);
+    if (!solo && this.view === 'first' && !this.street) {
+      this.street = createStreet(this.cafe, this.frames, this.first.position, this.skySeed, this.cloudField);
+    }
+    this.resetFirst();
+    this.restoreView();
+    this.updateTableSetting();
+    this.conditionsChanged = true;
+    this.invalidate();
+  }
+
+  setConditions(look) {
+    this.conditions = look;
+    this.cafeConditions = cafeAtmosphere(look);
+    this.conditionsChanged = true;
+    this.invalidate();
+  }
+
+  setCloudAmount(amount) {
+    if (this.cloudField.setClearAmount(amount)) this.invalidate();
+  }
+
+  setBlindOpenness(value) {
+    if (this.space !== 'my-room' || !Number.isFinite(value)) return;
+    const { blind } = this.myRoom;
+    const previous = blind.openness;
+    const openness = blind.setOpenness(value);
+    if (openness === previous) return;
+    this.onBlind(openness);
+    this.conditionsChanged = true;
+    this.invalidate();
+  }
+
+  toggleBlind() {
+    if (this.space === 'my-room') this.setBlindOpenness(this.myRoom.blind.openness === 1 ? 0 : 1);
+  }
+
+  setLampSettings(settings) {
+    this.lamp = lampAppearance(settings);
+    this.map.setLampAppearance(this.lamp);
+    this.lensGlows.setLampAppearance(this.lamp);
+    this.conditionsChanged = true;
+    this.invalidate();
+  }
+
+  applyLighting() {
+    const first = this.view === 'first';
+    const solo = this.space === 'my-room';
+    const outside = solo ? this.conditions : this.cafeConditions;
+    const look = solo ? myRoomLight(outside, this.myRoom.blind.openness, this.lamp) : first ? outside : {
+      ...homeLight, strength: outside.strength, direct: outside.direct, interiorDaylight: outside.interiorDaylight
+    };
+    const windowLight = solo ? this.myRoom.windowLight(outside) : projectWindowLight(outside, cafeSunWindow);
+    this.tableWindowLight = windowLight;
+    const sunPosition = windowLight ? windowLight.direction.map(axis => axis * 14) : look.sun;
+    const { sun, hemisphere, ambient } = this.lights;
+    this.conditionsChanged = false;
+    this.lightingAmbient = solo ? look.ambient : outside.ambient;
+    this.applyFlash(first && outside.weather === 'storm' ? this.flash : 0);
+    if (solo) {
+      this.lightTint.setRGB(...look.surfaceTint);
+      const spriteBrightness = Math.min(1, Math.sqrt(look.ambient) * .99 + look.direct * .06);
+      this.player.material.color.setRGB(...look.surfaceTint.map(tint => tint * spriteBrightness), THREE.SRGBColorSpace);
+    } else {
+      this.lightTint.set('#fff');
+      this.player.material.color.set('#fff');
+    }
+    hemisphere.color.set('#fff8e8').multiply(this.lightTint);
+    ambient.color.set('#fff8ee').multiply(this.lightTint);
+    sun.position.set(...sunPosition);
+    sun.color.set(windowLight?.sourceColor ?? look.sunColor);
+    this.directSun = look.direct;
+    this.directShadow = look.shadow * look.direct;
+    const shadowCamera = sun.shadow.camera;
+    const shadowExtent = solo && windowLight ? 6.2 : 9.7;
+    if (shadowCamera.right !== shadowExtent) {
+      Object.assign(shadowCamera, { left: -shadowExtent, right: shadowExtent, top: shadowExtent, bottom: -shadowExtent });
+      shadowCamera.updateProjectionMatrix();
+    }
+    const contactDaylight = solo ? outside.interiorDaylight * this.myRoom.blind.openness : look.interiorDaylight;
+    this.renderer.setLight({ ...look, sun: sunPosition, cafeWindowOnly: !solo, contactDaylight }, windowLight, sun.shadow);
+    this.setSunTransmission(this.sunTransmission);
+    this.renderer.setLampAppearance(this.lamp, !solo);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.interiorColor.copy(indoorNight).lerp(indoorDay, solo ? Math.min(1, look.ambient) : outside.interiorDaylight);
+    if (solo) {
+      this.myRoom.setConditions(outside, !reducedMotion && !document.hidden);
+      this.myRoom.setLampAppearance(this.lamp);
+      return;
+    }
+    if (first) this.street?.setLook(look);
+  }
+
+  setSunTransmission(value) {
+    this.sunTransmission = value;
+    this.lights.sun.intensity = 1.60 * this.directSun * value;
+    this.lights.sun.shadow.intensity = this.directShadow * value;
+    this.renderer.setSunTransmission(value);
+  }
+
+  applyFlash(strength) {
+    const base = this.lightingAmbient;
+    this.flash = strength;
+    this.lights.hemisphere.intensity = 1.74 * base + .59 * strength;
+    this.lights.ambient.intensity = .43 * base + .21 * strength;
+    this.renderer.setFlash?.(strength);
+  }
+
+  lookOutside() {
+    if (this.view !== 'first') return;
+    this.firstAtEntry = this.space === 'my-room';
+    const { x, z } = this.selection;
+    this.firstYaw = this.firstAtEntry ? .10 : Math.atan2(-.36 - x, z - 23.5);
+    this.firstPitch = this.firstAtEntry ? -.10 : .018;
+    this.clearKeys();
+    this.invalidate();
+  }
+
+  setAvatar(avatar, drink = this.drink) {
+    this.avatar = avatar;
+    this.drink = drink;
+    this.updateTableSetting();
+    this.invalidate();
+  }
+
+  paintAvatarPreview(canvas, pose, avatar = this.avatar, angle = 1) {
+    const context = canvas.getContext('2d');
+    const image = this.frames[avatar](pose, angle).image;
+    context.imageSmoothingEnabled = false;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0);
+  }
+
+  updateTableSetting() {
+    this.drinkTurn = null;
+    this.tableSetting.update(this.selection, { cup: this.drink, prop: this.tableProp }, this.seated);
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  stirDrink() {
+    const { model } = this.tableSetting.drink;
+    if (reducedMotion || !model.visible || this.drinkTurn) return;
+    this.drinkTurn = { at: performance.now(), angle: model.rotation.y };
+    this.invalidate();
+  }
+
+  updateDrinkTurn(now) {
+    if (!this.drinkTurn) return 0;
+    const { at, angle } = this.drinkTurn;
+    const progress = Math.max(0, (now - at) / DRINK_TURN_MS);
+    const { model } = this.tableSetting.drink;
+    this.renderer.shadowMap.needsUpdate = true;
+    if (progress >= 1) {
+      model.rotation.y = angle;
+      this.drinkTurn = null;
+      return 0;
+    }
+    model.rotation.y = angle + TAU * THREE.MathUtils.smootherstep(progress, 0, 1);
+    return Math.sin(Math.PI * progress);
+  }
+
+  setSeated(seated) {
+    if (this.seated === seated) return;
+    this.seated = seated;
+    if (seated) this.resetFirst();
+    this.updateTableSetting();
+    this.invalidate();
+  }
+
+  setCoffeeAmount(sample) {
+    this.coffeeAmount = sample;
+    this.invalidate();
+  }
+
+  setVisitors(members, serverTime) {
+    const offset = Number.isFinite(serverTime) ? Date.now() - serverTime : 0;
+    const current = new Set();
+    for (const member of members) {
+      const seat = this.map.seats.find(item => item.id === member.seat);
+      if (!seat || !this.frames[member.avatar]) continue;
+      const existing = this.visitors.get(member.id);
+      const sprite = existing?.sprite ?? buildCharacter(this.cafe);
+      const coffee = existing?.coffee ?? createTableDrink(this.cafe);
+      if (seat !== existing?.seat || member.drink !== existing?.drink) this.renderer.shadowMap.needsUpdate = true;
+      sprite.userData.guest = member.id;
+      const amount = {
+        ms: Number.isFinite(member.drinkMs) ? member.drinkMs : fullCupMs,
+        since: member.drinkAt + offset,
+        until: member.drinkUntil + offset
+      };
+      if (!Number.isFinite(amount.since) || !Number.isFinite(amount.until)) amount.since = amount.until = 0;
+      this.visitors.set(member.id, { ...member, seat, sprite, coffee, amount });
+      current.add(member.id);
+    }
+    for (const [id, { sprite, coffee }] of this.visitors) {
+      if (current.has(id)) continue;
+      sprite.removeFromParent();
+      sprite.geometry.dispose();
+      sprite.material.dispose();
+      coffee.dispose();
+      this.renderer.shadowMap.needsUpdate = true;
+      this.visitors.delete(id);
+    }
+    this.invalidate();
+  }
+
+  setReportPicking(active) {
+    this.reportPicking = active;
+    this.reportGuestFocus = null;
+    this.hoverPointer = null;
+    this.invalidate();
+  }
+
+  setReportGuestFocus(id) {
+    if (!this.reportPicking || this.reportGuestFocus === id) return;
+    this.reportGuestFocus = id;
+    this.invalidate();
+  }
+
+  previewSeat(seat) {
+    if (this.previewedSeat === seat) return;
+    this.previewedSeat = seat;
+    this.invalidate();
+  }
+
+  setActivity(activity) {
+    if (this.activity === activity) return;
+    this.activity = activity;
+    this.updateTableSetting();
+    this.invalidate();
+  }
+
+  setSeat(id) {
+    const seat = this.seats.find(item => item.id === id);
+    if (!seat || seat === this.selection) return;
+    this.selection = seat;
+    this.updateTableSetting();
+    this.resetFirst();
+    this.invalidate();
+  }
+
+  restoreView() {
+    this.clearKeys();
+    if (this.view === 'iso') {
+      this.goalYaw = this.yaw = HOME_YAW;
+      this.goalElevation = this.elevation = HOME_ELEVATION;
+      this.goalZoom = this.zoom = 1;
+      this.onZoom(1, MIN_ZOOM, MAX_ZOOM);
+    } else {
+      this.resetFirst();
+    }
+    this.invalidate();
+  }
+
+  zoomBy(factor) {
+    if (this.view !== 'iso') return;
+    this.goalZoom = THREE.MathUtils.clamp(this.goalZoom * factor, MIN_ZOOM, MAX_ZOOM);
+    this.onZoom(this.goalZoom, MIN_ZOOM, MAX_ZOOM);
+    this.invalidate();
+  }
+
+  setKey(code, held) {
+    if (held) {
+      if (this.keys.has(code)) return;
+      this.keys.add(code);
+      this.lastTime = performance.now();
+    } else {
+      this.keys.delete(code);
+    }
+    this.invalidate();
+  }
+
+  clearKeys() {
+    this.keys.clear();
+  }
+
+  resetFirst() {
+    const { x, z, height, heading, tabletop } = this.selection;
+    this.firstAtEntry = false;
+    if (this.space === 'cafe') {
+      const dx = tabletop.x - x;
+      const dz = tabletop.z - z;
+      const eyeY = height + .85 + this.firstHeightOffset;
+      this.firstYaw = Math.atan2(dx, -dz);
+      this.firstPitch = Math.atan2(tabletop.y + .18 - eyeY, Math.hypot(dx, dz));
+      return;
+    }
+    const atBalcony = this.selection === this.myRoom?.balconySeat;
+    this.firstYaw = atBalcony ? .16 : Math.PI - heading;
+    this.firstPitch = atBalcony ? -.105 : .015;
+  }
+
+  adjustLook(dx, dy) {
+    if (this.view === 'iso') {
+      this.goalYaw -= dx * .0076;
+      this.goalElevation = THREE.MathUtils.clamp(this.goalElevation + dy * .0048, .24, 1.23);
+    } else {
+      this.firstYaw += dx * .0043;
+      this.firstPitch = THREE.MathUtils.clamp(this.firstPitch - dy * .0043, -1.31, 1.31);
+    }
+    this.invalidate();
+  }
+
+  useKeys(dt) {
+    const arrowX = Number(this.keys.has('ArrowRight')) - Number(this.keys.has('ArrowLeft'));
+    const arrowY = Number(this.keys.has('ArrowDown')) - Number(this.keys.has('ArrowUp'));
+    if (arrowX || arrowY) this.adjustLook(arrowX * dt * 176, arrowY * dt * 151);
+  }
+
+  pointerRay(event, inside = true) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    if (inside && (event.clientX < rect.left || event.clientY < rect.top || event.clientX > rect.right || event.clientY > rect.bottom)) return null;
+    this.pickPoint.set((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
+    const camera = this.view === 'iso' ? this.ortho : this.first;
+    camera.updateMatrixWorld();
+    this.cast.setFromCamera(this.pickPoint, camera);
+    return this.cast.ray;
+  }
+
+  roomBlocksPick(distance, props = []) {
+    // Use the visible room geometry so cutaway walls never block a click.
+    const blockers = [];
+    const collect = mesh => {
+      if (mesh.isMesh && !mesh.material.transparent && !mesh.material.alphaTest) blockers.push(mesh);
+    };
+    const roomRoot = this.space === 'my-room' ? this.myRoom.root : this.map.root;
+    roomRoot.traverseVisible(collect);
+    for (const model of props) model.traverseVisible(collect);
+    const far = this.cast.far;
+    this.cast.far = distance;
+    const blocked = this.cast.intersectObjects(blockers, false).length > 0;
+    this.cast.far = far;
+    return blocked;
+  }
+
+  menuBoardHit() {
+    const hit = this.cast.intersectObject(this.map.menuBoard.mesh, false)[0];
+    return Boolean(hit && !this.roomBlocksPick(hit.distance - .04));
+  }
+
+  spriteHitIsOpaque({ object, uv }) {
+    const image = object.material.map?.image;
+    if (!image || !uv) return false;
+    let pixels = this.spritePixels.get(image);
+    if (!pixels) {
+      pixels = image.getContext('2d').getImageData(0, 0, image.width, image.height).data;
+      this.spritePixels.set(image, pixels);
+    }
+    const x = Math.min(image.width - 1, Math.max(0, Math.floor(uv.x * image.width)));
+    const y = Math.min(image.height - 1, Math.max(0, Math.floor((1 - uv.y) * image.height)));
+    return pixels[(y * image.width + x) * 4 + 3] >= 128;
+  }
+
+  ownDrinkDistance() {
+    const { drink, models } = this.tableSetting;
+    const distance = drink.hitDistance(this.cast);
+    if (distance === Infinity) return distance;
+    if (this.roomBlocksPick(distance - .004, models.filter(model => model !== drink.model))) return Infinity;
+    if (this.player.visible) {
+      this.player.updateWorldMatrix(true, false);
+      const hits = this.cast.intersectObject(this.player, false);
+      if (hits.some(hit => hit.distance < distance && this.spriteHitIsOpaque(hit))) return Infinity;
+    }
+    return distance;
+  }
+
+  pick(event) {
+    const ray = this.pointerRay(event);
+    if (!ray) return null;
+    const drinkDistance = this.reportPicking ? Infinity : this.ownDrinkDistance();
+    if (this.space === 'my-room') {
+      if (drinkDistance < Infinity) return { drink: true };
+      const blindY = this.myRoom.blind.hit(ray);
+      if (blindY !== null) return { blindY };
+      const candidates = this.myRoomPicks.filter(mesh => mesh.userData.seat !== this.selection);
+      const hit = this.cast.intersectObjects(candidates, false)[0];
+      if (hit && this.myRoom.seatVisible(ray, hit.distance, this.view === 'first')) {
+        const seat = hit.object.userData.seat;
+        return this.canSelectSeat(seat) ? { seat } : null;
+      }
+      if (this.canSelectSeat(this.myRoom.balconySeat) && this.myRoom.entranceHit(ray)) {
+        return { seat: this.myRoom.balconySeat };
+      }
+      return null;
+    }
+    const sprites = [...this.visitors.values()].map(visitor => visitor.sprite).filter(sprite => sprite.visible);
+    for (const sprite of sprites) sprite.updateWorldMatrix(true, false);
+    for (const hit of this.cast.intersectObjects(sprites, false)) {
+      if (hit.distance >= drinkDistance) break;
+      if (this.spriteHitIsOpaque(hit)) return { guest: hit.object.userData.guest };
+    }
+    if (drinkDistance < Infinity) return { drink: true };
+    if (this.reportPicking) return null;
+    if (this.menuBoardHit()) return { menuBoard: true };
+    // The active chair surrounds the first-person camera; ignore its pick volume.
+    const candidates = this.view === 'first'
+      ? this.cafePicks.filter(mesh => mesh.userData.seat.id !== this.selection.id)
+      : this.cafePicks;
+    const seat = this.cast.intersectObjects(candidates, false)[0]?.object.userData.seat;
+    return seat && this.canSelectSeat(seat) ? { seat } : null;
+  }
+
+  wirePointer() {
+    const pressed = new Map();
+    let drag;
+    let pinch;
+    const hover = event => {
+      if (event.pointerType !== 'mouse' || pressed.size) return;
+      this.hoverPointer = { clientX: event.clientX, clientY: event.clientY };
+      this.invalidate();
+    };
+    const clearHover = () => {
+      if (!this.hoverPointer) return;
+      this.hoverPointer = null;
+      this.invalidate();
+    };
+    this.canvas.addEventListener('pointerenter', hover);
+    this.canvas.addEventListener('pointerleave', event => {
+      if (event.relatedTarget !== this.menuBoardButton) clearHover();
+    });
+    this.menuBoardButton?.addEventListener('pointerleave', clearHover);
+    window.addEventListener('blur', clearHover);
+    this.canvas.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || drag?.blind) return;
+      clearHover();
+      this.canvas.focus({ preventScroll: true });
+      this.canvas.setPointerCapture(event.pointerId);
+      pressed.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pressed.size === 1) {
+        const blindY = this.space === 'my-room' ? this.pick(event)?.blindY : undefined;
+        const blind = blindY == null ? null : { y: blindY, start: this.myRoom.blind.openness, view: this.view };
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, blind };
+        if (blind) this.canvas.classList.add('is-raising-blind');
+      } else if (pressed.size === 2 && this.view === 'iso') {
+        const [a, b] = [...pressed.values()];
+        pinch = Math.hypot(a.x - b.x, a.y - b.y);
+        drag = null;
+      }
+    });
+    this.canvas.addEventListener('pointermove', event => {
+      if (pressed.has(event.pointerId)) pressed.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinch && pressed.size === 2) {
+        const [a, b] = [...pressed.values()];
+        const distance = Math.hypot(a.x - b.x, a.y - b.y);
+        if (distance > 12) {
+          this.zoomBy(distance / pinch);
+          pinch = distance;
+        }
+      } else if (drag?.id === event.pointerId) {
+        const dx = event.clientX - drag.x;
+        const dy = event.clientY - drag.y;
+        if (drag.moved || Math.hypot(dx, dy) >= 3) {
+          drag.moved = true;
+          if (drag.blind) {
+            if (this.space !== 'my-room' || this.view !== drag.blind.view) return;
+            const ray = this.pointerRay(event, false);
+            const { blind } = this.myRoom;
+            const point = ray && blind.project(ray);
+            if (point) this.setBlindOpenness(drag.blind.start + (point.y - drag.blind.y) / blind.travel);
+          } else {
+            drag.x = event.clientX;
+            drag.y = event.clientY;
+            this.canvas.classList.add('is-dragging');
+            this.adjustLook(dx, dy);
+          }
+        }
+      } else hover(event);
+    });
+    const end = event => {
+      pressed.delete(event.pointerId);
+      if (drag?.id === event.pointerId) {
+        if (event.type === 'pointerup' && !drag.moved) {
+          if (drag.blind && this.view === drag.blind.view) this.toggleBlind();
+          else {
+            const target = this.pick(event);
+            if (target?.drink) this.stirDrink();
+            else if (target?.guest) this.onGuest(target.guest);
+            else if (target?.menuBoard) this.onOrderMenu();
+            else this.onSeat(target?.seat ?? null);
+          }
+        }
+        drag = null;
+      }
+      if (pressed.size < 2) pinch = null;
+      if (pressed.size === 0) this.canvas.classList.remove('is-dragging', 'is-raising-blind');
+      if (event.type === 'pointerup' && event.pointerType === 'mouse' &&
+          document.elementFromPoint(event.clientX, event.clientY) === this.canvas) hover(event);
+    };
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      this.canvas.addEventListener(event, end);
+    }
+    this.canvas.addEventListener('wheel', event => {
+      if (this.view !== 'iso' || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      if (drag?.blind) return;
+      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1;
+      const delta = THREE.MathUtils.clamp(event.deltaY * units, -220, 220);
+      this.zoomBy(Math.exp(-delta * .00235));
+    }, { passive: false });
+    this.renderer.context?.canvas.addEventListener('webglcontextrestored', () => {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.invalidate();
+    });
+  }
+
+  drawCharacter(sprite, seat, avatar, pose) {
+    const { x, z, heading, height } = seat;
+    const cameraAngle = this.view === 'iso'
+      ? this.yaw
+      : Math.atan2(this.selection.x - x, this.selection.z - z);
+    const sector = Math.round((heading - cameraAngle) / (TAU / 8));
+    const angle = (sector % 8 + 8) % 8;
+    const tilt = this.view === 'iso' ? -.47 * this.elevation : 0;
+    sprite.position.set(x, .81 * Math.cos(tilt) + height - .39, z);
+    sprite.rotation.set(tilt, cameraAngle, 0);
+    const texture = this.frames[avatar](pose, angle);
+    if (!sprite.material.map) sprite.material.needsUpdate = true;
+    sprite.material.map = texture;
+  }
+
+  layoutIso() {
+    const solo = this.space === 'my-room';
+    const horizontal = Math.cos(this.elevation) * 23;
+    const targetY = (solo ? 1.69 : 1.80) - THREE.MathUtils.clamp((this.zoom - 1) * .66, 0, .62);
+    const targetZ = solo ? -.58 : (room.frontZ + room.backZ) / 2 - .04;
+    this.frameTarget.set(0, targetY, targetZ);
+    this.ortho.position.set(
+      Math.sin(this.yaw) * horizontal, targetY + Math.sin(this.elevation) * 23,
+      Math.cos(this.yaw) * horizontal + targetZ
+    );
+    this.ortho.lookAt(this.frameTarget);
+    this.ortho.updateMatrixWorld();
+    const tallView = THREE.MathUtils.clamp((1.2 - this.aspect) * 2.3, 0, 1.4);
+    const modelTop = highestPoint(solo ? this.myRoomBounds : this.mapBounds, this.ortho);
+    const viewHeight = Math.max(1, this.viewport.clientHeight);
+    const headroom = Math.min(this.spaceHeadroom(), viewHeight * .23);
+    const fitHeight = modelTop / (1 - 2 * headroom / viewHeight);
+    const halfHeight = Math.max(solo ? 5.06 + tallView * .48 : 7.28 + tallView,
+      (solo ? 5.35 : 9.70) / this.aspect, fitHeight);
+    this.ortho.left = -halfHeight * this.aspect;
+    this.ortho.right = halfHeight * this.aspect;
+    this.ortho.top = halfHeight;
+    this.ortho.bottom = -halfHeight;
+    this.ortho.zoom = this.zoom;
+    this.ortho.updateProjectionMatrix();
+    this.onSpaceGap((1 - modelTop * this.zoom / halfHeight) * viewHeight / 2);
+  }
+
+  layoutFirst() {
+    const solo = this.space === 'my-room';
+    const far = solo ? 570 : 217;
+    const atBalcony = solo && this.selection === this.myRoom.balconySeat;
+    const zoom = atBalcony ? THREE.MathUtils.clamp(this.aspect / 1.36, .53, .80) : 1;
+    if (this.first.far !== far || this.first.zoom !== zoom) {
+      this.first.far = far;
+      this.first.zoom = zoom;
+      this.first.updateProjectionMatrix();
+    }
+    const { x, z, height } = this.selection;
+    const eye = this.firstAtEntry && solo ? this.myRoom.entryEye
+      : atBalcony ? this.myRoom.balconyView : { x, y: height + .85, z };
+    this.first.position.set(eye.x, eye.y + this.firstHeightOffset, eye.z);
+    this.first.rotation.set(this.firstPitch, -this.firstYaw, 0, 'YXZ');
+    this.first.updateMatrixWorld();
+  }
+
+  speakerDistance() {
+    let speaker = this.map.speaker;
+    if (this.space === 'my-room') {
+      const { tabletop } = this.myRoom.seats[0];
+      speaker = { x: tabletop.x, y: tabletop.y + .2, z: tabletop.z };
+    }
+    const { x, z, height } = this.selection;
+    const eye = this.view === 'first' ? this.first.position : { x, y: height + .85, z };
+    return Math.hypot(eye.x - speaker.x, eye.y - speaker.y, eye.z - speaker.z);
+  }
+
+  drawVisitors() {
+    const occupied = new Set(this.seated ? [this.selection.id] : []);
+    for (const visitor of this.visitors.values()) {
+      const { seat, sprite, avatar, activity, drink, coffee } = visitor;
+      sprite.visible = !occupied.has(seat.id);
+      coffee.update(seat, drink, sprite.visible);
+      if (!sprite.visible) continue;
+      occupied.add(seat.id);
+      this.drawCharacter(sprite, seat, avatar, activity);
+    }
+  }
+
+  updateCoffee(camera, time, motion, cafe, stir) {
+    const now = Date.now();
+    let animated = false;
+    let draining = false;
+    const update = (coffee, sample, mix = 0) => {
+      if (!coffee.animate(sample, now, time, camera, motion, mix)) return;
+      animated = true;
+      if (sample.until > now && remainingCoffee(sample, now) > 0) draining = true;
+    };
+    update(this.tableSetting.drink, this.coffeeAmount, stir);
+    if (cafe) {
+      for (const { coffee, amount } of this.visitors.values()) update(coffee, amount);
+    }
+    return { animated, draining };
+  }
+
+  projectMarkers(camera) {
+    const target = this.hoverPointer ? this.pick(this.hoverPointer) : null;
+    const blind = target?.blindY != null;
+    this.canvas.classList.toggle('is-seat', Boolean(target) && !blind);
+    this.canvas.classList.toggle('is-blind', Boolean(blind));
+    const tooltip = blind ? t('블라인드를 위아래로 끌기') : target?.drink ? t('컵 섞기') : '';
+    if (this.canvas.title !== tooltip) this.canvas.title = tooltip;
+    const board = this.map.menuBoard;
+    const menu = target?.menuBoard ? this.markerPoint.copy(board.anchor).project(camera) : null;
+    const menuVisible = menu && menu.z >= -1 && menu.z <= 1;
+    this.onMenuBoard(menuVisible ? menu : null);
+    const menuOutline = menuVisible && !this.menuBoardButton?.hidden ? { slot: board.slot, bounds: board.mesh } : undefined;
+    const hovered = target?.guest ?? this.reportGuestFocus;
+    const markers = [];
+    let outlined;
+    for (const { id, nickname, sprite } of this.visitors.values()) {
+      if (!sprite.visible) continue;
+      if (this.reportPicking && id === hovered) outlined = sprite;
+      this.markerPoint.copy(sprite.position);
+      this.markerPoint.y += .92;
+      this.markerPoint.project(camera);
+      const { x, y, z } = this.markerPoint;
+      markers.push({ id, nickname, point: z >= -1 && z <= 1 ? { x, y } : null });
+    }
+    this.onVisitors(markers, hovered);
+    const seat = this.reportPicking ? null : this.previewedSeat ?? (!blind ? target?.seat : null);
+    if (!seat || !this.canSelectSeat(seat)) {
+      this.onSeatMarker(null);
+      return { outlined, modelOutline: menuOutline };
+    }
+    const index = this.seats.indexOf(seat);
+    const picks = this.space === 'cafe' ? this.cafePicks : this.myRoomPicks;
+    const desk = this.space === 'my-room' && seat !== this.myRoom.balconySeat;
+    const y = seat.kind === 'bench' ? .67 : desk ? 1.49 : 1.16;
+    const point = this.markerPoint.set(seat.x, y, seat.z).project(camera);
+    this.onSeatMarker(seat, point.z >= -1 && point.z <= 1 ? point : null, seat === this.previewedSeat);
+    return { outlined, modelOutline: menuOutline ?? { slot: index + 1, bounds: picks[index] } };
+  }
+
+  riverFrame(now) {
+    if (document.hidden) {
+      this.raf = 0;
+      return;
+    }
+    // Keep the panorama on its own cadence while the camera is still.
+    if (Math.floor(now / riverFrameMs) === Math.floor(this.lastTime / riverFrameMs)) {
+      this.raf = requestAnimationFrame(this.riverFrame);
+      return;
+    }
+    this.frame(now);
+  }
+
+  frame(now) {
+    this.raf = 0;
+    const elapsed = (now - this.lastTime) / 1000;
+    const dt = Math.max(.001, Math.min(elapsed, .075));
+    this.lastTime = now;
+    if (this.keys.size) this.useKeys(dt);
+    const smoothing = reducedMotion ? 1 : 1 - Math.exp(-18.5 * dt);
+    const delta = Math.max(Math.abs(this.goalYaw - this.yaw), Math.abs(this.goalElevation - this.elevation), Math.abs(this.goalZoom - this.zoom));
+    const settled = delta < .0007;
+    this.yaw = settled ? this.goalYaw : THREE.MathUtils.lerp(this.yaw, this.goalYaw, smoothing);
+    this.elevation = settled ? this.goalElevation : THREE.MathUtils.lerp(this.elevation, this.goalElevation, smoothing);
+    this.zoom = settled ? this.goalZoom : THREE.MathUtils.lerp(this.zoom, this.goalZoom, smoothing);
+
+    const isFirst = this.view === 'first';
+    const cafe = this.space === 'cafe';
+    const atBalcony = !cafe && this.selection === this.myRoom.balconySeat;
+    const canAnimate = !reducedMotion && !document.hidden;
+    const time = canAnimate ? now : 710;
+    const step = canAnimate ? Math.max(0, Math.min(elapsed, .20)) : 0;
+    const skySeconds = canAnimate ? Math.max(0, (now - this.skyStart) / 1000) : 0;
+    const sunlight = this.cloudField.sunlight(cafe ? this.cafeConditions : this.conditions, skySeconds);
+    this.filteredSunlight = this.conditionsChanged || !canAnimate ? sunlight
+      : THREE.MathUtils.lerp(this.filteredSunlight, sunlight, 1 - Math.exp(-step / .18));
+    const transmission = Math.round(72 * this.filteredSunlight) / 72;
+    if (this.conditionsChanged) {
+      this.sunTransmission = transmission;
+      this.applyLighting();
+    } else if (transmission !== this.sunTransmission) this.setSunTransmission(transmission);
+    if (isFirst) this.layoutFirst();
+    let riverVisible = false;
+    if (cafe) this.map.updateView(isFirst, this.yaw, this.zoom);
+    else riverVisible = this.myRoom.updateView(isFirst ? this.first : null, this.yaw, atBalcony);
+    this.world.background = isFirst ? this.interiorColor : null;
+    const exteriorVisible = cafe && isFirst && Math.cos(this.firstYaw) < .83;
+    this.street?.setVisible(exteriorVisible);
+    const advanceStreet = cafe && isFirst && (exteriorVisible || this.conditions.weather === 'storm');
+    if (cafe) {
+      const strike = advanceStreet ? this.street.animate(step, skySeconds, transmission) : null;
+      const flash = cafeFlashStrength(strike);
+      this.windowFlash.setFlash(strike, flash);
+      if (flash !== this.flash) this.applyFlash(flash);
+      this.drawVisitors();
+    }
+    const stir = this.updateDrinkTurn(now);
+    const tabletopModels = [...this.tableSetting.models];
+    if (cafe) {
+      for (const { coffee } of this.visitors.values()) tabletopModels.push(coffee.model);
+    } else {
+      tabletopModels.push(...this.myRoom.tabletopModels);
+    }
+    this.world.tabletopShadows.update(tabletopModels, this.tableWindowLight, this.sunTransmission,
+      this.lamp, cafe ? null : this.myRoom.tabletopLights);
+    this.player.visible = this.seated && !isFirst;
+    let animatedRoom = false;
+    let coffee;
+    if (isFirst) {
+      this.onSpaceGap(null);
+      this.lensGlows.update(cafe ? this.first : null, this.conditions.strength);
+      this.onMarker(null);
+      if (!cafe) {
+        const { active, strike, doorMoved } = this.myRoom.animate(time, this.first, step, skySeconds, transmission);
+        if (doorMoved) this.renderer.shadowMap.needsUpdate = true;
+        const flash = cafeFlashStrength(strike) * (atBalcony ? 1 : this.myRoom.blind.openness);
+        if (flash !== this.flash) this.applyFlash(flash);
+        animatedRoom = active;
+      }
+      coffee = this.updateCoffee(this.first, time, canAnimate, cafe, stir);
+      const { outlined, modelOutline } = this.projectMarkers(this.first);
+      this.renderer.render(this.world, this.first, outlined, modelOutline);
+    } else {
+      const { x, z, height } = this.selection;
+      this.lensGlows.update(null);
+      if (this.seated) this.drawCharacter(this.player, this.selection, this.avatar, this.activity);
+      this.layoutIso();
+      if (!cafe) {
+        const { active, doorMoved } = this.myRoom.animate(time, this.ortho, 0, skySeconds, transmission);
+        if (doorMoved) this.renderer.shadowMap.needsUpdate = true;
+        animatedRoom = active;
+      }
+      coffee = this.updateCoffee(this.ortho, time, canAnimate, cafe, stir);
+      const { outlined, modelOutline } = this.projectMarkers(this.ortho);
+      this.renderer.render(this.world, this.ortho, outlined, modelOutline);
+      this.markerPoint.set(x, cafe ? 1.90 : height + 1.31, z).project(this.ortho);
+      this.onMarker(this.seated ? { x: this.markerPoint.x, y: this.markerPoint.y } : null);
+    }
+    if (!settled || this.keys.size || (canAnimate && (advanceStreet || this.drinkTurn))) this.invalidate();
+    else if (canAnimate && riverVisible) this.raf = requestAnimationFrame(this.riverFrame);
+    else if ((canAnimate && (animatedRoom || coffee.animated || this.conditions.sunOpacity > .012)) || (!document.hidden && coffee.draining)) {
+      const interval = animatedRoom ? ROOM_ANIMATION_MS : coffee.animated ? 68 : 140;
+      const period = !canAnimate ? 2500 : this.renderer instanceof WebGLPixelRenderer ? interval : 2 * interval;
+      this.roomAnimationTimer = setTimeout(() => {
+        this.roomAnimationTimer = 0;
+        if (!document.hidden) this.invalidate();
+      }, Math.max(12, period - (performance.now() - now)));
+    }
+  }
+
+  setRenderingSuspended(suspended) {
+    if (this.renderingSuspended === suspended) return;
+    this.renderingSuspended = suspended;
+    if (suspended) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+      clearTimeout(this.roomAnimationTimer);
+      this.roomAnimationTimer = 0;
+      return;
+    }
+    this.resize();
+    this.lastTime = performance.now();
+    this.invalidate();
+  }
+
+  invalidate() {
+    if (this.renderingSuspended) return;
+    if (this.roomAnimationTimer) {
+      clearTimeout(this.roomAnimationTimer);
+      this.roomAnimationTimer = 0;
+    }
+    if (!this.raf) this.raf = requestAnimationFrame(this.frame);
+  }
+}
