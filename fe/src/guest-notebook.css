@@ -20,7 +20,6 @@
   scrollbar-color: #ac855e #f4e3c2;
 }
 #guest-notebook .guest-paper { container: profile-paper / inline-size; }
-.guest-overview { --profile-stat-columns: 2; }
 .guest-focus-note { margin-top: 7px; color: var(--muted); font-size: .75rem; }
 .guest-task-lists > section + section { margin-top: 9px; }
 .guest-binding {
