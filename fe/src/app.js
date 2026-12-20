@@ -20,8 +20,8 @@ import { attachInquiry } from './inquiry.js';
 import { coffeeMenu, validCoffee } from './coffee-menu.js';
 import { attachVisit, readNickname } from './visit.js';
 import { initializeLanguage, onLanguageChange, seatLabel, setAttribute, setText, t } from './localization.js';
-import { api, isApiMissing } from './api.js';
-import { guestProfile, guestSettings, profileRequest, readGuest } from './guest-api.js';
+import { isApiMissing } from './api.js';
+import { guestProfile, profileRequest, readGuest, submitGuestProfile } from './guest-api.js';
 import { canLinkSocialAccount, clearSocialFlow, readSocialResult, rememberSocialAccount,
   requireSocialLink, signupWithSocialAccount, startSocialAuth } from './social-auth.js';
 import { createStompClient } from './stomp.js';
@@ -418,6 +418,7 @@ async function saveProfile(changes) {
   if (preview) return Object.assign(session, changes);
   const starting = !guest;
   const request = profileRequest(starting ? { order: session.order, ...changes } : changes);
+  let submitted = request;
   if (starting && socialSignup) {
     try { await signupWithSocialAccount(socialSignup, request); }
     catch (error) {
@@ -431,25 +432,22 @@ async function saveProfile(changes) {
     rememberSocialAccount(guest.userId);
     clearSocialFlow();
     socialSignup = null;
-  } else if (starting) {
-    // Re-check the cookie before issuing another signup after a lost response.
-    let existing;
-    try { existing = await readGuest(); } catch (error) { if (error.status !== 401) throw error; }
-    if (existing) {
-      const saved = await guestSettings('profile', request);
-      guest = { ...existing, guestProfile: saved };
-    } else {
-      await api('/guests/signup', { method: 'POST', body: request });
-      guest = await readGuest();
+  } else {
+    let existing = guest;
+    if (starting) {
+      // Re-check the cookie before issuing another signup after a lost response.
+      try { existing = await readGuest(); } catch (error) { if (error.status !== 401) throw error; }
     }
-  } else if (Object.values(request).some(value => value !== undefined)) {
-    guest.guestProfile = await guestSettings('profile', request);
+    const result = await submitGuestProfile(request, { signup: !existing });
+    submitted = result.submitted;
+    if (starting) guest = existing ?? await readGuest();
+    if (existing && result.profile) existing.guestProfile = result.profile;
   }
   const server = guestProfile(guest.guestProfile);
   profileOverrides ??= { userId: guest.userId };
   for (const [field, apiKey] of [['nickname', 'nickname'], ['order', 'drinkType']]) {
     if (Object.hasOwn(changes, field)) {
-      profileOverrides[field] = request[apiKey] === undefined ? { value: changes[field], server: server[field] } : undefined;
+      profileOverrides[field] = submitted[apiKey] === undefined ? { value: changes[field], server: server[field] } : undefined;
       session[field] = profileOverrides[field]?.value ?? server[field];
     }
   }
