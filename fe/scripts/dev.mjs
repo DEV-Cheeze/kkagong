@@ -92,6 +92,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(308, { Location: '/admin/' }).end();
     return;
   }
+  if (/^\/auth\/social\/(google|kakao)$/.test(pathname)) pathname += '/';
 
   const file = resolve(root, '.' + pathname + (pathname.endsWith('/') ? 'index.html' : ''));
   const pathFromRoot = relative(root, file);
