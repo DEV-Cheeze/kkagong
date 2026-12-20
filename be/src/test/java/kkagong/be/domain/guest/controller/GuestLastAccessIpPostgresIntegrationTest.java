@@ -65,6 +65,7 @@ import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -141,6 +142,8 @@ class GuestLastAccessIpPostgresIntegrationTest {
       {"reason":"  %s  "}
       """.formatted(REVEAL_REASON);
   private static final String COOKIE_NAME = "guestId";
+  private static final String LEGACY_NICKNAME = "V40 이전 게스트";
+  private static final String LEGACY_TOKEN = "a".repeat(64);
   private static final String IPV4 = "192.0.2.17";
   private static final String IPV6 = "2001:db8::17";
   private static final String TRUSTED_IPV4_PROXY = "198.51.100.10";
@@ -205,6 +208,8 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
+    // 기존 가입 데이터를 V38·V39로 이관한 상태에서 앱을 시작해 V40으로 업그레이드한다.
+    prepareLegacyGuestBeforeV40();
     registry.add("spring.datasource.url", GuestLastAccessIpPostgresIntegrationTest::jdbcUrl);
     registry.add("spring.datasource.username", () -> POSTGRES_USER);
     registry.add("spring.datasource.password", () -> POSTGRES_PASSWORD);
@@ -213,6 +218,21 @@ class GuestLastAccessIpPostgresIntegrationTest {
     registry.add("kkagong.admin.bootstrap.password", () -> ADMIN_PASSWORD);
     // 실제 WebSocket 테스트에서는 루프백 접속을 프록시로 두고 탭마다 다른 IP를 전달한다.
     registry.add("kkagong.network.trusted-proxies", () -> TRUSTED_IPV4_PROXY + ", 2001:db8:1::/48, 127.0.0.1");
+  }
+
+  private static void prepareLegacyGuestBeforeV40() {
+    var dataSource = new DriverManagerDataSource(jdbcUrl(), POSTGRES_USER, POSTGRES_PASSWORD);
+    var migration = Flyway.configure().dataSource(dataSource).schemas(SCHEMA);
+    migration.target("37").load().migrate();
+    var beforeUpgrade = new JdbcTemplate(dataSource);
+    String hash = new SessionTokenGenerator().hashForLookup(LEGACY_TOKEN);
+    long guestId = beforeUpgrade.queryForObject("""
+        INSERT INTO guest (auth_token_hash, nickname, character_type, drink_type, last_seen_at, expires_at)
+        VALUES (?, ?, 'Default_Male', 'Americano_ICE', CURRENT_TIMESTAMP - INTERVAL '1 day',
+            CURRENT_TIMESTAMP + INTERVAL '29 days') RETURNING guest_id
+        """, Long.class, hash, LEGACY_NICKNAME);
+    beforeUpgrade.update("INSERT INTO guest_setting (guest_id) VALUES (?)", guestId);
+    migration.target("39").load().migrate();
   }
 
   @BeforeEach
@@ -239,10 +259,31 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("V40 적용 후 이관된 기존 쿠키로 같은 게스트의 HTTP와 STOMP에 인증된다")
+  void existingCookieAuthenticatesHttpAndStompAfterV40() throws Exception {
+    long guestId = guestIdOf(LEGACY_NICKNAME);
+    var legacy = new GuestSession(guestId, LEGACY_NICKNAME, new Cookie(COOKIE_NAME, LEGACY_TOKEN));
+    String hash = tokenHash(legacy);
+    assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '40'", Boolean.class))
+        .isTrue();
+    assertThat(legacyTokenHash(guestId)).isEqualTo(hash);
+    var before = storedSession(hash);
+    assertThat(before).containsEntry("guest_id", guestId);
+
+    revisit(legacy, IPV4);
+    // 재방문은 이관한 기존 세션을 연장한다. 같은 쿠키로 STOMP 구독과 전송까지 확인한다.
+    assertThat(storedSession(hash)).containsEntry("id", before.get("id"));
+    try (var tab = openStompTab(legacy, IPV4)) {
+      assertStompResponds(tab);
+    }
+  }
+
+  @Test
   @DisplayName("가입 세션을 저장하고 재방문에서 같은 토큰의 만료만 연장한다")
   void signupAndRevisitPersistOnlyTheMatchingSession() throws Exception {
     GuestSession guest = signUp("세션 갱신", IPV4);
-    String tokenHash = legacyTokenHash(guest.guestId());
+    String tokenHash = tokenHash(guest);
+    assertThat(legacyTokenHash(guest.guestId())).isNull();
     var issued = storedSession(tokenHash);
     assertThat(tokenHash).isNotEqualTo(guest.cookie().getValue());
     assertThat(issued).containsEntry("guest_id", guest.guestId())
@@ -277,9 +318,11 @@ class GuestLastAccessIpPostgresIntegrationTest {
   @DisplayName("기존 게스트 해시가 유효해도 세션 행이 없으면 HTTP 재방문을 거부한다")
   void rejectsMissingSessionWithoutFallingBackToLegacyHash() throws Exception {
     GuestSession guest = signUp("구버전 세션", IPV4);
-    String tokenHash = legacyTokenHash(guest.guestId());
-    new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
-        assertThat(jdbc.update("DELETE FROM guest_session WHERE token_hash = ?", tokenHash)).isEqualTo(1));
+    String tokenHash = tokenHash(guest);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", tokenHash, guest.guestId());
+      assertThat(jdbc.update("DELETE FROM guest_session WHERE token_hash = ?", tokenHash)).isEqualTo(1);
+    });
     assertThat(jdbc.queryForList("SELECT id FROM guest_session WHERE token_hash = ?", Long.class, tokenHash))
         .isEmpty();
 
@@ -295,7 +338,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
   @DisplayName("만료·폐기된 세션은 401을 반환하며 세션 기한을 갱신하지 않는다")
   void rejectsExpiredOrRevokedSession(boolean revoked) throws Exception {
     GuestSession guest = signUp(revoked ? "폐기 세션" : "만료 세션", IPV4);
-    String tokenHash = legacyTokenHash(guest.guestId());
+    String tokenHash = tokenHash(guest);
     new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
       if (revoked) {
         jdbc.update("UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?", tokenHash);
@@ -1133,7 +1176,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
   @DisplayName("게스트 행이 유효해도 세션이 없거나 만료·폐기되면 STOMP 핸드셰이크는 401이다")
   void rejectsStompHandshakeWithInvalidLoginSession(String state) throws Exception {
     var guest = signUp("연결 " + state, IPV4);
-    String hash = legacyTokenHash(guest.guestId());
+    String hash = tokenHash(guest);
     String invalidation = switch (state) {
       case "missing" -> "DELETE FROM guest_session WHERE token_hash = ?";
       case "expired" -> """
@@ -1143,8 +1186,10 @@ class GuestLastAccessIpPostgresIntegrationTest {
       case "revoked" -> "UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?";
       default -> throw new IllegalArgumentException(state);
     };
-    new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
-        assertThat(jdbc.update(invalidation, hash)).isEqualTo(1));
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", hash, guest.guestId());
+      assertThat(jdbc.update(invalidation, hash)).isEqualTo(1);
+    });
 
     assertThat(expiresAt(guest.guestId())).isAfter(Instant.now());
     assertStompHandshakeStatus(guest, IPV4, 401);
@@ -1155,7 +1200,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
   @DisplayName("만료 시각 도달과 폐기는 해당 세션의 두 탭만 종료하고 다른 기기의 구독·전송은 유지한다")
   void closesOnlyTabsUsingTheInvalidLoginSession(boolean revoked) throws Exception {
     var guest = signUp(revoked ? "기기별 폐기" : "기기별 만료", IPV4);
-    String primaryHash = legacyTokenHash(guest.guestId());
+    String primaryHash = tokenHash(guest);
     String otherToken = guestTokens.generate();
     String otherHash = guestTokens.hashForLookup(otherToken);
     Instant expiresAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(300);
@@ -1539,6 +1584,10 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   private String legacyTokenHash(long guestId) {
     return jdbc.queryForObject("SELECT auth_token_hash FROM guest WHERE guest_id = ?", String.class, guestId);
+  }
+
+  private String tokenHash(GuestSession guest) {
+    return guestTokens.hashForLookup(guest.cookie().getValue());
   }
 
   private Map<String, Object> storedSession(String tokenHash) {

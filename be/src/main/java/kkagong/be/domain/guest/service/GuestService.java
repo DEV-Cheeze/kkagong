@@ -64,11 +64,9 @@ public class GuestService {
   public IssuedSession guestSignUpWithSession(GuestSignUpRequest request) {
     Guest guest = Guest.create(request.characterType(), request.nickname(), request.drinkType());
 
-    //해시 값 계산 후 객체에 지정
+    // 쿠키에 발급할 원본 토큰을 만들고 조회용 해시는 첫 세션에만 저장한다.
     String token = sessionTokenGenerator.generate();
     String hash = sessionTokenGenerator.hashForLookup(token);
-
-    guest.assignToken(hash);
 
     // 게스트와 초기 설정, 첫 세션을 같은 트랜잭션에 저장한다.
     guestRepository.save(guest);

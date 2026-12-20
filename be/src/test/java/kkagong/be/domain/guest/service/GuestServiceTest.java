@@ -63,8 +63,8 @@ class GuestServiceTest {
   private ArgumentCaptor<Guest> guestCaptor;
 
   @Test
-  @DisplayName("가입 시 해시 사전 조회 없이 프로필과 해시를 저장하고 원본 토큰을 반환한다")
-  void returnsRawTokenAndSavesHashWithProfile() {
+  @DisplayName("가입 시 게스트 프로필과 첫 세션을 저장하고 원본 토큰을 반환한다")
+  void returnsRawTokenAndSavesHashOnlyInSession() {
     when(sessionTokenGenerator.generate()).thenReturn(RAW_TOKEN);
     when(sessionTokenGenerator.hashForLookup(RAW_TOKEN)).thenReturn(TOKEN_HASH);
 
@@ -75,8 +75,10 @@ class GuestServiceTest {
     verifyNoMoreInteractions(guestRepository);
     Guest guest = guestCaptor.getValue();
     verify(guestSettingService).initialize(guest);
-    verify(guestSessionRepository).save(any(GuestSession.class));
-    assertThat(guest.getAuthTokenHash()).isEqualTo(TOKEN_HASH).isNotEqualTo(RAW_TOKEN);
+    var sessionCaptor = ArgumentCaptor.forClass(GuestSession.class);
+    verify(guestSessionRepository).save(sessionCaptor.capture());
+    assertThat(sessionCaptor.getValue()).extracting("tokenHash", "guest").containsExactly(TOKEN_HASH, guest);
+    assertThat(guest.getAuthTokenHash()).isNull();
     assertThat(guest.getNickname()).isEqualTo("공부하는사람");
     assertThat(guest.getCharacterType()).isEqualTo(CharacterType.Default_Female);
     assertThat(guest.getDrinkType()).isEqualTo(DrinkType.CafeLatte_ICE);
@@ -121,7 +123,7 @@ class GuestServiceTest {
     DataIntegrityViolationException failure = new DataIntegrityViolationException("토큰 해시 중복");
     when(sessionTokenGenerator.generate()).thenReturn(RAW_TOKEN);
     when(sessionTokenGenerator.hashForLookup(RAW_TOKEN)).thenReturn(TOKEN_HASH);
-    when(guestRepository.save(any(Guest.class))).thenThrow(failure);
+    when(guestSessionRepository.save(any(GuestSession.class))).thenThrow(failure);
 
     assertThatThrownBy(() -> guestService.guestSignUp(validRequest())).isSameAs(failure);
   }
