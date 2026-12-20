@@ -7,7 +7,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -242,11 +241,21 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       return true;
     }
 
-    // 캐시 마감에 도달하면 같은 로그인 세션의 재방문 갱신을 확인한다. 소켓 종료는 정기 검사에서 처리한다.
+    // 인증이 필요한 활동에서 마감에 도달한 경우에만 같은 로그인 세션의 재방문 갱신을 조회한다.
     try {
-      findSocketExpiration(authentication.loginSessionId())
-          .filter(expiresAt -> clock.instant().isBefore(expiresAt))
-          .ifPresent(expiresAt -> updateExpiration(sessionId, authentication, expiresAt));
+      Optional<Instant> renewedExpiration = findSocketExpiration(authentication.loginSessionId())
+          .filter(expiresAt -> clock.instant().isBefore(expiresAt));
+      if (renewedExpiration.isPresent()) {
+        authenticationBySessionId.replace(sessionId, authentication, new SocketAuthentication(
+            authentication.guestId(), authentication.loginSessionId(), renewedExpiration.get()));
+      } else {
+        // 조회 도중 갱신된 인증이나 같은 게스트의 다른 탭은 종료하지 않는다.
+        List<WebSocketSession> revokedSockets = new ArrayList<>();
+        markRevokedSockets(authentication.guestId(),
+            socket -> sessionId.equals(socket.getId()) && authenticationBySessionId.remove(sessionId, authentication),
+            SocketRevocation.SESSION_INVALID, revokedSockets);
+        closeRevokedSockets(revokedSockets, SESSION_INVALID_CLOSE_STATUS);
+      }
     } catch (DataAccessException exception) {
       log.warn("STOMP 인증 만료 시각 확인 실패. guestId={}", authentication.guestId(), exception);
     }
@@ -258,55 +267,6 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     return guestSessionRepository.findSocketExpirations(List.of(loginSessionId)).stream()
         .map(GuestSessionRepository.SocketExpiration::getExpiresAt)
         .findFirst();
-  }
-
-  @Scheduled(fixedDelay = 1_000, scheduler = "stompAuthenticationTaskScheduler")
-  public void refreshSocketAuthentications() {
-    Map<String, SocketAuthentication> observed = new HashMap<>(authenticationBySessionId);
-    if (observed.isEmpty()) {
-      return;
-    }
-
-    // 프레임이 없는 탭도 검사한다. 여러 탭이 공유하는 로그인 세션은 한 번만 조회한다.
-    Instant now = clock.instant();
-    Set<Long> loginSessionIds = new HashSet<>();
-    observed.values().forEach(authentication -> loginSessionIds.add(authentication.loginSessionId()));
-    Map<Long, Instant> expirations = new HashMap<>();
-    try {
-      guestSessionRepository.findSocketExpirations(loginSessionIds)
-          .forEach(row -> expirations.put(row.getSessionId(), row.getExpiresAt()));
-    } catch (DataAccessException exception) {
-      log.warn("연결 중인 STOMP 로그인 세션 확인 실패", exception);
-      return;
-    }
-
-    Map<Long, Map<String, SocketAuthentication>> invalidByGuest = new HashMap<>();
-    observed.forEach((socketId, authentication) -> {
-      Instant expiresAt = expirations.get(authentication.loginSessionId());
-      if (expiresAt != null && now.isBefore(expiresAt)) {
-        updateExpiration(socketId, authentication, expiresAt);
-      } else {
-        invalidByGuest.computeIfAbsent(authentication.guestId(), id -> new HashMap<>())
-            .put(socketId, authentication);
-      }
-    });
-
-    // 검사 도중 갱신된 인증이나 새로 연결한 탭은 건드리지 않고 무효 세션의 탭과 구독만 정리한다.
-    List<WebSocketSession> revokedSockets = new ArrayList<>();
-    invalidByGuest.forEach((guestId, invalidSockets) -> {
-      markRevokedSockets(guestId, socket -> {
-        SocketAuthentication authentication = invalidSockets.get(socket.getId());
-        return authentication != null && authenticationBySessionId.remove(socket.getId(), authentication);
-      }, SocketRevocation.SESSION_INVALID, revokedSockets);
-    });
-    closeRevokedSockets(revokedSockets, SESSION_INVALID_CLOSE_STATUS);
-  }
-
-  private void updateExpiration(String socketId, SocketAuthentication observed, Instant expiresAt) {
-    if (!expiresAt.equals(observed.expiresAt())) {
-      authenticationBySessionId.replace(socketId, observed,
-          new SocketAuthentication(observed.guestId(), observed.loginSessionId(), expiresAt));
-    }
   }
 
   public boolean isCurrentSessionRevoked() {

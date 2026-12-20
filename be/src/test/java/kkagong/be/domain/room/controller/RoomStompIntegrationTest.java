@@ -152,7 +152,6 @@ import tools.jackson.databind.ObjectMapper;
 @Import(RoomStompIntegrationTest.FixedClockConfig.class)
 // 고정 시각을 변경하는 사이 백그라운드 검사가 먼저 실행되지 않도록 만료 검사는 테스트에서 직접 호출한다.
 @MockitoBean(name = "stompHeartbeatTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
-@MockitoBean(name = "stompAuthenticationTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
 class RoomStompIntegrationTest {
 
   private static final String JOIN_DESTINATION = "/app/rooms/join";
@@ -2055,8 +2054,8 @@ class RoomStompIntegrationTest {
     GuestSession guest = signUp(subscribe ? "만료구독" : "만료전송");
     Instant expiresAt = setNearSessionExpiration(guest);
     roomTestClock.set(expiresAt.minusSeconds(1));
+    // CONNECTED 이후 바로 검사해 앞선 구독 해제 프레임이 만료를 먼저 감지하지 않게 한다.
     StompSession session = openSession(guest);
-    awaitSubscriptionProbe(session);
 
     String destination = subscribe ? "/user/queue/timer" : JOIN_DESTINATION;
     CompletableFuture<AccessDeniedException> denied = new CompletableFuture<>();

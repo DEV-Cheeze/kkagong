@@ -1197,7 +1197,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  @DisplayName("만료 시각 도달과 폐기는 해당 세션의 두 탭만 종료하고 다른 기기의 구독·전송은 유지한다")
+  @DisplayName("STOMP 활동 중 만료·폐기가 확인된 세션의 탭만 종료하고 다른 기기는 유지한다")
   void closesOnlyTabsUsingTheInvalidLoginSession(boolean revoked) throws Exception {
     var guest = signUp(revoked ? "기기별 폐기" : "기기별 만료", IPV4);
     String primaryHash = tokenHash(guest);
@@ -1227,12 +1227,15 @@ class GuestLastAccessIpPostgresIntegrationTest {
         new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
             assertThat(jdbc.update("UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?",
                 primaryHash)).isEqualTo(1));
-      } else {
-        doReturn(expiresAt).when(clock).instant();
+        // DB에서 폐기한 세션의 새 연결은 즉시 거부된다. 기존 연결은 캐시 마감에 확인한다.
+        assertStompHandshakeStatus(guest, IPV4, 401);
       }
 
-      // 종료를 기다리는 동안 프레임을 보내지 않아도 정기 검사에서 해당 두 소켓이 닫혀야 한다.
+      doReturn(expiresAt).when(clock).instant();
+      String probe = "SEND\ndestination:/app/timer/test\ncontent-length:0\n\n\0";
+      firstTab.send(probe);
       assertStompClosed(firstTab, "SESSION_INVALID");
+      secondTab.send(probe);
       assertStompClosed(secondTab, "SESSION_INVALID");
       assertStompResponds(otherTab);
       assertThat(otherTab.closed).isNotDone();

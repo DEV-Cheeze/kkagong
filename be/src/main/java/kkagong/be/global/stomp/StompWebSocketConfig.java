@@ -118,14 +118,6 @@ public class StompWebSocketConfig
     return scheduler;
   }
 
-  @Bean
-  public TaskScheduler stompAuthenticationTaskScheduler() {
-    // DB 조회가 지연돼도 브로커 하트비트와 무응답 처리는 계속 실행한다.
-    ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-    scheduler.setThreadNamePrefix("stomp-session-auth-");
-    return scheduler;
-  }
-
   @Override
   public void configureClientInboundChannel(ChannelRegistration registration) {
     var authorization = MessageMatcherDelegatingAuthorizationManager.builder()
