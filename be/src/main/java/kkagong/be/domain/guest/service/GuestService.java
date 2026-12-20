@@ -88,10 +88,12 @@ public class GuestService {
 
   @Transactional
   public IssuedSession issueSessionForLogin(long guestId) {
-    // 소셜 계정에 연결된 기존 게스트의 방문을 갱신하고 새 기기의 세션 행만 추가한다.
+    // 소셜 재인증에 성공했으면 이전 기한이 지난 계정도 갱신한다. 기존 기기의 세션은 건드리지 않는다.
     LocalDateTime previousVisit = lockPreviousVisit(guestId);
     LocalDateTime now = LocalDateTime.now();
-    renewGuestExpiration(guestId, now);
+    if (guestRepository.renewLinkedGuestExpiration(guestId, now, now.plusDays(30)) == 0) {
+      throw new ErrorException(ErrorCode.UNAUTHORIZED);
+    }
     Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
     String token = sessionTokenGenerator.generate();
     IssuedSession issued = saveIssuedSession(guest, token, sessionTokenGenerator.hashForLookup(token));

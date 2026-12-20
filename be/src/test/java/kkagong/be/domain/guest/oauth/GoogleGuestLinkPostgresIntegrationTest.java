@@ -24,7 +24,9 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -34,10 +36,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import kkagong.be.domain.guest.service.GuestExpirationScheduler;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -95,6 +100,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
   @Autowired private MockMvc mvc;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private TransactionTemplate transactions;
+  @Autowired private GuestExpirationScheduler expirationScheduler;
   @Autowired private SessionTokenGenerator tokens;
   @Autowired private ObjectMapper json;
 
@@ -552,6 +558,74 @@ class GoogleGuestLinkPostgresIntegrationTest {
     assertThat(response.getCookie(KAKAO_SIGNUP_COOKIE)).isNull();
     assertThat(response.getCookie("guestId")).isNull();
     assertNoIdentity(guest.id());
+  }
+
+  @ParameterizedTest
+  @EnumSource(GuestOAuthProvider.class)
+  void preservesLinkedRecordsAndRecoversThemAfterExpiredSession(GuestOAuthProvider provider) throws Exception {
+    var linked = signUp(provider == GuestOAuthProvider.GOOGLE ? "구글 휴면 기록" : "카카오 휴면 기록");
+    var anonymous = signUp("일반 휴면 기록");
+    String subject = "retained-" + provider.path();
+    if (provider == GuestOAuthProvider.GOOGLE) {
+      var authorization = start(linked.cookie());
+      callback(linked.cookie(), authorization.state(), issueCode(authorization, subject)).andExpect(status().isOk());
+    } else {
+      var authorization = startKakaoLink(linked.cookie());
+      mvc.perform(kakaoLinkCallback(authorization, Provider.KAKAO.issue(authorization.nonce(), subject, () -> {}))
+          .cookie(linked.cookie())).andExpect(status().isOk());
+    }
+
+    LocalDate recordedDate = LocalDate.now(ZoneId.of("Asia/Seoul")).minusDays(45);
+    transactions.executeWithoutResult(ignored -> {
+      // 계정과 기존 기기 세션 모두 마지막 접속 후 30일이 지난 상태로 만든다.
+      jdbc.update("""
+          UPDATE guest SET created_at = CURRENT_TIMESTAMP - INTERVAL '45 days',
+            last_seen_at = CURRENT_TIMESTAMP - INTERVAL '45 days', expires_at = CURRENT_TIMESTAMP - INTERVAL '15 days'
+          WHERE guest_id IN (?, ?)
+          """, linked.id(), anonymous.id());
+      jdbc.update("""
+          UPDATE guest_session SET created_at = CURRENT_TIMESTAMP - INTERVAL '45 days',
+            expires_at = CURRENT_TIMESTAMP - INTERVAL '15 days' WHERE guest_id IN (?, ?)
+          """, linked.id(), anonymous.id());
+      jdbc.update("UPDATE guest_setting SET focus_minutes = 50 WHERE guest_id = ?", linked.id());
+      jdbc.update("INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms) VALUES (?, ?, 900000)",
+          linked.id(), recordedDate);
+      jdbc.update("""
+          INSERT INTO todo (guest_id, create_request_id, title, planned_date, sort_order)
+          VALUES (?, ?, '전에 기록한 할 일', ?, 1)
+          """, linked.id(), UUID.randomUUID(), recordedDate);
+    });
+    String oldHash = tokens.hashForLookup(linked.cookie().getValue());
+    var expiredSession = jdbc.queryForMap("SELECT * FROM guest_session WHERE token_hash = ?", oldHash);
+    expirationScheduler.deleteExpiredGuests();
+    assertThat(jdbc.queryForList("SELECT guest_id FROM guest WHERE guest_id IN (?, ?)",
+        Long.class, linked.id(), anonymous.id())).containsExactly(linked.id());
+    assertThat(identityFor(linked.id())).containsEntry("provider", provider.name());
+    mvc.perform(post("/api/v1/guests/me").cookie(linked.cookie())).andExpect(status().isUnauthorized());
+
+    // 만료된 쿠키를 재사용하지 않고 같은 소셜 계정으로 새 세션을 발급한다.
+    var started = provider == GuestOAuthProvider.GOOGLE ? startLogin(linked.cookie()) : startKakaoLogin();
+    var callback = provider == GuestOAuthProvider.GOOGLE
+        ? loginCallback(started, issueCode(started.authorization(), subject))
+        : kakaoLoginCallback(started, subject);
+    Cookie recovered = mvc.perform(callback.cookie(started.browserCookie(), linked.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("LOGGED_IN"))
+        .andExpect(jsonPath("$.data.guestId").value(linked.id())).andReturn().getResponse().getCookie("guestId");
+    assertThat(recovered).isNotNull();
+    assertThat(recovered.getValue()).isNotEqualTo(linked.cookie().getValue());
+    assertThat(recovered.getMaxAge()).isGreaterThan((int) Duration.ofDays(29).getSeconds());
+    assertThat(jdbc.queryForMap("SELECT * FROM guest_session WHERE token_hash = ?", oldHash)).isEqualTo(expiredSession);
+    mvc.perform(post("/api/v1/guests/me").cookie(linked.cookie())).andExpect(status().isUnauthorized());
+
+    // 새 쿠키로 원래 설정과 30일보다 오래된 할 일·집중 기록을 API에서 읽는다.
+    mvc.perform(post("/api/v1/guests/me").cookie(recovered)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.userId").value(Long.toString(linked.id())))
+        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(50));
+    mvc.perform(get("/api/v1/todos").param("date", recordedDate.toString()).cookie(recovered))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.todos[0].title").value("전에 기록한 할 일"));
+    mvc.perform(get("/api/v1/guests/me/focus-history").param("from", recordedDate.toString())
+        .param("to", recordedDate.toString()).cookie(recovered)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.periodTotalMs").value(900000));
   }
 
   private Link startKakaoLink(Cookie guest) throws Exception {

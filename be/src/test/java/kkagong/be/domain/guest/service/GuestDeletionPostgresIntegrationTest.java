@@ -48,6 +48,7 @@ import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates.Material;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.inquiry.service.S3InquiryAttachmentStorage;
 import kkagong.be.domain.room.service.RoomService;
@@ -196,6 +197,9 @@ class GuestDeletionPostgresIntegrationTest {
 
   @Autowired
   private GuestRepository guestRepository;
+
+  @Autowired
+  private GuestIdentityRepository guestIdentities;
 
   @Autowired
   private JdbcTemplate jdbcTemplate;
@@ -835,6 +839,36 @@ class GuestDeletionPostgresIntegrationTest {
 
     assertGuestRows(expiredGuestId, 0);
     assertGuestRows(activeGuestId, 1);
+  }
+
+  @Test
+  @DisplayName("자동 삭제가 잠금을 기다리는 동안 소셜 연동이 커밋되면 자료를 보존한다")
+  void schedulerRechecksSocialLinkAfterLockWait() throws Exception {
+    long guestId = createGuestWithOwnedRows(LocalDateTime.now().minusDays(1));
+    var transaction = new TransactionTemplate(transactionManager);
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      Future<?> deletion = transaction.execute(ignored -> {
+        int linkingPid = backendPid();
+        // 실제 연동과 같은 게스트 행 잠금 안에서 아직 커밋되지 않은 소셜 연결을 만든다.
+        assertThat(guestRepository.lockGuestForUpdate(guestId)).contains(guestId);
+        assertThat(guestIdentities.insertIfAbsent(guestId, "KAKAO", "https://kauth.kakao.com", "linked-during-expiry"))
+            .isTrue();
+        Future<?> pending = executor.submit(expirationScheduler::deleteExpiredGuests);
+        awaitBlockedTransaction("연동 중인 게스트의 삭제 행 잠금 대기", linkingPid);
+        return pending;
+      });
+      deletion.get(8, SECONDS);
+    }
+
+    assertGuestRows(guestId, 1);
+    assertThat(deletionService.deleteExpiredGuest(guestId)).isFalse();
+    assertThat(guestIdentities.findGuestId("KAKAO", "https://kauth.kakao.com", "linked-during-expiry"))
+        .contains(guestId);
+
+    // 명시적 삭제 요청에서는 보관 예외를 적용하지 않고 소셜 연결도 함께 정리한다.
+    assertThat(deletionService.deleteGuest(guestId)).isTrue();
+    assertGuestRows(guestId, 0);
+    assertThat(guestIdentities.findGuestId("KAKAO", "https://kauth.kakao.com", "linked-during-expiry")).isEmpty();
   }
 
   @Test

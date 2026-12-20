@@ -33,10 +33,23 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
   int renewGuestExpiration(@Param("id") Long guestId, @Param("now") LocalDateTime now,
       @Param("newExpiresAt") LocalDateTime newExpiresAt);
 
-  // 만료 스캔에서 게스트 엔티티 대신 삭제 후보 ID만 읽는다.
+  // 소셜 로그인이 성공하면 연결된 게스트의 이전 기한이 지났어도 접속 이력을 갱신한다.
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query("""
+      UPDATE Guest g
+      SET g.expiresAt = GREATEST(g.expiresAt, :newExpiresAt), g.lastSeenAt = :now
+      WHERE g.guestId = :id AND EXISTS (
+        SELECT i.id FROM GuestIdentity i WHERE i.guest.guestId = g.guestId
+      )
+      """)
+  int renewLinkedGuestExpiration(@Param("id") Long guestId, @Param("now") LocalDateTime now,
+      @Param("newExpiresAt") LocalDateTime newExpiresAt);
+
+  // 자동 삭제 후보에서는 소셜 계정이 연결된 게스트를 제외한다.
   @Query("""
       SELECT g.guestId FROM Guest g
       WHERE g.expiresAt <= :cutoff AND g.guestId > :lastGuestId
+        AND NOT EXISTS (SELECT i.id FROM GuestIdentity i WHERE i.guest.guestId = g.guestId)
       ORDER BY g.guestId
       """)
   List<Long> findExpiredGuestIds(@Param("cutoff") LocalDateTime cutoff,
@@ -59,8 +72,9 @@ public interface GuestRepository extends JpaRepository<Guest, Long> {
 
   @Modifying
   @Query("""
-      DELETE FROM Guest
-      WHERE guestId = :guestId AND expiresAt <= :now
+      DELETE FROM Guest g
+      WHERE g.guestId = :guestId AND g.expiresAt <= :now
+        AND NOT EXISTS (SELECT i.id FROM GuestIdentity i WHERE i.guest.guestId = g.guestId)
       """)
   int deleteExpiredGuestRow(@Param("guestId") Long guestId, @Param("now") LocalDateTime now);
 
