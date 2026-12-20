@@ -47,4 +47,8 @@ public class GuestSession {
     this.createdAt = createdAt;
     this.expiresAt = expiresAt;
   }
+
+  public boolean isActiveAt(Instant now) {
+    return revokedAt == null && now.isBefore(expiresAt);
+  }
 }

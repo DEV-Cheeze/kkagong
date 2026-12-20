@@ -1,0 +1,326 @@
+package kkagong.be.domain.guest.oauth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import jakarta.servlet.http.Cookie;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Date;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import kkagong.be.domain.guest.service.SessionTokenGenerator;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.security.config.oauth2.client.CommonOAuth2Provider;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
+import org.springframework.security.oauth2.core.oidc.OidcScopes;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
+import tools.jackson.databind.ObjectMapper;
+
+@EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
+@SpringBootTest(properties = {
+    "kkagong.oauth.google.enabled=true", "spring.jpa.show-sql=false", "kkagong.guest.expiration-cleanup-cron=-"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("postgresql")
+class GoogleGuestLinkPostgresIntegrationTest {
+
+  private static final String SCHEMA = "google_link_" + UUID.randomUUID().toString().replace("-", "");
+  private static final String CLIENT_ID = "test-google-link-client";
+  private static final String REDIRECT_URI = "https://api.example.test" + GoogleGuestLinkController.CALLBACK_PATH;
+
+  @TestBean(methodName = "testGoogleClientRegistration")
+  private ClientRegistration googleGuestClientRegistration;
+
+  @Autowired private MockMvc mvc;
+  @Autowired private JdbcTemplate jdbc;
+  @Autowired private TransactionTemplate transactions;
+  @Autowired private SessionTokenGenerator tokens;
+  @Autowired private ObjectMapper json;
+
+  @DynamicPropertySource
+  static void postgresProperties(DynamicPropertyRegistry registry) {
+    registry.add("spring.datasource.url", GoogleGuestLinkPostgresIntegrationTest::jdbcUrl);
+    registry.add("spring.datasource.username", GoogleGuestLinkPostgresIntegrationTest::username);
+    registry.add("spring.datasource.password", GoogleGuestLinkPostgresIntegrationTest::password);
+    registry.add("spring.flyway.schemas", () -> SCHEMA);
+  }
+
+  static ClientRegistration testGoogleClientRegistration() {
+    String issuer = Provider.SERVER.issuer();
+    return CommonOAuth2Provider.GOOGLE.getBuilder("google")
+        .clientId(CLIENT_ID).clientSecret("test-client-secret")
+        .issuerUri(issuer).authorizationUri(issuer + "/authorize")
+        .tokenUri(issuer + "/token").jwkSetUri(issuer + "/jwks")
+        .redirectUri(REDIRECT_URI).scope(OidcScopes.OPENID)
+        .clientSettings(ClientRegistration.ClientSettings.builder().requireProofKey(true).build())
+        .build();
+  }
+
+  @AfterAll
+  static void cleanUp() {
+    Provider.SERVER.server.stop(0);
+    new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), username(), password()))
+        .execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
+  }
+
+  @Test
+  void linksToTheExistingGuestAndKeepsTheOriginalSession() throws Exception {
+    var guest = signUp("구글 연동");
+    var start = start(guest.cookie());
+    String code = issueCode(start, "original-subject");
+    callback(guest.cookie(), start.state(), code).andExpect(status().isOk());
+
+    var identity = identityFor(guest.id());
+    assertThat(identity).containsEntry("provider", "GOOGLE")
+        .containsEntry("issuer", Provider.SERVER.issuer()).containsEntry("subject", "original-subject");
+    mvc.perform(post("/api/v1/guests/me").cookie(guest.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestProfile.nickname").value("구글 연동"));
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_session WHERE guest_id = ?", Long.class, guest.id()))
+        .isEqualTo(1L);
+
+    // 별도로 시작한 동일 계정 연동은 DB 연결과 최초 연결 시각을 그대로 유지한다.
+    var retry = start(guest.cookie());
+    callback(guest.cookie(), retry.state(), issueCode(retry, "original-subject")).andExpect(status().isOk());
+    assertThat(identityFor(guest.id())).isEqualTo(identity);
+  }
+
+  @Test
+  void rejectsAnotherGuestAndAnotherDeviceBeforeExchangingTheCode() throws Exception {
+    var guest = signUp("연동 시작자");
+    var stranger = signUp("다른 게스트");
+    String otherToken = tokens.generate();
+    transactions.executeWithoutResult(ignored -> jdbc.update("""
+        INSERT INTO guest_session (guest_id, token_hash, expires_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL '1 day')
+        """, guest.id(), tokens.hashForLookup(otherToken)));
+    var start = start(guest.cookie());
+    String code = issueCode(start, "same-session-only");
+    int before = Provider.SERVER.exchanges.get();
+
+    callback(new Cookie("guestId", otherToken), start.state(), code).andExpect(status().isForbidden());
+    callback(stranger.cookie(), start.state(), code).andExpect(status().isForbidden());
+    assertThat(Provider.SERVER.exchanges.get()).isEqualTo(before);
+    callback(guest.cookie(), start.state(), code).andExpect(status().isOk());
+    callback(guest.cookie(), start.state(), code).andExpect(status().isBadRequest());
+    assertThat(Provider.SERVER.exchanges.get()).isEqualTo(before + 1);
+  }
+
+  @Test
+  void rejectsAccountAlreadyLinkedToAnotherGuestWithConflict() throws Exception {
+    var owner = signUp("구글 최초 연결");
+    var other = signUp("구글 중복 연결");
+    var first = start(owner.cookie());
+    callback(owner.cookie(), first.state(), issueCode(first, "shared-subject")).andExpect(status().isOk());
+    var second = start(other.cookie());
+    callback(other.cookie(), second.state(), issueCode(second, "shared-subject")).andExpect(status().isConflict());
+    var third = start(owner.cookie());
+    callback(owner.cookie(), third.state(), issueCode(third, "different-subject")).andExpect(status().isConflict());
+    assertThat(identityFor(owner.id())).containsEntry("subject", "shared-subject");
+    assertNoIdentity(other.id());
+  }
+
+  @Test
+  void rejectsUnauthenticatedExpiredAndRevokedSessionsAndInvalidState() throws Exception {
+    var guest = signUp("만료 연동 확인");
+    mvc.perform(post(GoogleGuestLinkController.START_PATH).contentType(MediaType.APPLICATION_JSON).content("{}"))
+        .andExpect(status().isUnauthorized());
+    mvc.perform(post(GoogleGuestLinkController.START_PATH).cookie(guest.cookie())
+        .contentType(MediaType.APPLICATION_FORM_URLENCODED)).andExpect(status().isUnsupportedMediaType());
+    var start = start(guest.cookie());
+    String code = issueCode(start, "expired-session");
+    mvc.perform(get(GoogleGuestLinkController.CALLBACK_PATH).param("state", start.state()).param("code", code))
+        .andExpect(status().isUnauthorized());
+    callback(guest.cookie(), "invalid-state", code).andExpect(status().isBadRequest());
+    transactions.executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE guest_session SET created_at = CURRENT_TIMESTAMP - INTERVAL '1 day', expires_at = CURRENT_TIMESTAMP
+        WHERE guest_id = ?
+        """, guest.id()));
+    callback(guest.cookie(), start.state(), code).andExpect(status().isUnauthorized());
+    assertNoIdentity(guest.id());
+
+    var revoked = signUp("폐기 연동 확인");
+    var revokedStart = start(revoked.cookie());
+    revoke(revoked.id());
+    callback(revoked.cookie(), revokedStart.state(), issueCode(revokedStart, "revoked-session"))
+        .andExpect(status().isUnauthorized());
+    assertNoIdentity(revoked.id());
+  }
+
+  @Test
+  void rejectsInvalidNonceAndRechecksRevocationAfterTokenExchange() throws Exception {
+    var guest = signUp("콜백 재검증");
+    var invalid = start(guest.cookie());
+    String invalidCode = Provider.SERVER.issue("wrong-nonce", "invalid-nonce", () -> {});
+    callback(guest.cookie(), invalid.state(), invalidCode).andExpect(status().isBadRequest());
+    assertNoIdentity(guest.id());
+
+    var valid = start(guest.cookie());
+    String code = Provider.SERVER.issue(valid.nonce(), "late-revocation", () -> revoke(guest.id()));
+    callback(guest.cookie(), valid.state(), code).andExpect(status().isUnauthorized());
+    assertNoIdentity(guest.id());
+  }
+
+  private Guest signUp(String nickname) throws Exception {
+    var cookie = mvc.perform(post("/api/v1/guests/signup").contentType(MediaType.APPLICATION_JSON)
+        .content(json.writeValueAsString(Map.of("nickname", nickname))))
+        .andExpect(status().isNoContent()).andReturn().getResponse().getCookie("guestId");
+    long id = jdbc.queryForObject("SELECT guest_id FROM guest_session WHERE token_hash = ?", Long.class,
+        tokens.hashForLookup(cookie.getValue()));
+    return new Guest(id, cookie);
+  }
+
+  private Link start(Cookie cookie) throws Exception {
+    var response = mvc.perform(post(GoogleGuestLinkController.START_PATH).cookie(cookie)
+        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    String url = json.readTree(response.getContentAsString()).path("data").path("authorizationUrl").asString();
+    var params = UriComponentsBuilder.fromUriString(url).build().getQueryParams();
+    assertThat(params.getFirst("code_challenge_method")).isEqualTo("S256");
+    assertThat(params.getFirst("code_challenge")).isNotBlank();
+    return new Link(decode(params.getFirst("state")), decode(params.getFirst("nonce")));
+  }
+
+  private ResultActions callback(Cookie cookie, String state, String code) throws Exception {
+    return mvc.perform(get(GoogleGuestLinkController.CALLBACK_PATH).cookie(cookie)
+        .param("state", state).param("code", code));
+  }
+
+  private Map<String, Object> identityFor(long guestId) {
+    return jdbc.queryForMap("SELECT * FROM guest_identity WHERE guest_id = ?", guestId);
+  }
+
+  private void assertNoIdentity(long guestId) {
+    assertThat(jdbc.queryForList("SELECT id FROM guest_identity WHERE guest_id = ?", Long.class, guestId)).isEmpty();
+  }
+
+  private void revoke(long guestId) {
+    transactions.executeWithoutResult(ignored ->
+        jdbc.update("UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE guest_id = ?", guestId));
+  }
+
+  private String issueCode(Link start, String subject) {
+    return Provider.SERVER.issue(start.nonce(), subject, () -> {});
+  }
+
+  private static String decode(String value) {
+    return URLDecoder.decode(value, StandardCharsets.UTF_8);
+  }
+
+  private static String jdbcUrl() {
+    String url = System.getenv("GUEST_DELETION_POSTGRES_URL");
+    return url + (url.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA;
+  }
+
+  private static String username() {
+    return System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_USER", "postgres");
+  }
+
+  private static String password() {
+    return System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", "");
+  }
+
+  private record Guest(long id, Cookie cookie) {}
+
+  private record Link(String state, String nonce) {}
+
+  private static final class Provider {
+    static final Provider SERVER = new Provider();
+    private final Map<String, Reply> codes = new ConcurrentHashMap<>();
+    private final AtomicInteger exchanges = new AtomicInteger();
+    private final HttpServer server;
+    private final RSAKey key;
+
+    private Provider() {
+      try {
+        key = new RSAKeyGenerator(2048).keyID("test-google-key").generate();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/jwks", exchange -> respond(exchange, 200, new JWKSet(key.toPublicJWK()).toString()));
+        server.createContext("/token", this::token);
+        server.start();
+      } catch (Exception exception) {
+        throw new IllegalStateException(exception);
+      }
+    }
+
+    String issuer() {
+      return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    String issue(String nonce, String subject, Runnable onExchange) {
+      String code = UUID.randomUUID().toString();
+      codes.put(code, new Reply(nonce, subject, onExchange));
+      return code;
+    }
+
+    private void token(HttpExchange exchange) throws IOException {
+      try (exchange) {
+        String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        String code = java.util.Arrays.stream(form.split("&")).filter(field -> field.startsWith("code="))
+            .map(field -> decode(field.substring(5))).findFirst().orElse("");
+        Reply reply = codes.remove(code);
+        if (reply == null || !form.contains("code_verifier=")) {
+          respond(exchange, 400, "{\"error\":\"invalid_grant\"}");
+          return;
+        }
+        exchanges.incrementAndGet();
+        reply.onExchange().run();
+        Instant now = Instant.now();
+        var token = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(),
+            new JWTClaimsSet.Builder().issuer(issuer()).audience(CLIENT_ID).subject(reply.subject())
+                .issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(300)))
+                .claim("nonce", reply.nonce()).build());
+        token.sign(new RSASSASigner(key));
+        respond(exchange, 200, """
+            {"access_token":"test-access-token","token_type":"Bearer","expires_in":300,"id_token":"%s"}
+            """.formatted(token.serialize()));
+      } catch (com.nimbusds.jose.JOSEException exception) {
+        throw new IOException(exception);
+      }
+    }
+
+    private static void respond(HttpExchange exchange, int status, String body) throws IOException {
+      try (exchange) {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, bytes.length);
+        exchange.getResponseBody().write(bytes);
+      }
+    }
+
+    private record Reply(String nonce, String subject, Runnable onExchange) {}
+  }
+}

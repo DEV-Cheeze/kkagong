@@ -124,7 +124,7 @@ class GuestAuthenticationFilterTest {
   void stompHandshakePassesValidatedLoginSessionId() throws Exception {
     var handshake = new MockHttpServletRequest("GET", "/ws-stomp");
     handshake.setCookies(new Cookie("guestId", TOKEN));
-    when(authService.validateStompSession(TOKEN)).thenReturn(new AuthService.AuthenticatedStompSession(GUEST_ID, 7L));
+    when(authService.validateSession(TOKEN)).thenReturn(new AuthService.AuthenticatedGuestSession(GUEST_ID, 7L));
 
     filter.doFilter(handshake, response, nextFilter);
 

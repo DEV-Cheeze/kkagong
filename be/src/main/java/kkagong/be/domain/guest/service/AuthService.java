@@ -27,10 +27,10 @@ public class AuthService {
   }
 
   @Transactional
-  public AuthenticatedStompSession validateStompSession(String token) {
-    // STOMP는 연결이 열린 뒤에도 같은 로그인 세션을 확인할 수 있게 행 ID를 함께 전달한다.
+  public AuthenticatedGuestSession validateSession(String token) {
+    // STOMP와 소셜 연동은 처음 인증한 로그인 세션을 다시 확인할 수 있게 행 ID를 함께 받는다.
     AuthenticationRow session = authenticateSession(token);
-    return new AuthenticatedStompSession(session.getGuestId(), session.getSessionId());
+    return new AuthenticatedGuestSession(session.getGuestId(), session.getSessionId());
   }
 
   private AuthenticationRow authenticateSession(String token) {
@@ -50,6 +50,6 @@ public class AuthService {
     return session;
   }
 
-  public record AuthenticatedStompSession(long guestId, long sessionId) {
+  public record AuthenticatedGuestSession(long guestId, long sessionId) {
   }
 }

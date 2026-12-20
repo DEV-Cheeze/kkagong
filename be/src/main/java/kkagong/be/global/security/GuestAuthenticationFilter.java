@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
+import kkagong.be.domain.guest.oauth.GoogleGuestLinkController;
 import kkagong.be.domain.guest.service.AuthService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpMethod;
@@ -14,16 +15,20 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @RequiredArgsConstructor
 public class GuestAuthenticationFilter extends OncePerRequestFilter {
 
-  public static final String GUEST_SESSION_ID_ATTRIBUTE = GuestAuthenticationFilter.class.getName() + ".sessionId";
+  public static final String GUEST_SESSION_ID_ATTRIBUTE = "kkagong.be.global.security.GuestAuthenticationFilter.sessionId";
   private static final String GUEST_TOKEN_COOKIE_NAME = "guestId";
-  private static final RequestMatcher STOMP_HANDSHAKE = PathPatternRequestMatcher.withDefaults()
-      .matcher(HttpMethod.GET, "/ws-stomp");
+  private static final PathPatternRequestMatcher.Builder PATHS = PathPatternRequestMatcher.withDefaults();
+  private static final RequestMatcher SESSION_ID_REQUIRED = new OrRequestMatcher(
+      PATHS.matcher(HttpMethod.GET, "/ws-stomp"),
+      PATHS.matcher(HttpMethod.POST, GoogleGuestLinkController.START_PATH),
+      PATHS.matcher(HttpMethod.GET, GoogleGuestLinkController.CALLBACK_PATH));
   private final AuthService authService;
   private final RequestMatcher excludedRequest = PathPatternRequestMatcher.withDefaults()
       .matcher(HttpMethod.POST, "/api/v1/guests/signup");
@@ -47,9 +52,9 @@ public class GuestAuthenticationFilter extends OncePerRequestFilter {
     }
 
     Long id;
-    if (STOMP_HANDSHAKE.matches(request)) {
-      // 핸드셰이크에는 검증된 로그인 세션 ID만 전달한다. 쿠키와 해시는 소켓에 보관하지 않는다.
-      var session = authService.validateStompSession(token);
+    if (SESSION_ID_REQUIRED.matches(request)) {
+      // 연결 등록과 OAuth 콜백에서는 검증된 로그인 세션 ID로 같은 쿠키 세션을 식별한다.
+      var session = authService.validateSession(token);
       request.setAttribute(GUEST_SESSION_ID_ATTRIBUTE, session.sessionId());
       id = session.guestId();
     } else {
