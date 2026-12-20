@@ -433,6 +433,10 @@ class AdminDailyFocusStatisticsPostgresIntegrationTest {
       doReturn(NOW).when(clock).instant();
       assertCumulativeIssuances(readPeriod(YESTERDAY, TODAY, "DAY"), 2, 2);
 
+      // 발급일은 과거로 두고, 본인 삭제 요청에 사용하는 세션만 현재 시각에 유효하게 설정한다.
+      new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbc.update("""
+          UPDATE guest_session SET expires_at = CURRENT_TIMESTAMP + INTERVAL '1 day' WHERE guest_id = ?
+          """, deleted.id()));
       // 실제 자료 삭제 API가 게스트와 설정을 함께 정리해도 발급 이력은 유지한다.
       mvc.perform(delete("/api/v1/guests/me").cookie(deleted.cookie()))
           .andExpect(status().isNoContent());

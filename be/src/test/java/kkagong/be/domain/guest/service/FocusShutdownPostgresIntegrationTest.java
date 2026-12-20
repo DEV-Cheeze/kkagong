@@ -157,7 +157,7 @@ class FocusShutdownPostgresIntegrationTest {
       context.getBean("taskScheduler", ThreadPoolTaskScheduler.class).setClock(clock);
       String token = context.getBean(GuestService.class)
           .guestSignUp(new GuestSignUpRequest("DB 복구 테스트", null, null));
-      Long guestId = context.getBean(AuthService.class).validateToken(token);
+      Long guestId = context.getBean(AuthService.class).validateHttpSession(token);
       context.getBean(GuestSettingService.class).updateTimerSettings(guestId, 25, 5, 15, true);
       int port = context.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
       var json = context.getBean(ObjectMapper.class);
@@ -309,7 +309,7 @@ class FocusShutdownPostgresIntegrationTest {
       clock.set(STARTED_AT);
       String token = context.getBean(GuestService.class)
           .guestSignUp(new GuestSignUpRequest("재시작 테스트", null, null));
-      Long guestId = context.getBean(AuthService.class).validateToken(token);
+      Long guestId = context.getBean(AuthService.class).validateHttpSession(token);
       context.getBean(GuestSettingService.class).updateTimerSettings(guestId,
           SAVED_SETTINGS.focusMinutes(), SAVED_SETTINGS.shortBreakMinutes(),
           SAVED_SETTINGS.longBreakMinutes(), SAVED_SETTINGS.autoTransition());

@@ -32,6 +32,7 @@ import kkagong.be.domain.guest.enums.WorkPose;
 import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.GuestDeletionService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.guest.service.GuestService.IssuedSession;
 import kkagong.be.domain.guest.service.GuestService.VisitRenewal;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
@@ -106,9 +107,9 @@ class GuestControllerTest {
     GuestMeResponse guestMe = new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
         new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true),
-        Long.toString(AUTHENTICATED_GUEST_ID), "아이스 카페라떼");
+        Long.toString(AUTHENTICATED_GUEST_ID), "아이스 카페라떼", List.of("GOOGLE"));
     Instant expiresAt = Instant.now().plus(Duration.ofDays(45));
-    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID))
+    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID, TOKEN))
         .thenReturn(new VisitRenewal(guestMe, expiresAt));
 
     Instant requestStartedAt = Instant.now();
@@ -120,6 +121,7 @@ class GuestControllerTest {
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("재방문게스트"))
         .andExpect(jsonPath("$.data.userId").value(Long.toString(AUTHENTICATED_GUEST_ID)))
         .andExpect(jsonPath("$.data.coffeeName").value("아이스 카페라떼"))
+        .andExpect(jsonPath("$.data.linkedProviders[0]").value("GOOGLE"))
         .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(45))
         .andExpect(cookie().value(COOKIE_NAME, TOKEN))
         .andExpect(result -> {
@@ -133,14 +135,14 @@ class GuestControllerTest {
         .andExpect(result -> assertThat(result.getResponse().getCookie(COOKIE_NAME)
             .getAttribute("SameSite")).isEqualTo("Lax"));
 
-    verify(guestService).getMeAndRenewVisit(AUTHENTICATED_GUEST_ID);
+    verify(guestService).getMeAndRenewVisit(AUTHENTICATED_GUEST_ID, TOKEN);
   }
 
   @Test
   @DisplayName("재방문 갱신이 실패하면 오류 응답을 반환하고 인증 쿠키를 갱신하지 않는다")
   void failedMeDoesNotRefreshCookie() throws Exception {
     authenticateGuest();
-    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID))
+    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID, TOKEN))
         .thenThrow(new DataAccessResourceFailureException("방문 갱신 실패"));
 
     mockMvc.perform(post(ME_URL).secure(true).cookie(new Cookie(COOKIE_NAME, TOKEN)))
@@ -154,17 +156,20 @@ class GuestControllerTest {
   @DisplayName("유효한 가입 요청은 서비스에 전달되고 204와 빈 본문, 30일 인증 쿠키를 반환한다")
   void validRequestReturnsNoContentAndCookie(
       String scenario, String json, GuestSignUpRequest expectedRequest) throws Exception {
-    when(guestService.guestSignUp(any(GuestSignUpRequest.class))).thenReturn(TOKEN);
+    Instant expiresAt = stubIssuedSession();
+    Instant startedAt = Instant.now();
 
     postJson(json)
         .andExpect(status().isNoContent())
         .andExpect(content().string(""))
         .andExpect(cookie().value(COOKIE_NAME, TOKEN))
-        .andExpect(cookie().maxAge(COOKIE_NAME, COOKIE_MAX_AGE))
+        .andExpect(result -> assertThat((long) result.getResponse().getCookie(COOKIE_NAME).getMaxAge())
+            .isBetween(Duration.between(Instant.now(), expiresAt).getSeconds(),
+                Duration.between(startedAt, expiresAt).getSeconds()))
         .andExpect(cookie().path(COOKIE_NAME, "/"))
         .andExpect(cookie().httpOnly(COOKIE_NAME, true));
 
-    verify(guestService).guestSignUp(requestCaptor.capture());
+    verify(guestService).guestSignUpWithSession(requestCaptor.capture());
     assertThat(requestCaptor.getValue()).isEqualTo(expectedRequest);
   }
 
@@ -200,7 +205,7 @@ class GuestControllerTest {
   })
   @DisplayName("원문이 12자를 넘어도 앞뒤 공백 제거 후 12자인 닉네임은 가입을 허용한다")
   void nicknameAtMaxLengthAfterTrimmingIsAccepted(String nickname) throws Exception {
-    when(guestService.guestSignUp(any(GuestSignUpRequest.class))).thenReturn(TOKEN);
+    stubIssuedSession();
 
     postJson("""
         {"nickname":"%s"}
@@ -209,13 +214,13 @@ class GuestControllerTest {
         .andExpect(content().string(""))
         .andExpect(cookie().value(COOKIE_NAME, TOKEN));
 
-    verify(guestService).guestSignUp(any(GuestSignUpRequest.class));
+    verify(guestService).guestSignUpWithSession(any(GuestSignUpRequest.class));
   }
 
   @Test
   @DisplayName("HTTPS 가입 응답의 인증 쿠키에는 Secure 속성이 있어야 한다")
   void httpsSignUpUsesSecureCookie() throws Exception {
-    when(guestService.guestSignUp(any(GuestSignUpRequest.class))).thenReturn(TOKEN);
+    stubIssuedSession();
 
     postJson("{}")
         .andExpect(status().isNoContent())
@@ -227,7 +232,7 @@ class GuestControllerTest {
   @Test
   @DisplayName("인증 쿠키의 SameSite를 명시하고 None이면 Secure도 함께 설정한다")
   void authenticationCookieHasExplicitSameSitePolicy() throws Exception {
-    when(guestService.guestSignUp(any(GuestSignUpRequest.class))).thenReturn(TOKEN);
+    stubIssuedSession();
 
     postJson("{}")
         .andExpect(status().isNoContent())
@@ -322,7 +327,7 @@ class GuestControllerTest {
   void serviceFailureReturnsErrorWithoutCookie(
       String scenario, RuntimeException failure, int expectedStatus, String expectedMessage)
       throws Exception {
-    when(guestService.guestSignUp(any(GuestSignUpRequest.class))).thenThrow(failure);
+    when(guestService.guestSignUpWithSession(any(GuestSignUpRequest.class))).thenThrow(failure);
 
     postJson("{}")
         .andExpect(status().is(expectedStatus))
@@ -334,7 +339,14 @@ class GuestControllerTest {
         .andExpect(content().string(not(containsString(TOKEN))))
         .andExpect(content().string(not(containsString("internal-test-detail"))));
 
-    verify(guestService).guestSignUp(new GuestSignUpRequest(null, null, null));
+    verify(guestService).guestSignUpWithSession(new GuestSignUpRequest(null, null, null));
+  }
+
+  private Instant stubIssuedSession() {
+    Instant expiresAt = Instant.now().plusSeconds(COOKIE_MAX_AGE);
+    when(guestService.guestSignUpWithSession(any(GuestSignUpRequest.class)))
+        .thenReturn(new IssuedSession(TOKEN, expiresAt));
+    return expiresAt;
   }
 
   private static Stream<Arguments> serviceFailures() {

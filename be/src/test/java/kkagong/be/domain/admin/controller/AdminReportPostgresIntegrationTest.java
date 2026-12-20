@@ -1058,7 +1058,7 @@ class AdminReportPostgresIntegrationTest {
 
   private long signUp(String nickname) {
     String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
-    return authService.validateToken(token);
+    return authService.validateHttpSession(token);
   }
 
   private long registerManager(String loginId) {

@@ -1,4 +1,4 @@
-import { cp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({ options: { 'same-origin': { type: 'boolean' } } });
@@ -12,6 +12,13 @@ await cp(source, output, { recursive: true });
 
 if (values['same-origin']) {
   await writeFile(new URL('api-origin.js', output), 'export const apiOrigin = null;\n');
+}
+
+const socialResult = new URL('./social-result.html', import.meta.url);
+for (const provider of ['google', 'kakao']) {
+  const directory = new URL(`auth/social/${provider}/`, output);
+  await mkdir(directory, { recursive: true });
+  await cp(socialResult, new URL('index.html', directory));
 }
 
 const index = new URL('index.html', output);

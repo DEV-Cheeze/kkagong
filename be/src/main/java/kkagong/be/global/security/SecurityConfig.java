@@ -5,6 +5,9 @@ import java.io.IOException;
 import java.time.Clock;
 import java.util.Optional;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
+import kkagong.be.domain.guest.oauth.GuestOAuthLinkController;
+import kkagong.be.domain.guest.oauth.GuestOAuthLoginController;
+import kkagong.be.domain.guest.oauth.GuestOAuthSignupController;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.global.exception.ErrorCode;
@@ -81,6 +84,14 @@ public class SecurityConfig {
         .authorizeHttpRequests(auth -> auth
             .requestMatchers(HttpMethod.POST, "/api/v1/guests/me").authenticated()
             .requestMatchers(MANAGER_ACTIVATION_PATH, MANAGER_ACTIVATION_PATH + "/csrf").authenticated()
+            // 계정 연동을 시작할 때와 구글에서 돌아왔을 때 모두 게스트 쿠키를 검증한다.
+            .requestMatchers(GuestOAuthLinkController.START_PATH, GuestOAuthLinkController.CALLBACK_PATH)
+                .authenticated()
+            .requestMatchers(HttpMethod.POST, GuestOAuthLoginController.START_PATH).permitAll()
+            .requestMatchers(HttpMethod.POST, GuestOAuthSignupController.SIGNUP_PATH).permitAll()
+            .requestMatchers(HttpMethod.GET, GuestOAuthLoginController.CALLBACK_PATH).permitAll()
+            // MVC가 GET과 같은 컨트롤러를 호출하는 HEAD는 로그인 콜백으로 처리하지 않는다.
+            .requestMatchers(HttpMethod.HEAD, GuestOAuthLoginController.CALLBACK_PATH).denyAll()
             // 전체 자료 삭제도 게스트 쿠키 인증을 통과한 요청만 허용한다.
             .requestMatchers(HttpMethod.DELETE, "/api/v1/guests/me").authenticated()
             // IP 차단 예외인 문의 접수와 조회에도 게스트 쿠키 인증을 요구한다.

@@ -131,7 +131,7 @@ class InquirySubmissionPostgresIntegrationTest {
       jdbc.update("DELETE FROM ip_block");
     });
     token = guestService.guestSignUp(new GuestSignUpRequest("문의 작성자", null, null));
-    guestId = authService.validateToken(token);
+    guestId = authService.validateHttpSession(token);
     http = RestClient.builder().baseUrl("http://127.0.0.1:" + port).build();
 
     // AWS 요청과 본문을 기록하고, 업로드한 버전을 지정한 삭제가 파일을 지우도록 한다.

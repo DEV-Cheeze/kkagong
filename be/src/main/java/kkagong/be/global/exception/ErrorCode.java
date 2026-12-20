@@ -17,6 +17,17 @@ public enum ErrorCode {
   FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다."),
   IP_BLOCKED(HttpStatus.FORBIDDEN, "운영 정책에 따라 이 IP의 서비스 이용이 제한되었습니다."),
   EXPIRED_TOKEN(HttpStatus.UNAUTHORIZED, "유효하지 않은 인증 정보입니다."),
+  INVALID_GOOGLE_LINK_REQUEST(HttpStatus.BAD_REQUEST, "구글 계정 연동을 처음부터 다시 시작해 주세요."),
+  INVALID_GOOGLE_LOGIN_REQUEST(HttpStatus.BAD_REQUEST, "구글 로그인을 처음부터 다시 시작해 주세요."),
+  INVALID_GOOGLE_SIGNUP_REQUEST(HttpStatus.BAD_REQUEST, "구글 로그인을 다시 진행한 뒤 가입해 주세요."),
+  GOOGLE_LINK_REQUIRED(HttpStatus.CONFLICT, "기존 게스트에 구글 계정을 연동해 주세요."),
+  GOOGLE_ACCOUNT_LINK_CONFLICT(HttpStatus.CONFLICT, "구글 계정 연동이 기존 연결과 충돌합니다."),
+  INVALID_KAKAO_LINK_REQUEST(HttpStatus.BAD_REQUEST, "카카오 계정 연동을 처음부터 다시 시작해 주세요."),
+  INVALID_KAKAO_LOGIN_REQUEST(HttpStatus.BAD_REQUEST, "카카오 로그인을 처음부터 다시 시작해 주세요."),
+  INVALID_KAKAO_SIGNUP_REQUEST(HttpStatus.BAD_REQUEST, "카카오 로그인을 다시 진행한 뒤 가입해 주세요."),
+  KAKAO_LINK_REQUIRED(HttpStatus.CONFLICT, "기존 게스트에 카카오 계정을 연동해 주세요."),
+  KAKAO_ACCOUNT_LINK_CONFLICT(HttpStatus.CONFLICT, "카카오 계정 연동이 기존 연결과 충돌합니다."),
+  GUEST_OAUTH_PROVIDER_UNAVAILABLE(HttpStatus.NOT_FOUND, "사용할 수 없는 소셜 인증 제공자입니다."),
 
   //5xx Error
   INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."),
