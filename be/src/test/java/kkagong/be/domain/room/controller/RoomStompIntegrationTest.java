@@ -476,9 +476,10 @@ class RoomStompIntegrationTest {
     }
   }
 
-  @Test
-  void expiresAtSixtySecondsFromLastHeartbeatAndRejectsLateHeartbeat() throws Exception {
-    GuestSession guest = signUp("무응답경계검증");
+  @ParameterizedTest(name = "무응답 처리 후 늦은 하트비트 전송 = {0}")
+  @ValueSource(booleans = {true, false})
+  void expiresAtSixtySecondsFromLastHeartbeatAndRejectsLateHeartbeat(boolean sendLateHeartbeat) throws Exception {
+    GuestSession guest = signUp(sendLateHeartbeat ? "늦은하트비트" : "무응답후종료");
     BlockingQueue<LastGuestSessionDisconnected> lastDisconnects = new LinkedBlockingQueue<>();
     ApplicationListener<ApplicationEvent> listener = observeLastDisconnects(guest, lastDisconnects);
     BlockingQueue<HeartbeatDelivery> heartbeatDeliveries = new LinkedBlockingQueue<>();
@@ -511,16 +512,18 @@ class RoomStompIntegrationTest {
       });
 
       roomTestClock.set(deadline.plusSeconds(1));
-      tab.sendMessage(new TextMessage("\n"));
-      HeartbeatDelivery late = heartbeatDeliveries.poll(5, SECONDS);
-      assertThat(late).as("만료된 소켓의 늦은 하트비트").isNotNull();
-      assertThat(late.sent()).isFalse();
-      assertThat(late.failure()).isInstanceOf(AccessDeniedException.class)
-          .hasMessage("만료된 STOMP 연결입니다. 다시 연결해 주세요.");
-
-      // 무응답으로 이미 정리된 연결의 실제 소켓 종료도 이벤트를 다시 발행하지 않는다.
-      tab.close();
-      assertThat(socketClosures.poll(5, SECONDS)).as("오래된 소켓의 종료 처리").isNotNull();
+      // STOMP 핸들러가 하트비트 거부 후 소켓을 닫으므로 클라이언트가 직접 닫는 경우를 따로 검증한다.
+      if (sendLateHeartbeat) {
+        tab.sendMessage(new TextMessage("\n"));
+        HeartbeatDelivery late = heartbeatDeliveries.poll(5, SECONDS);
+        assertThat(late).as("만료된 소켓의 늦은 하트비트").isNotNull();
+        assertThat(late.sent()).isFalse();
+        assertThat(late.failure()).isInstanceOf(AccessDeniedException.class)
+            .hasMessage("만료된 STOMP 연결입니다. 다시 연결해 주세요.");
+      } else {
+        tab.close();
+        assertThat(socketClosures.poll(5, SECONDS)).as("오래된 소켓의 종료 처리").isNotNull();
+      }
       sessionRegistry.expireInactiveSessions();
       assertThat(lastDisconnects).containsExactly(expected);
       assertFocusTotals(guest, Duration.between(NOW, deadline).toMillis());
