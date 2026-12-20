@@ -337,12 +337,14 @@
             <div class="settings-detail"><span>닉네임</span><strong id="settings-nickname"></strong></div>
             <div class="settings-detail"><span>유저 ID</span><strong id="settings-user-id">확인 중</strong></div>
             <div class="settings-detail" id="settings-order-line"><span>주문</span><strong id="settings-order"></strong></div>
+            <div class="settings-detail" id="settings-social-link-status" hidden><span>연동 상태</span><strong id="settings-social-link-value"></strong></div>
           </section>
           <div class="settings-profile-actions settings-section" role="group" aria-label="상세정보 메뉴">
             <button type="button" class="pixel-button" id="open-profile" aria-haspopup="dialog" aria-controls="visit-dialog">닉네임/캐릭터 변경</button>
             <button type="button" class="pixel-button" id="open-order" aria-haspopup="dialog" aria-controls="visit-dialog">메뉴판</button>
             <button type="button" class="pixel-button" id="space-shortcut">혼자 집중</button>
             <button type="button" class="pixel-button" id="open-inquiry" aria-haspopup="dialog" aria-controls="inquiry-dialog">1:1 문의</button>
+            <button type="button" class="pixel-button settings-social-link" id="open-social-link" aria-haspopup="dialog" aria-controls="social-link-dialog" hidden>연동 및 로그인</button>
             <a class="pixel-button settings-discord-link" href="https://discord.gg/uSe9heyywj" target="_blank" rel="noopener noreferrer">Discord</a>
           </div>
         </div>
@@ -1251,10 +1253,40 @@
     </div>
   </dialog>
 
-  <dialog id="visit-dialog" class="dialog visit-dialog" aria-labelledby="profile-title">
+  <dialog id="social-link-dialog" class="dialog visit-dialog social-card" aria-labelledby="social-link-title">
+    <div class="dialog-header">
+      <h2 id="social-link-title" class="pixel-type">계정 연동</h2>
+      <button type="button" class="pixel-button icon-button visit-close" id="close-social-link" aria-label="닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+    </div>
+    <form id="social-link-form" class="visit-profile-body">
+      <p class="social-link-note">지금까지의 집중 기록을 유지한 채 계정을 연결할 수 있어요.</p>
+      <div class="social-actions">
+        <button type="submit" class="pixel-button social-google" value="google">구글 계정 연동</button>
+        <button type="submit" class="pixel-button social-kakao" value="kakao">카카오 계정 연동</button>
+      </div>
+      <p id="social-link-error" class="social-error" role="alert" hidden></p>
+    </form>
+  </dialog>
+
+  <dialog id="visit-dialog" class="dialog visit-dialog" aria-labelledby="start-title">
+    <section id="visit-start" class="social-card" hidden>
+      <div class="dialog-header">
+        <h2 id="start-title" class="pixel-type">까공 시작하기</h2>
+      </div>
+      <div class="visit-profile-body">
+        <div class="social-actions">
+          <button type="button" class="pixel-button social-google" data-social-login="google">구글로 시작하기</button>
+          <button type="button" class="pixel-button social-kakao" data-social-login="kakao">카카오로 시작하기</button>
+          <button type="button" class="pixel-button pixel-primary" id="visit-as-guest">게스트로 활동하기</button>
+        </div>
+        <p id="visit-start-error" class="social-error" role="alert" hidden></p>
+      </div>
+    </section>
+
     <form id="visit-profile" class="visit-profile" hidden>
       <div class="dialog-header">
         <h2 id="profile-title" class="pixel-type">캐릭터와 닉네임</h2>
+        <button type="button" class="text-button" id="profile-back" hidden>뒤로</button>
         <button type="button" class="pixel-button icon-button visit-close" aria-label="닫기" hidden><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
       </div>
       <div class="visit-profile-body">
