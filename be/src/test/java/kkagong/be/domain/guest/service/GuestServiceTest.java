@@ -15,9 +15,11 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.entity.GuestSession;
 import kkagong.be.domain.guest.enums.CharacterType;
 import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import org.junit.jupiter.api.DisplayName;
@@ -46,6 +48,9 @@ class GuestServiceTest {
   private GuestRepository guestRepository;
 
   @Mock
+  private GuestSessionRepository guestSessionRepository;
+
+  @Mock
   private GuestSettingService guestSettingService;
 
   @Mock
@@ -70,6 +75,7 @@ class GuestServiceTest {
     verifyNoMoreInteractions(guestRepository);
     Guest guest = guestCaptor.getValue();
     verify(guestSettingService).initialize(guest);
+    verify(guestSessionRepository).save(any(GuestSession.class));
     assertThat(guest.getAuthTokenHash()).isEqualTo(TOKEN_HASH).isNotEqualTo(RAW_TOKEN);
     assertThat(guest.getNickname()).isEqualTo("공부하는사람");
     assertThat(guest.getCharacterType()).isEqualTo(CharacterType.Default_Female);

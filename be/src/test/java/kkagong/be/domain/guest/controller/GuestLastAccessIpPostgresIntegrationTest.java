@@ -235,6 +235,78 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   @Test
+  @DisplayName("가입 세션을 저장하고 재방문에서 같은 토큰의 만료만 연장한다")
+  void signupAndRevisitPersistOnlyTheMatchingSession() throws Exception {
+    GuestSession guest = signUp("세션 갱신", IPV4);
+    String tokenHash = legacyTokenHash(guest.guestId());
+    var issued = storedSession(tokenHash);
+    assertThat(tokenHash).isNotEqualTo(guest.cookie().getValue());
+    assertThat(issued).containsEntry("guest_id", guest.guestId())
+        .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
+
+    String otherHash = UUID.randomUUID().toString();
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("""
+          INSERT INTO guest_session (guest_id, token_hash, expires_at)
+          VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL '1 day')
+          """, guest.guestId(), otherHash);
+      // 관리자 연장을 포함한 게스트의 최종 만료 시각을 세션과 쿠키에 반영한다.
+      jdbc.update("UPDATE guest SET expires_at = expires_at + INTERVAL '7 days' WHERE guest_id = ?",
+          guest.guestId());
+    });
+    var other = storedSession(otherHash);
+
+    revisit(guest, IPV4);
+    revisit(guest, IPV4);
+
+    assertThat(storedSession(tokenHash)).containsEntry("id", issued.get("id"))
+        .containsEntry("created_at", issued.get("created_at"))
+        .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
+    assertThat(expiresAt(guest.guestId())).isAfter(((Timestamp) issued.get("expires_at")).toInstant());
+    assertThat(storedSession(otherHash)).isEqualTo(other);
+  }
+
+  @Test
+  @DisplayName("기존 쿠키의 세션 행이 빠져 있어도 재방문하면 한 행을 생성한다")
+  void revisitCreatesMissingLegacySession() throws Exception {
+    GuestSession guest = signUp("구버전 세션", IPV4);
+    String tokenHash = legacyTokenHash(guest.guestId());
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
+        assertThat(jdbc.update("DELETE FROM guest_session WHERE token_hash = ?", tokenHash)).isEqualTo(1));
+    assertThat(jdbc.queryForList("SELECT id FROM guest_session WHERE token_hash = ?", Long.class, tokenHash))
+        .isEmpty();
+
+    revisit(guest, IPV4);
+    var created = storedSession(tokenHash);
+    revisit(guest, IPV4);
+
+    assertThat(storedSession(tokenHash)).containsEntry("id", created.get("id"))
+        .containsEntry("guest_id", guest.guestId())
+        .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
+  }
+
+  @Test
+  @DisplayName("가입 세션 저장에 실패하면 게스트와 초기 설정을 롤백하고 쿠키를 발급하지 않는다")
+  void signupRollsBackWhenSessionInsertFails() throws Exception {
+    String nickname = "세션 저장 실패";
+    Long settingsBefore = jdbc.queryForObject("SELECT count(*) FROM guest_setting", Long.class);
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.executeWithoutResult(ignored ->
+        jdbc.execute("ALTER TABLE guest_session ADD CONSTRAINT reject_test_session CHECK (false) NOT VALID"));
+    try {
+      mvc.perform(signupRequest(nickname, IPV4))
+          .andExpect(status().isInternalServerError())
+          .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    } finally {
+      transaction.executeWithoutResult(ignored ->
+          jdbc.execute("ALTER TABLE guest_session DROP CONSTRAINT reject_test_session"));
+    }
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest WHERE nickname = ?", Long.class, nickname))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_setting", Long.class)).isEqualTo(settingsBefore);
+  }
+
+  @Test
   @DisplayName("가입 IP는 커밋 후 큐에 등록되고 롤백한 가입은 등록되지 않는다")
   void queuesSignupIpOnlyAfterCommit() throws Exception {
     var transaction = new TransactionTemplate(transactionManager);
@@ -1345,12 +1417,26 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   private GuestSession signUp(String nickname, String address, String... forwardedFor) throws Exception {
+    Instant startedAt = Instant.now();
     var response = mvc.perform(signupRequest(nickname, address, forwardedFor))
         .andExpect(status().isNoContent())
         .andExpect(content().string(""))
-        .andExpect(cookie().maxAge(COOKIE_NAME, (int) Duration.ofDays(30).getSeconds()))
         .andReturn().getResponse();
-    return new GuestSession(guestIdOf(nickname), nickname, response.getCookie(COOKIE_NAME));
+    long guestId = guestIdOf(nickname);
+    Cookie cookie = response.getCookie(COOKIE_NAME);
+    assertThat((long) cookie.getMaxAge()).isBetween(
+        Duration.between(Instant.now(), expiresAt(guestId)).getSeconds(),
+        Duration.between(startedAt, expiresAt(guestId)).getSeconds());
+    return new GuestSession(guestId, nickname, cookie);
+  }
+
+  private String legacyTokenHash(long guestId) {
+    return jdbc.queryForObject("SELECT auth_token_hash FROM guest WHERE guest_id = ?", String.class, guestId);
+  }
+
+  private Map<String, Object> storedSession(String tokenHash) {
+    return jdbc.queryForMap("SELECT id, guest_id, created_at, expires_at FROM guest_session WHERE token_hash = ?",
+        tokenHash);
   }
 
   private MockHttpServletRequestBuilder signupRequest(String nickname, String address, String... forwardedFor) {
