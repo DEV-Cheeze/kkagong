@@ -3,6 +3,7 @@ package kkagong.be.domain.guest.entity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
@@ -30,10 +31,7 @@ class GuestOAuthPostgresIntegrationTest {
 
   @BeforeAll
   void migrateFromV36() {
-    String url = System.getenv("GUEST_DELETION_POSTGRES_URL");
-    var source = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema,
-        System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_USER", "postgres"),
-        System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", ""));
+    var source = postgresDataSource(schema);
     jdbc = new JdbcTemplate(source);
     var migration = Flyway.configure().dataSource(source).schemas(schema);
     migration.target("36").load().migrate();
@@ -96,6 +94,60 @@ class GuestOAuthPostgresIntegrationTest {
   }
 
   @Test
+  void reconcilesOnlyActiveLegacyTokensAfterV38() {
+    String upgradeSchema = schema + "_v39";
+    var source = postgresDataSource(upgradeSchema);
+    var upgradeJdbc = new JdbcTemplate(source);
+    var migration = Flyway.configure().dataSource(source).schemas(upgradeSchema);
+    var before = new HashMap<String, Map<String, Object>>();
+
+    try {
+      // V38 적용을 마친 뒤에도 구버전 WAS가 가입·재방문한 상태를 재현한다.
+      migration.target("38").load().migrate();
+      var result = migration.target("39").callbacks(new BaseCallback() {
+        @Override
+        public boolean supports(Event event, Context context) {
+          return event == Event.BEFORE_EACH_MIGRATE;
+        }
+
+        @Override
+        public void handle(Event event, Context context) {
+          // V39와 같은 트랜잭션의 CURRENT_TIMESTAMP를 기준으로 만료 직전과 만료 경계를 만든다.
+          var migrationJdbc = new JdbcTemplate(new SingleConnectionDataSource(context.getConnection(), true));
+          insertReconciliationFixtures(migrationJdbc);
+          for (var session : migrationJdbc.queryForList("SELECT * FROM guest_session")) {
+            before.put((String) session.get("token_hash"), session);
+          }
+        }
+      }).load().migrate();
+
+      assertThat(result.migrationsExecuted).isEqualTo(1);
+      // 누락된 유효 토큰은 추가하고, 기한이 바뀐 유효 세션은 같은 행에서 만료 시각만 조정한다.
+      var created = sessionRow(upgradeJdbc, "missing-valid");
+      assertThat(created).containsEntry("guest_id", upgradeJdbc.queryForObject(
+          "SELECT guest_id FROM guest WHERE auth_token_hash = 'missing-valid'", Long.class));
+      for (String token : new String[]{"missing-valid", "active-stale"}) {
+        assertThat(sessionRow(upgradeJdbc, token)).containsEntry("expires_at",
+            upgradeJdbc.queryForMap("SELECT expires_at FROM guest WHERE auth_token_hash = ?", token)
+                .get("expires_at"));
+      }
+      var renewed = sessionRow(upgradeJdbc, "active-stale");
+      assertThat(renewed).containsEntry("id", before.get("active-stale").get("id"))
+          .containsEntry("created_at", before.get("active-stale").get("created_at"));
+
+      // 정확히 만료된 토큰과 이미 만료된 토큰은 보완하지 않고 폐기·만료 이력은 그대로 둔다.
+      assertThat(upgradeJdbc.queryForList("""
+          SELECT token_hash FROM guest_session WHERE token_hash IN ('missing-at-expiry', 'missing-expired')
+          """, String.class)).isEmpty();
+      for (String token : new String[]{"session-at-expiry", "session-expired", "session-revoked", "legacy-expired"}) {
+        assertThat(sessionRow(upgradeJdbc, token)).isEqualTo(before.get(token));
+      }
+    } finally {
+      upgradeJdbc.execute("DROP SCHEMA IF EXISTS " + upgradeSchema + " CASCADE");
+    }
+  }
+
+  @Test
   void rejectsDuplicateIdentityLinks() {
     long firstGuest = insertGuest("첫 번째 게스트");
     long secondGuest = insertGuest("두 번째 게스트");
@@ -145,6 +197,46 @@ class GuestOAuthPostgresIntegrationTest {
         VALUES (?, ?, 'Default_Male', 'Americano_ICE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + INTERVAL '30 days')
         RETURNING guest_id
         """, Long.class, UUID.randomUUID().toString(), nickname);
+  }
+
+  private static DriverManagerDataSource postgresDataSource(String schemaName) {
+    String url = System.getenv("GUEST_DELETION_POSTGRES_URL");
+    return new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schemaName,
+        System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_USER", "postgres"),
+        System.getenv().getOrDefault("GUEST_DELETION_POSTGRES_PASSWORD", ""));
+  }
+
+  private static void insertReconciliationFixtures(JdbcTemplate jdbc) {
+    // 기존 토큰 기한과 세션 기한을 독립적으로 지정하고, 세션 기한이 없는 토큰에는 행을 만들지 않는다.
+    jdbc.update("""
+        WITH fixtures(token_hash, guest_offset, session_offset, revoked) AS (VALUES
+            ('missing-valid', INTERVAL '1 microsecond', NULL::interval, false),
+            ('missing-at-expiry', INTERVAL '0 microseconds', NULL::interval, false),
+            ('missing-expired', INTERVAL '-1 microsecond', NULL::interval, false),
+            ('active-stale', INTERVAL '30 days', INTERVAL '1 day', false),
+            ('session-at-expiry', INTERVAL '30 days', INTERVAL '0 microseconds', false),
+            ('session-expired', INTERVAL '30 days', INTERVAL '-1 microsecond', false),
+            ('session-revoked', INTERVAL '30 days', INTERVAL '1 day', true),
+            ('legacy-expired', INTERVAL '-1 microsecond', INTERVAL '1 day', false)
+        ), inserted_guests AS (
+            INSERT INTO guest (auth_token_hash, nickname, character_type, drink_type, last_seen_at, expires_at)
+            SELECT token_hash, '세션 보정 게스트', 'Default_Male', 'Americano_ICE',
+                CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP + guest_offset
+            FROM fixtures
+            RETURNING guest_id, auth_token_hash
+        )
+        INSERT INTO guest_session (guest_id, token_hash, created_at, expires_at, revoked_at)
+        SELECT g.guest_id, f.token_hash, CURRENT_TIMESTAMP - INTERVAL '1 day',
+            CURRENT_TIMESTAMP + f.session_offset,
+            CASE WHEN f.revoked THEN CURRENT_TIMESTAMP - INTERVAL '1 hour' END
+        FROM inserted_guests g
+        JOIN fixtures f ON f.token_hash = g.auth_token_hash
+        WHERE f.session_offset IS NOT NULL
+        """);
+  }
+
+  private static Map<String, Object> sessionRow(JdbcTemplate jdbc, String tokenHash) {
+    return jdbc.queryForMap("SELECT * FROM guest_session WHERE token_hash = ?", tokenHash);
   }
 
   private Map<String, Object> readGuest(long guestId) {
