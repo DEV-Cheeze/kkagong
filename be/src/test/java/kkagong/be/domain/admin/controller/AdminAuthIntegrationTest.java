@@ -1153,8 +1153,14 @@ class AdminAuthIntegrationTest {
 
   private GuestSession saveGuestSession(Guest guest) {
     String token = guestTokens.generate();
-    guest.assignToken(guestTokens.hashForLookup(token));
+    String tokenHash = guestTokens.hashForLookup(token);
+    guest.assignToken(tokenHash);
     long guestId = guestRepository.saveAndFlush(guest).getGuestId();
+    // 직접 만든 게스트도 HTTP 세션 인증을 거칠 수 있도록 토큰과 기한을 함께 저장한다.
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbcTemplate.update("""
+        INSERT INTO guest_session (guest_id, token_hash, created_at, expires_at)
+        SELECT guest_id, auth_token_hash, last_seen_at, expires_at FROM guest WHERE guest_id = ?
+        """, guestId));
     return new GuestSession(guestId, "guestId=" + token);
   }
 

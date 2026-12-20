@@ -1,11 +1,37 @@
 package kkagong.be.domain.guest.repository;
 
+import java.time.Instant;
 import java.util.Optional;
-import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.entity.GuestSession;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface GuestSessionRepository extends JpaRepository<GuestSession, Long> {
 
-  Optional<GuestSession> findByGuestAndTokenHash(Guest guest, String tokenHash);
+  // 쿠키 해시로 인증 판단과 게스트 식별에 필요한 값만 조회한다.
+  @Query("""
+      SELECT s.guest.guestId AS guestId, s.expiresAt AS expiresAt, s.revokedAt AS revokedAt
+      FROM GuestSession s WHERE s.tokenHash = :tokenHash
+      """)
+  Optional<AuthenticationRow> findAuthentication(@Param("tokenHash") String tokenHash);
+
+  // 재방문에서 요청 세션이 여전히 유효할 때만 만료 시각을 갱신한다.
+  @Modifying
+  @Query("""
+      UPDATE GuestSession s SET s.expiresAt = :expiresAt
+      WHERE s.guest.guestId = :guestId AND s.tokenHash = :tokenHash
+        AND s.expiresAt > :now AND s.revokedAt IS NULL
+      """)
+  int renewActiveExpiration(@Param("guestId") Long guestId, @Param("tokenHash") String tokenHash,
+      @Param("now") Instant now, @Param("expiresAt") Instant expiresAt);
+
+  interface AuthenticationRow {
+    Long getGuestId();
+
+    Instant getExpiresAt();
+
+    Instant getRevokedAt();
+  }
 }

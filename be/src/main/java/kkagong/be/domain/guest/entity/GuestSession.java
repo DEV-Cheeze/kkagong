@@ -12,13 +12,11 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
-import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 
 @Entity
 @Table(name = "guest_session")
-@DynamicUpdate
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class GuestSession {
 
@@ -48,11 +46,5 @@ public class GuestSession {
     this.tokenHash = tokenHash;
     this.createdAt = createdAt;
     this.expiresAt = expiresAt;
-  }
-
-  public void renewUntil(Instant expiresAt) {
-    if (revokedAt == null) {
-      this.expiresAt = expiresAt;
-    }
   }
 }

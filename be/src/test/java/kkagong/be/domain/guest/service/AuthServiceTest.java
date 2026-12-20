@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.function.LongPredicate;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import org.junit.jupiter.api.DisplayName;
@@ -43,7 +44,7 @@ class AuthServiceTest {
   private GuestRepository guestRepository;
 
   @Mock
-  private GuestService guestService;
+  private GuestSessionRepository guestSessionRepository;
 
   @Mock
   private SessionTokenGenerator sessionTokenGenerator;
@@ -80,7 +81,7 @@ class AuthServiceTest {
 
     verify(guestRepository).findByAuthTokenHash(TOKEN_HASH);
     verify(guestRepository).existsById(GUEST_ID);
-    verifyNoInteractions(guestService);
+    verifyNoInteractions(guestSessionRepository);
   }
 
   @Test
@@ -94,7 +95,7 @@ class AuthServiceTest {
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
 
     verify(guestRepository).findByAuthTokenHash(TOKEN_HASH);
-    verifyNoInteractions(guestService, visitStore);
+    verifyNoInteractions(guestSessionRepository, visitStore);
   }
 
   @ParameterizedTest
@@ -111,7 +112,7 @@ class AuthServiceTest {
               exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN));
     }
 
-    verifyNoInteractions(guestService, visitStore);
+    verifyNoInteractions(guestSessionRepository, visitStore);
   }
 
   @Test
@@ -122,7 +123,7 @@ class AuthServiceTest {
 
     assertThatThrownBy(() -> authService.validateToken(TOKEN)).isSameAs(failure);
 
-    verifyNoInteractions(guestRepository, guestService);
+    verifyNoInteractions(guestRepository, guestSessionRepository);
   }
 
   @Test
@@ -135,7 +136,7 @@ class AuthServiceTest {
 
     assertThatThrownBy(() -> authService.validateToken(TOKEN)).isSameAs(failure);
 
-    verifyNoInteractions(guestService);
+    verifyNoInteractions(guestSessionRepository);
   }
 
   private void stubStoredGuest(LocalDateTime expiresAt) {

@@ -21,9 +21,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class GuestAuthenticationFilter extends OncePerRequestFilter {
 
   private static final String GUEST_TOKEN_COOKIE_NAME = "guestId";
+  private static final RequestMatcher STOMP_HANDSHAKE = PathPatternRequestMatcher.withDefaults()
+      .matcher(HttpMethod.GET, "/ws-stomp");
   private final AuthService authService;
   private final RequestMatcher excludedRequest = PathPatternRequestMatcher.withDefaults()
-      .matcher(HttpMethod.POST, "/api/v1/guests/signup");;
+      .matcher(HttpMethod.POST, "/api/v1/guests/signup");
 
 
   @Override
@@ -43,8 +45,12 @@ public class GuestAuthenticationFilter extends OncePerRequestFilter {
       return;
     }
 
-    Long id = authService.validateToken(token);
+    // 일반 HTTP는 세션 테이블을 사용한다. STOMP 핸드셰이크는 연결별 인증 전환 전까지 기존 조회를 사용한다.
+    Long id = STOMP_HANDSHAKE.matches(request)
+        ? authService.validateToken(token)
+        : authService.validateHttpSession(token);
 
+    // 검증된 게스트 ID를 기존 인증 주체로 전달해 컨트롤러에서 그대로 사용한다.
     UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(id, null, List.of(new SimpleGrantedAuthority("USER")));
     SecurityContextHolder.getContext().setAuthentication(authToken);
 

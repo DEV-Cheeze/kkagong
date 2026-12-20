@@ -109,7 +109,7 @@ class GuestControllerTest {
         new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true),
         Long.toString(AUTHENTICATED_GUEST_ID), "아이스 카페라떼");
     Instant expiresAt = Instant.now().plus(Duration.ofDays(45));
-    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID))
+    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID, TOKEN))
         .thenReturn(new VisitRenewal(guestMe, expiresAt));
 
     Instant requestStartedAt = Instant.now();
@@ -134,14 +134,14 @@ class GuestControllerTest {
         .andExpect(result -> assertThat(result.getResponse().getCookie(COOKIE_NAME)
             .getAttribute("SameSite")).isEqualTo("Lax"));
 
-    verify(guestService).getMeAndRenewVisit(AUTHENTICATED_GUEST_ID);
+    verify(guestService).getMeAndRenewVisit(AUTHENTICATED_GUEST_ID, TOKEN);
   }
 
   @Test
   @DisplayName("재방문 갱신이 실패하면 오류 응답을 반환하고 인증 쿠키를 갱신하지 않는다")
   void failedMeDoesNotRefreshCookie() throws Exception {
     authenticateGuest();
-    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID))
+    when(guestService.getMeAndRenewVisit(AUTHENTICATED_GUEST_ID, TOKEN))
         .thenThrow(new DataAccessResourceFailureException("방문 갱신 실패"));
 
     mockMvc.perform(post(ME_URL).secure(true).cookie(new Cookie(COOKIE_NAME, TOKEN)))

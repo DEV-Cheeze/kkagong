@@ -347,7 +347,7 @@ class GuestServiceH2IntegrationTest {
     StoredSettings storedSettings = findSettings(guestId);
 
     LocalDateTime before = LocalDateTime.now().minusSeconds(1);
-    var renewal = guestService.getMeAndRenewVisit(guestId);
+    var renewal = guestService.getMeAndRenewVisit(guestId, token);
     LocalDateTime after = LocalDateTime.now().plusSeconds(1);
 
     assertThat(renewal.response()).isEqualTo(new GuestMeResponse(

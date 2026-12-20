@@ -420,9 +420,18 @@ class GuestDeletionPostgresIntegrationTest {
 
   private Cookie issueGuestCookie(long guestId) {
     String token = sessionTokens.generate();
-    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbcTemplate.update(
-        "UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", sessionTokens.hashForLookup(token), guestId));
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> saveGuestCookie(guestId, token));
     return new Cookie("guestId", token);
+  }
+
+  private void saveGuestCookie(long guestId, String token) {
+    // 테스트에서 직접 만든 게스트에 레거시 핸드셰이크와 HTTP 인증에 사용할 세션을 발급한다.
+    jdbcTemplate.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?",
+        sessionTokens.hashForLookup(token), guestId);
+    jdbcTemplate.update("""
+        INSERT INTO guest_session (guest_id, token_hash, expires_at)
+        SELECT guest_id, auth_token_hash, expires_at FROM guest WHERE guest_id = ?
+        """, guestId);
   }
 
   private DeletionCases prepareDeletionCases(long guestId, long reporterId, long operatorId) {
@@ -508,8 +517,7 @@ class GuestDeletionPostgresIntegrationTest {
     var cookie = new Cookie("guestId", sessionTokens.generate());
     var transaction = new TransactionTemplate(transactionManager);
     transaction.executeWithoutResult(ignored -> {
-      jdbcTemplate.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?",
-          sessionTokens.hashForLookup(cookie.getValue()), guestId);
+      saveGuestCookie(guestId, cookie.getValue());
       jdbcTemplate.update("UPDATE daily_focus SET focus_date = ? WHERE guest_id = ?",
           focusId.getFocusDate(), guestId);
     });

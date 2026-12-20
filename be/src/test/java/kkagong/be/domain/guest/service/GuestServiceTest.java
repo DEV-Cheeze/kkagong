@@ -134,7 +134,7 @@ class GuestServiceTest {
     when(guestRepository.renewGuestExpiration(eq(guestId), any(LocalDateTime.class),
         any(LocalDateTime.class))).thenReturn(0);
 
-    assertThatThrownBy(() -> guestService.getMeAndRenewVisit(guestId))
+    assertThatThrownBy(() -> guestService.getMeAndRenewVisit(guestId, RAW_TOKEN))
         .isInstanceOfSatisfying(ErrorException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN));
 

@@ -87,7 +87,7 @@ public class GuestService {
   }
 
   @Transactional
-  public VisitRenewal getMeAndRenewVisit(Long guestId) {
+  public VisitRenewal getMeAndRenewVisit(Long guestId, String token) {
     // 잠금 안에서 직전 접속을 읽고 현재 시각으로 정상 접속을 갱신한다.
     LocalDateTime previousVisit = guestRepository.findLastSeenAtForUpdate(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
@@ -101,12 +101,12 @@ public class GuestService {
     ZoneId serverZone = ZoneId.systemDefault();
     Instant expiresAt = guest.getExpiresAt().atZone(serverZone).toInstant();
 
-    // 기존 인증에 사용된 토큰의 세션만 갱신한다. 이관 후 발급돼 빠진 행은 게스트 락 안에서 보완한다.
-    String tokenHash = guest.getAuthTokenHash();
-    guestSessionRepository.findByGuestAndTokenHash(guest, tokenHash).ifPresentOrElse(
-        session -> session.renewUntil(expiresAt),
-        () -> guestSessionRepository.save(new GuestSession(guest, tokenHash,
-            now.atZone(serverZone).toInstant(), expiresAt)));
+    // 필터 이후 세션이 만료·폐기됐을 수 있으므로 유효한 요청 세션만 갱신한다.
+    String tokenHash = sessionTokenGenerator.hashForLookup(token);
+    if (guestSessionRepository.renewActiveExpiration(guestId, tokenHash, Instant.now(), expiresAt) == 0) {
+      // 세션을 다시 만들지 않고 방문 갱신도 함께 롤백한다.
+      throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
+    }
 
     GuestSetting guestSetting = guest.getGuestSetting();
 

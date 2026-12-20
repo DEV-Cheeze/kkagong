@@ -75,7 +75,7 @@ public class GuestController {
       HttpServletResponse response) {
 
     // 방문 갱신 트랜잭션이 커밋된 뒤 최종 만료 시각까지 남은 초를 계산한다.
-    var renewal = guestService.getMeAndRenewVisit(guestId);
+    var renewal = guestService.getMeAndRenewVisit(guestId, token);
     refreshGuestCookie(response, token, renewal.expiresAt());
     return ApiResponse.ok(renewal.response());
   }

@@ -62,6 +62,7 @@ import kkagong.be.domain.guest.event.GuestVisitRecorded;
 import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
 import kkagong.be.domain.guest.service.GuestAccessIpCleanupScheduler;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.guest.service.SessionTokenGenerator;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import org.junit.jupiter.api.AfterAll;
@@ -157,6 +158,9 @@ class GuestLastAccessIpPostgresIntegrationTest {
   private GuestService guestService;
 
   @Autowired
+  private SessionTokenGenerator guestTokens;
+
+  @Autowired
   private GuestRetentionService retentionService;
 
   @Autowired
@@ -244,7 +248,9 @@ class GuestLastAccessIpPostgresIntegrationTest {
     assertThat(issued).containsEntry("guest_id", guest.guestId())
         .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
 
-    String otherHash = UUID.randomUUID().toString();
+    // 레거시 게스트 행에 없는 별도 기기의 토큰을 세션에만 발급한다.
+    String otherToken = guestTokens.generate();
+    String otherHash = guestTokens.hashForLookup(otherToken);
     new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
       jdbc.update("""
           INSERT INTO guest_session (guest_id, token_hash, expires_at)
@@ -256,19 +262,20 @@ class GuestLastAccessIpPostgresIntegrationTest {
     });
     var other = storedSession(otherHash);
 
-    revisit(guest, IPV4);
-    revisit(guest, IPV4);
+    var otherDevice = new GuestSession(guest.guestId(), guest.nickname(), new Cookie(COOKIE_NAME, otherToken));
+    revisit(otherDevice, IPV4);
+    revisit(otherDevice, IPV4);
 
-    assertThat(storedSession(tokenHash)).containsEntry("id", issued.get("id"))
-        .containsEntry("created_at", issued.get("created_at"))
+    assertThat(storedSession(otherHash)).containsEntry("id", other.get("id"))
+        .containsEntry("created_at", other.get("created_at"))
         .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
     assertThat(expiresAt(guest.guestId())).isAfter(((Timestamp) issued.get("expires_at")).toInstant());
-    assertThat(storedSession(otherHash)).isEqualTo(other);
+    assertThat(storedSession(tokenHash)).isEqualTo(issued);
   }
 
   @Test
-  @DisplayName("기존 쿠키의 세션 행이 빠져 있어도 재방문하면 한 행을 생성한다")
-  void revisitCreatesMissingLegacySession() throws Exception {
+  @DisplayName("기존 게스트 해시가 유효해도 세션 행이 없으면 HTTP 재방문을 거부한다")
+  void rejectsMissingSessionWithoutFallingBackToLegacyHash() throws Exception {
     GuestSession guest = signUp("구버전 세션", IPV4);
     String tokenHash = legacyTokenHash(guest.guestId());
     new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
@@ -276,13 +283,39 @@ class GuestLastAccessIpPostgresIntegrationTest {
     assertThat(jdbc.queryForList("SELECT id FROM guest_session WHERE token_hash = ?", Long.class, tokenHash))
         .isEmpty();
 
-    revisit(guest, IPV4);
-    var created = storedSession(tokenHash);
-    revisit(guest, IPV4);
+    mvc.perform(revisitRequest(guest, IPV4))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    assertThat(jdbc.queryForList("SELECT id FROM guest_session WHERE token_hash = ?", Long.class, tokenHash))
+        .isEmpty();
+  }
 
-    assertThat(storedSession(tokenHash)).containsEntry("id", created.get("id"))
-        .containsEntry("guest_id", guest.guestId())
-        .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @DisplayName("만료·폐기된 세션은 401을 반환하며 세션 기한을 갱신하지 않는다")
+  void rejectsExpiredOrRevokedSession(boolean revoked) throws Exception {
+    GuestSession guest = signUp(revoked ? "폐기 세션" : "만료 세션", IPV4);
+    String tokenHash = legacyTokenHash(guest.guestId());
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      if (revoked) {
+        jdbc.update("UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?", tokenHash);
+      } else {
+        jdbc.update("""
+            UPDATE guest_session
+            SET created_at = CURRENT_TIMESTAMP - INTERVAL '1 day', expires_at = CURRENT_TIMESTAMP
+            WHERE token_hash = ?
+            """, tokenHash);
+      }
+    });
+    var before = storedSession(tokenHash);
+    Instant guestExpiry = expiresAt(guest.guestId());
+
+    mvc.perform(revisitRequest(guest, IPV4))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+
+    assertThat(storedSession(tokenHash)).isEqualTo(before);
+    assertThat(expiresAt(guest.guestId())).isEqualTo(guestExpiry);
   }
 
   @Test
@@ -448,7 +481,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
     try (var paused = pauseIpWriter()) {
       withRequestAddress(IPV6, () -> new TransactionTemplate(transactionManager)
           .executeWithoutResult(ignored -> {
-            guestService.getMeAndRenewVisit(guest.guestId());
+            guestService.getMeAndRenewVisit(guest.guestId(), guest.cookie().getValue());
             assertThat(ipExecutor.getQueueSize()).isZero();
           }));
       assertThat(ipExecutor.getQueueSize()).isEqualTo(1);
