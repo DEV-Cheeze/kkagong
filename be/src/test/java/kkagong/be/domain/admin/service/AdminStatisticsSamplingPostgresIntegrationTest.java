@@ -349,7 +349,7 @@ class AdminStatisticsSamplingPostgresIntegrationTest {
     String tokenHash = sessionTokenGenerator.hashForLookup(guestCookie.substring("guestId=".length()));
     assertThat(jdbc.update("""
         INSERT INTO daily_focus (guest_id, focus_date, total_focus_ms)
-        SELECT guest_id, ?, ? FROM guest WHERE auth_token_hash = ?
+        SELECT guest_id, ?, ? FROM guest_session WHERE token_hash = ?
         """, date, focusMs, tokenHash)).isEqualTo(1);
   }
 

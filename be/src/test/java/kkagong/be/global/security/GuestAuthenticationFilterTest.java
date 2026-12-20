@@ -104,7 +104,7 @@ class GuestAuthenticationFilterTest {
   @DisplayName("검증 성공 후 다음 필터에는 원본 토큰 대신 확정된 게스트 ID가 인증 정보로 전달된다")
   void verifiedGuestIdIsAuthenticatedBeforeContinuing() throws Exception {
     request.setCookies(new Cookie("language", "ko"), new Cookie("guestId", TOKEN));
-    when(authService.validateToken(TOKEN)).thenReturn(GUEST_ID);
+    when(authService.validateHttpSession(TOKEN)).thenReturn(GUEST_ID);
     doAnswer(invocation -> {
       Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
       assertThat(authentication).isNotNull();
@@ -116,8 +116,21 @@ class GuestAuthenticationFilterTest {
 
     filter.doFilter(request, response, nextFilter);
 
-    verify(authService).validateToken(TOKEN);
+    verify(authService).validateHttpSession(TOKEN);
     verify(nextFilter).doFilter(request, response);
+  }
+
+  @Test
+  void stompHandshakePassesValidatedLoginSessionId() throws Exception {
+    var handshake = new MockHttpServletRequest("GET", "/ws-stomp");
+    handshake.setCookies(new Cookie("guestId", TOKEN));
+    when(authService.validateSession(TOKEN)).thenReturn(new AuthService.AuthenticatedGuestSession(GUEST_ID, 7L));
+
+    filter.doFilter(handshake, response, nextFilter);
+
+    assertThat(handshake.getAttribute(GuestAuthenticationFilter.GUEST_SESSION_ID_ATTRIBUTE)).isEqualTo(7L);
+    assertThat(SecurityContextHolder.getContext().getAuthentication().getPrincipal()).isEqualTo(GUEST_ID);
+    verify(nextFilter).doFilter(handshake, response);
   }
 
   @ParameterizedTest
@@ -125,7 +138,7 @@ class GuestAuthenticationFilterTest {
   @DisplayName("인증 예외는 앞단 처리기로 전파하며 인증 등록과 후속 요청 실행을 중단한다")
   void authenticationFailureStopsTheRequest(RuntimeException failure) {
     request.setCookies(new Cookie("guestId", TOKEN));
-    when(authService.validateToken(TOKEN)).thenThrow(failure);
+    when(authService.validateHttpSession(TOKEN)).thenThrow(failure);
 
     assertThatThrownBy(() -> filter.doFilter(request, response, nextFilter)).isSameAs(failure);
 
@@ -146,7 +159,7 @@ class GuestAuthenticationFilterTest {
   @DisplayName("앞단 예외 처리 필터와 연결하면 인증 실패는 401과 공통 ApiResponse로 반환한다")
   void authenticationErrorReturnsUnauthorizedApiResponse(ErrorCode errorCode) throws Exception {
     request.setCookies(new Cookie("guestId", TOKEN));
-    when(authService.validateToken(TOKEN)).thenThrow(new ErrorException(errorCode));
+    when(authService.validateHttpSession(TOKEN)).thenThrow(new ErrorException(errorCode));
 
     invokeWithExceptionHandler();
 
@@ -157,7 +170,7 @@ class GuestAuthenticationFilterTest {
   @DisplayName("인증 DB 장애는 401로 바꾸지 않고 500 공통 응답으로 반환하며 내부 정보를 노출하지 않는다")
   void databaseFailureReturnsInternalServerErrorApiResponse() throws Exception {
     request.setCookies(new Cookie("guestId", TOKEN));
-    when(authService.validateToken(TOKEN))
+    when(authService.validateHttpSession(TOKEN))
         .thenThrow(new DataAccessResourceFailureException("internal-database-detail"));
 
     invokeWithExceptionHandler();

@@ -20,14 +20,17 @@ import { attachInquiry } from './inquiry.js';
 import { coffeeMenu, validCoffee } from './coffee-menu.js';
 import { attachVisit, readNickname } from './visit.js';
 import { initializeLanguage, onLanguageChange, seatLabel, setAttribute, setText, t } from './localization.js';
-import { api, isApiMissing } from './api.js';
+import { isApiMissing } from './api.js';
 import { guestProfile, profileRequest, readGuest, submitGuestProfile } from './guest-api.js';
+import { canLinkSocialAccount, clearSocialFlow, readSocialResult, rememberSocialAccount,
+  requireSocialLink, signupWithSocialAccount, startSocialAuth } from './social-auth.js';
 import { createStompClient } from './stomp.js';
 import { createFocusStats } from './focus-api.js';
 import { focusDay } from './focus-history.js';
 import { taskDateFromStamp } from './task-store.js';
 
 initializeLanguage();
+const socialResult = readSocialResult();
 let guest;
 let preview = false;
 let guestError;
@@ -36,6 +39,9 @@ catch (error) {
   preview = isApiMissing(error);
   if (!preview && error.status !== 401) guestError = error;
 }
+let socialSignup = !guest && socialResult?.status === 'SIGNUP_REQUIRED' ? socialResult.provider : null;
+if (guest && socialResult?.status === 'LOGGED_IN') rememberSocialAccount(guest.userId);
+if (socialResult && !socialSignup && !guestError) clearSocialFlow();
 const isGuest = () => Boolean(guest);
 const stomp = createStompClient();
 
@@ -65,6 +71,15 @@ const seatHover = get('seat-hover');
 const note = get('session-note');
 const settingsPanel = get('settings-panel');
 const settingsToggle = get('settings-toggle');
+const socialLinkButton = get('open-social-link');
+const socialLinkStatus = get('settings-social-link-status');
+const socialLinkValue = get('settings-social-link-value');
+const socialProviderNames = { GOOGLE: '구글', KAKAO: '카카오' };
+const socialLinkDialog = get('social-link-dialog');
+const socialLinkForm = get('social-link-form');
+const socialLinkError = get('social-link-error');
+const socialLinkProviders = [...socialLinkForm.querySelectorAll('button')];
+const closeSocialLink = get('close-social-link');
 const profileToggle = get('self-profile-toggle');
 const settingsTabs = [...settingsPanel.querySelectorAll('[data-settings-tab]')];
 const fullscreenToggles = [...document.querySelectorAll('[data-fullscreen-toggle]')];
@@ -382,6 +397,7 @@ function coffeeSample(now = Date.now()) {
 function refreshProfile() {
   get('settings-nickname').textContent = session.nickname;
   get('settings-user-id').textContent = guest?.userId ?? '–';
+  updateSocialLinkStatus();
   setText(get('settings-order'), coffeeMenu[session.order] ?? '');
   scene?.setAvatar(session.avatar, session.order || 'mug');
   if (scene) scene.setCoffeeAmount(coffeeSample());
@@ -402,14 +418,31 @@ async function saveProfile(changes) {
   if (preview) return Object.assign(session, changes);
   const starting = !guest;
   const request = profileRequest(starting ? { order: session.order, ...changes } : changes);
-  let existing = guest;
-  if (starting) {
-    // Re-check the cookie before issuing another signup after a lost response.
-    try { existing = await readGuest(); } catch (error) { if (error.status !== 401) throw error; }
+  let submitted = request;
+  if (starting && socialSignup) {
+    try { await signupWithSocialAccount(socialSignup, request); }
+    catch (error) {
+      if (error.data?.status === 'LINK_REQUIRED') {
+        requireSocialLink(socialResult);
+        location.reload();
+      }
+      throw error;
+    }
+    guest = await readGuest();
+    rememberSocialAccount(guest.userId);
+    clearSocialFlow();
+    socialSignup = null;
+  } else {
+    let existing = guest;
+    if (starting) {
+      // Re-check the cookie before issuing another signup after a lost response.
+      try { existing = await readGuest(); } catch (error) { if (error.status !== 401) throw error; }
+    }
+    const result = await submitGuestProfile(request, { signup: !existing });
+    submitted = result.submitted;
+    if (starting) guest = existing ?? await readGuest();
+    if (existing && result.profile) existing.guestProfile = result.profile;
   }
-  const { profile: saved, submitted } = await submitGuestProfile(request, { signup: !existing });
-  if (starting) guest = existing ?? await readGuest();
-  if (existing && saved) existing.guestProfile = saved;
   const server = guestProfile(guest.guestProfile);
   profileOverrides ??= { userId: guest.userId };
   for (const [field, apiKey] of [['nickname', 'nickname'], ['order', 'drinkType']]) {
@@ -468,6 +501,54 @@ function showSettingsTab(selected) {
   }
 }
 
+function updateSocialLinkStatus() {
+  const canLink = canLinkSocialAccount(guest);
+  const linked = guest?.userId != null && !canLink;
+  socialLinkButton.hidden = !canLink;
+  socialLinkStatus.hidden = !linked;
+  if (!linked) return;
+
+  const providers = Array.isArray(guest.linkedProviders)
+    ? guest.linkedProviders.map(provider => t(socialProviderNames[provider] ?? provider)).join(' · ')
+    : '';
+  if (providers) setText(socialLinkValue, '{providers} 연동 완료', { providers });
+  else setText(socialLinkValue, '연동 완료');
+}
+
+function openSocialLink(provider) {
+  if (!canLinkSocialAccount(guest) || socialLinkDialog.open) return false;
+  socialLinkError.hidden = true;
+  socialLinkDialog.showModal();
+  const button = socialLinkProviders.find(item => item.value === provider) ?? socialLinkProviders[0];
+  button.focus({ preventScroll: true });
+  return true;
+}
+
+socialLinkButton.addEventListener('click', () => openSocialLink());
+window.addEventListener('pageshow', updateSocialLinkStatus);
+window.addEventListener('storage', updateSocialLinkStatus);
+onLanguageChange(updateSocialLinkStatus);
+closeSocialLink.addEventListener('click', () => socialLinkDialog.close());
+socialLinkDialog.addEventListener('cancel', event => {
+  if (closeSocialLink.disabled) event.preventDefault();
+});
+socialLinkForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (closeSocialLink.disabled || !event.submitter) return;
+  socialLinkError.hidden = true;
+  const buttons = [closeSocialLink, ...socialLinkProviders];
+  for (const button of buttons) button.disabled = true;
+  try {
+    await startSocialAuth(event.submitter.value, guest.userId);
+  } catch (error) {
+    setText(socialLinkError, error.message || '소셜 인증을 시작하지 못했어요. 다시 시도해 주세요.');
+    socialLinkError.hidden = false;
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+  if (!socialLinkError.hidden) event.submitter.focus({ preventScroll: true });
+});
+
 settingsToggle.addEventListener('click', () => showSettings(settingsPanel.hidden));
 outsideToggle.addEventListener('click', () => showOutdoorSettings(outsidePanel.hidden));
 for (const [index, tab] of settingsTabs.entries()) {
@@ -483,7 +564,8 @@ for (const [index, tab] of settingsTabs.entries()) {
   });
 }
 document.addEventListener('pointerdown', event => {
-  if (!settingsPanel.hidden && !get('room-settings').contains(event.target)) showSettings(false);
+  if (!settingsPanel.hidden && !get('room-settings').contains(event.target)
+    && !socialLinkDialog.contains(event.target)) showSettings(false);
   if (!outsidePanel.hidden && !cameraControls.contains(event.target)) showOutdoorSettings(false);
   if (roomAudio.isOpen() && !cameraControls.contains(event.target)) roomAudio.close();
 });
@@ -543,6 +625,12 @@ if (canFullscreen) {
 
 const visit = attachVisit({
   getProfile: () => session,
+  canChooseEntry: () => !guest && !preview,
+  onSocialLogin: startSocialAuth,
+  onChooseGuest() {
+    socialSignup = null;
+    clearSocialFlow();
+  },
   onOpen() {
     positionPin(menuBoardButton, null);
     clearSeatChoice();
@@ -969,6 +1057,14 @@ function showGuestError(error) {
   get('retry-connection').hidden = false;
 }
 
+function beginVisit() {
+  if (!guest && !preview) {
+    const missingSession = socialResult && !socialSignup;
+    visit.begin(socialSignup ? 'profile' : 'start', missingSession ? '로그인 세션을 확인하지 못했어요. 다시 시작해 주세요.' : undefined);
+  } else if (!session.nickname) visit.begin();
+  else if (!inMyRoom() && !session.order) visit.begin('menu');
+}
+
 window.addEventListener('guest-access-changed', ({ detail }) => {
   if (!guest) return;
   stomp.stop();
@@ -1019,8 +1115,10 @@ if (guestError) {
   refreshProfile();
   updateRoomControls();
   get('stage-feedback').hidden = true;
-  if ((!guest && !preview) || !session.nickname) visit.begin();
-  else if (!inMyRoom() && !session.order) visit.begin('menu');
+  const needsLink = socialResult?.status === 'LINK_REQUIRED' || socialResult?.status === 'SIGNUP_REQUIRED';
+  if (needsLink && openSocialLink(socialResult.provider)) {
+    socialLinkDialog.addEventListener('close', beginVisit, { once: true });
+  } else beginVisit();
 } catch (error) {
   console.error(error);
   stage.classList.add('fallback');

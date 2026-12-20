@@ -910,6 +910,20 @@ class GuestSessionIntegrationTest {
   }
 
   @Test
+  void rejectsSessionRevokedAfterAuthenticationWithoutRenewingVisit() throws Exception {
+    Cookie session = signUp("인증후폐기");
+    Long guestId = guestIdOf("인증후폐기");
+    Visit originalVisit = visitOf(guestId);
+    changeGuestAfterAuthentication(session, authenticatedId -> assertThat(jdbcTemplate.update(
+        "UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE guest_id = ?", authenticatedId))
+        .isEqualTo(1));
+
+    expectUnauthorized(post(ME_URL).secure(true).cookie(session), ErrorCode.EXPIRED_TOKEN);
+
+    assertThat(visitOf(guestId)).isEqualTo(originalVisit);
+  }
+
+  @Test
   void rejectsGuestThatIsDeletedAfterAuthenticationWithoutRefreshingCookie() throws Exception {
     Cookie session = signUp("인증후삭제");
     Long guestId = guestIdOf("인증후삭제");
@@ -1476,7 +1490,7 @@ class GuestSessionIntegrationTest {
       Long guestId = (Long) invocation.callRealMethod();
       change.accept(guestId);
       return guestId;
-    }).when(authService).validateToken(session.getValue());
+    }).when(authService).validateHttpSession(session.getValue());
   }
 
   private void expectUnauthorized(MockHttpServletRequestBuilder request, ErrorCode errorCode)

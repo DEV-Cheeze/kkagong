@@ -31,9 +31,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -476,9 +476,10 @@ class RoomStompIntegrationTest {
     }
   }
 
-  @Test
-  void expiresAtSixtySecondsFromLastHeartbeatAndRejectsLateHeartbeat() throws Exception {
-    GuestSession guest = signUp("무응답경계검증");
+  @ParameterizedTest(name = "무응답 처리 후 늦은 하트비트 전송 = {0}")
+  @ValueSource(booleans = {true, false})
+  void expiresAtSixtySecondsFromLastHeartbeatAndRejectsLateHeartbeat(boolean sendLateHeartbeat) throws Exception {
+    GuestSession guest = signUp(sendLateHeartbeat ? "늦은하트비트" : "무응답후종료");
     BlockingQueue<LastGuestSessionDisconnected> lastDisconnects = new LinkedBlockingQueue<>();
     ApplicationListener<ApplicationEvent> listener = observeLastDisconnects(guest, lastDisconnects);
     BlockingQueue<HeartbeatDelivery> heartbeatDeliveries = new LinkedBlockingQueue<>();
@@ -511,16 +512,18 @@ class RoomStompIntegrationTest {
       });
 
       roomTestClock.set(deadline.plusSeconds(1));
-      tab.sendMessage(new TextMessage("\n"));
-      HeartbeatDelivery late = heartbeatDeliveries.poll(5, SECONDS);
-      assertThat(late).as("만료된 소켓의 늦은 하트비트").isNotNull();
-      assertThat(late.sent()).isFalse();
-      assertThat(late.failure()).isInstanceOf(AccessDeniedException.class)
-          .hasMessage("만료된 STOMP 연결입니다. 다시 연결해 주세요.");
-
-      // 무응답으로 이미 정리된 연결의 실제 소켓 종료도 이벤트를 다시 발행하지 않는다.
-      tab.close();
-      assertThat(socketClosures.poll(5, SECONDS)).as("오래된 소켓의 종료 처리").isNotNull();
+      // STOMP 핸들러가 하트비트 거부 후 소켓을 닫으므로 클라이언트가 직접 닫는 경우를 따로 검증한다.
+      if (sendLateHeartbeat) {
+        tab.sendMessage(new TextMessage("\n"));
+        HeartbeatDelivery late = heartbeatDeliveries.poll(5, SECONDS);
+        assertThat(late).as("만료된 소켓의 늦은 하트비트").isNotNull();
+        assertThat(late.sent()).isFalse();
+        assertThat(late.failure()).isInstanceOf(AccessDeniedException.class)
+            .hasMessage("만료된 STOMP 연결입니다. 다시 연결해 주세요.");
+      } else {
+        tab.close();
+        assertThat(socketClosures.poll(5, SECONDS)).as("오래된 소켓의 종료 처리").isNotNull();
+      }
       sessionRegistry.expireInactiveSessions();
       assertThat(lastDisconnects).containsExactly(expected);
       assertFocusTotals(guest, Duration.between(NOW, deadline).toMillis());
@@ -2052,10 +2055,10 @@ class RoomStompIntegrationTest {
   void rejectsFramesAtGuestAuthenticationDeadline(SimpMessageType type) throws Exception {
     boolean subscribe = type == SimpMessageType.SUBSCRIBE;
     GuestSession guest = signUp(subscribe ? "만료구독" : "만료전송");
-    Instant expiresAt = setNearGuestExpiration(guest);
+    Instant expiresAt = setNearSessionExpiration(guest);
     roomTestClock.set(expiresAt.minusSeconds(1));
+    // CONNECTED 이후 바로 검사해 앞선 구독 해제 프레임이 만료를 먼저 감지하지 않게 한다.
     StompSession session = openSession(guest);
-    awaitSubscriptionProbe(session);
 
     String destination = subscribe ? "/user/queue/timer" : JOIN_DESTINATION;
     CompletableFuture<AccessDeniedException> denied = new CompletableFuture<>();
@@ -2083,7 +2086,7 @@ class RoomStompIntegrationTest {
   void suppressesNotificationsToAnExistingSubscriptionAtGuestAuthenticationDeadline() throws Exception {
     GuestSession expiring = signUp("만료통지차단");
     GuestSession active = signUp("만료통지관찰");
-    Instant expiresAt = setNearGuestExpiration(expiring);
+    Instant expiresAt = setNearSessionExpiration(expiring);
     roomTestClock.set(expiresAt.minusSeconds(1));
     StompSession expiringTab = joinRoom(expiring).session;
     StompSession activeTab = joinRoom(active).session;
@@ -2104,7 +2107,7 @@ class RoomStompIntegrationTest {
   @Test
   void keepsExistingTabAuthorizedWhenRevisitRenewsAuthentication() throws Exception {
     GuestSession guest = signUp("연장된탭인증");
-    Instant previousExpiresAt = setNearGuestExpiration(guest);
+    Instant previousExpiresAt = setNearSessionExpiration(guest);
     roomTestClock.set(previousExpiresAt.minusSeconds(1));
     StompSession session = openSession(guest);
     awaitSubscriptionProbe(session);
@@ -2756,11 +2759,11 @@ class RoomStompIntegrationTest {
         .values().stream().mapToInt(List::size).sum();
   }
 
-  private Instant setNearGuestExpiration(GuestSession guest) {
-    LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(5).withNano(0);
-    assertThat(jdbcTemplate.update("update guest set expires_at = ? where guest_id = ?",
-        expiresAt, guest.guestId())).isEqualTo(1);
-    return expiresAt.atZone(ZoneId.systemDefault()).toInstant();
+  private Instant setNearSessionExpiration(GuestSession guest) {
+    Instant expiresAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(300);
+    assertThat(jdbcTemplate.update("update guest_session set expires_at = ? where guest_id = ?",
+        expiresAt.atOffset(ZoneOffset.UTC), guest.guestId())).isEqualTo(1);
+    return expiresAt;
   }
 
   private ChannelInterceptor inboundRejectionProbe(SimpMessageType type, String destination,

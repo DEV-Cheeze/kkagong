@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import kkagong.be.domain.guest.dto.GuestProfile;
@@ -22,11 +23,14 @@ import kkagong.be.domain.guest.dto.GuestSettings;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.entity.GuestSession;
 import kkagong.be.domain.guest.entity.GuestSetting;
 import kkagong.be.domain.guest.enums.CharacterType;
 import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.enums.WorkPose;
+import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import kkagong.be.global.exception.ErrorCode;
@@ -61,7 +65,8 @@ import org.springframework.transaction.annotation.Transactional;
 })
 @AutoConfigureTestDatabase(replace = Replace.ANY)
 @ActiveProfiles("test")
-@Import({GuestService.class, GuestSettingService.class, AuthService.class, SessionTokenGenerator.class,
+@Import({GuestService.class, GuestIdentityRepository.class, GuestSettingService.class, AuthService.class,
+    SessionTokenGenerator.class,
     InMemoryVisitStore.class, InMemoryTimerStore.class, GuestServiceH2IntegrationTest.AuthTestConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class GuestServiceH2IntegrationTest {
@@ -93,6 +98,9 @@ class GuestServiceH2IntegrationTest {
   private GuestRepository guestRepository;
 
   @Autowired
+  private GuestSessionRepository guestSessions;
+
+  @Autowired
   private JdbcTemplate jdbcTemplate;
 
   @Autowired
@@ -117,7 +125,7 @@ class GuestServiceH2IntegrationTest {
   @ParameterizedTest(name = "{0}")
   @MethodSource("profileSelections")
   @DisplayName("프로필 선택·미선택 8조합을 실제 H2에 커밋하고 JDBC로 다시 읽어 검증한다")
-  void commitsGuestWithTokenHashAndResolvedProfile(
+  void commitsGuestWithSessionAndResolvedProfile(
       String scenario,
       GuestSignUpRequest request,
       String expectedNickname,
@@ -130,15 +138,13 @@ class GuestServiceH2IntegrationTest {
     String expectedHash = sessionTokenGenerator.hashForLookup(token);
 
     // 테스트 바깥 트랜잭션 없이 서비스가 커밋한 행을 JDBC로 읽어 JPA 캐시와 구분한다.
-    StoredGuest storedGuest = findGuestByHash(expectedHash);
+    StoredGuest storedGuest = findGuestBySessionHash(expectedHash);
     assertThat(storedGuest.guestId()).isPositive();
     assertThat(storedGuest.nickname()).isEqualTo(expectedNickname);
     assertThat(storedGuest.characterType()).isEqualTo(expectedCharacterType.name());
     assertThat(storedGuest.drinkType()).isEqualTo(expectedDrinkType.name());
-    assertThat(storedGuest.authTokenHash())
-        .isEqualTo(expectedHash)
-        .matches("[0-9a-f]{64}")
-        .isNotEqualTo(token);
+    assertThat(storedGuest.authTokenHash()).isNull();
+    assertThat(expectedHash).matches("[0-9a-f]{64}").isNotEqualTo(token);
     assertThat(storedGuest.lastSeenAt()).isNotNull();
     assertThat(storedGuest.expiresAt()).isEqualTo(storedGuest.lastSeenAt().plusDays(30));
     assertThat(storedGuest.createdAt()).isNotNull();
@@ -183,7 +189,7 @@ class GuestServiceH2IntegrationTest {
     String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
 
     assertThat(guestCount()).isEqualTo(1);
-    StoredGuest storedGuest = findGuestByHash(sessionTokenGenerator.hashForLookup(token));
+    StoredGuest storedGuest = findGuestBySessionHash(sessionTokenGenerator.hashForLookup(token));
     assertThat(storedGuest.nickname()).isEqualTo(expectedNickname);
   }
 
@@ -206,7 +212,7 @@ class GuestServiceH2IntegrationTest {
     String token = guestService.guestSignUp(request);
 
     assertThat(guestCount()).isEqualTo(1);
-    StoredGuest storedGuest = findGuestByHash(sessionTokenGenerator.hashForLookup(token));
+    StoredGuest storedGuest = findGuestBySessionHash(sessionTokenGenerator.hashForLookup(token));
     assertThat(storedGuest.nickname()).isEqualTo("까공이");
     assertThat(storedGuest.characterType()).isEqualTo(CharacterType.Default_Female.name());
     assertThat(storedGuest.drinkType()).isEqualTo(DrinkType.Americano_ICE.name());
@@ -223,11 +229,12 @@ class GuestServiceH2IntegrationTest {
 
     assertThat(firstToken).isNotEqualTo(secondToken);
     assertThat(guestCount()).isEqualTo(2);
-    StoredGuest firstGuest = findGuestByHash(sessionTokenGenerator.hashForLookup(firstToken));
-    StoredGuest secondGuest = findGuestByHash(sessionTokenGenerator.hashForLookup(secondToken));
+    StoredGuest firstGuest = findGuestBySessionHash(sessionTokenGenerator.hashForLookup(firstToken));
+    StoredGuest secondGuest = findGuestBySessionHash(sessionTokenGenerator.hashForLookup(secondToken));
     assertThat(firstGuest.guestId()).isNotEqualTo(secondGuest.guestId());
     assertThat(firstGuest.nickname()).isEqualTo(secondGuest.nickname());
-    assertThat(firstGuest.authTokenHash()).isNotEqualTo(secondGuest.authTokenHash());
+    assertThat(firstGuest.authTokenHash()).isNull();
+    assertThat(secondGuest.authTokenHash()).isNull();
   }
 
   @Test
@@ -274,7 +281,7 @@ class GuestServiceH2IntegrationTest {
         "첫게스트", CharacterType.Default_Male, DrinkType.Americano_ICE);
     String firstToken = guestService.guestSignUp(firstRequest);
     String hash = sessionTokenGenerator.hashForLookup(firstToken);
-    StoredGuest original = findGuestByHash(hash);
+    StoredGuest original = findGuestBySessionHash(hash);
 
     assertThatThrownBy(() -> guestService.guestSignUp(
         new GuestSignUpRequest("두번째게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE)))
@@ -284,14 +291,15 @@ class GuestServiceH2IntegrationTest {
             exception -> assertThat(exception.getSQLState()).isEqualTo("23505"));
 
     assertThat(guestCount()).isEqualTo(1);
-    assertThat(findGuestByHash(hash)).isEqualTo(original);
+    assertThat(findGuestBySessionHash(hash)).isEqualTo(original);
+    assertThat(settingCount()).isEqualTo(1);
   }
 
   @Test
   @DisplayName("가입 성공 시 게스트와 공통 설정 기본값 한 행이 함께 커밋된다")
   void signUpCommitsGuestAndDefaultSettingsTogether() {
     String token = guestService.guestSignUp(new GuestSignUpRequest(null, null, null));
-    StoredGuest guest = findGuestByHash(sessionTokenGenerator.hashForLookup(token));
+    StoredGuest guest = findGuestBySessionHash(sessionTokenGenerator.hashForLookup(token));
 
     assertThat(guestCount()).isEqualTo(1);
     assertThat(settingCount()).isEqualTo(1);
@@ -333,7 +341,7 @@ class GuestServiceH2IntegrationTest {
     String token = guestService.guestSignUp(new GuestSignUpRequest(
         "재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE));
     String tokenHash = sessionTokenGenerator.hashForLookup(token);
-    long guestId = findGuestByHash(tokenHash).guestId();
+    long guestId = findGuestBySessionHash(tokenHash).guestId();
     LocalDateTime previousVisit = LocalDateTime.now().minusDays(10);
     jdbcTemplate.update("update guest set last_seen_at = ?, expires_at = ? where guest_id = ?",
         previousVisit, previousVisit.plusDays(30), guestId);
@@ -347,14 +355,14 @@ class GuestServiceH2IntegrationTest {
     StoredSettings storedSettings = findSettings(guestId);
 
     LocalDateTime before = LocalDateTime.now().minusSeconds(1);
-    var renewal = guestService.getMeAndRenewVisit(guestId);
+    var renewal = guestService.getMeAndRenewVisit(guestId, token);
     LocalDateTime after = LocalDateTime.now().plusSeconds(1);
 
     assertThat(renewal.response()).isEqualTo(new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
         new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true),
-        Long.toString(guestId), "아이스 카페라떼"));
-    StoredGuest renewed = findGuestByHash(tokenHash);
+        Long.toString(guestId), "아이스 카페라떼", List.of()));
+    StoredGuest renewed = findGuestBySessionHash(tokenHash);
     assertThat(renewed.guestId()).isEqualTo(guestId);
     assertThat(renewed.lastSeenAt()).isBetween(before, after);
     assertThat(renewed.expiresAt()).isEqualTo(renewed.lastSeenAt().plusDays(30));
@@ -403,7 +411,7 @@ class GuestServiceH2IntegrationTest {
   void repeatedAuthenticationPreservesStoredGuestAndSettings() {
     String token = "1".repeat(64);
     LocalDateTime previousVisit = LocalDateTime.now().minusDays(1);
-    StoredGuest original = createStoredGuest(
+    StoredGuest original = createStoredGuestWithSession(
         token, previousVisit, previousVisit.plusDays(30));
     guestSettingService.initialize(guestRepository.findById(original.guestId()).orElseThrow());
     jdbcTemplate.update("""
@@ -414,8 +422,8 @@ class GuestServiceH2IntegrationTest {
         """, original.guestId());
     StoredSettings originalSettings = findSettings(original.guestId());
 
-    assertThat(authService.validateToken(token)).isEqualTo(original.guestId());
-    assertThat(authService.validateToken(token)).isEqualTo(original.guestId());
+    assertThat(authService.validateHttpSession(token)).isEqualTo(original.guestId());
+    assertThat(authService.validateHttpSession(token)).isEqualTo(original.guestId());
 
     assertThat(guestCount()).isEqualTo(1);
     assertThat(settingCount()).isEqualTo(1);
@@ -428,9 +436,9 @@ class GuestServiceH2IntegrationTest {
   void expiredAuthenticationDoesNotRenewStoredGuest() {
     String token = "2".repeat(64);
     LocalDateTime expiresAt = LocalDateTime.now().minusSeconds(1);
-    StoredGuest original = createStoredGuest(token, expiresAt.minusDays(30), expiresAt);
+    StoredGuest original = createStoredGuestWithSession(token, expiresAt.minusDays(30), expiresAt);
 
-    assertThatThrownBy(() -> authService.validateToken(token))
+    assertThatThrownBy(() -> authService.validateHttpSession(token))
         .isInstanceOfSatisfying(ErrorException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN));
 
@@ -441,12 +449,21 @@ class GuestServiceH2IntegrationTest {
   @Test
   @DisplayName("미등록 토큰의 인증 실패는 새 게스트나 설정을 생성하지 않는다")
   void unregisteredAuthenticationDoesNotCreateRows() {
-    assertThatThrownBy(() -> authService.validateToken("3".repeat(64)))
+    assertThatThrownBy(() -> authService.validateHttpSession("3".repeat(64)))
         .isInstanceOfSatisfying(ErrorException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
 
     assertThat(guestCount()).isZero();
     assertThat(settingCount()).isZero();
+  }
+
+  private StoredGuest createStoredGuestWithSession(
+      String token, LocalDateTime lastSeenAt, LocalDateTime expiresAt) {
+    StoredGuest stored = createStoredGuest(token, lastSeenAt, expiresAt);
+    ZoneId zone = ZoneId.systemDefault();
+    guestSessions.saveAndFlush(new GuestSession(guestRepository.getReferenceById(stored.guestId()),
+        stored.authTokenHash(), lastSeenAt.atZone(zone).toInstant(), expiresAt.atZone(zone).toInstant()));
+    return stored;
   }
 
   private StoredGuest createStoredGuest(
@@ -504,12 +521,24 @@ class GuestServiceH2IntegrationTest {
     return jdbcTemplate.queryForObject("select count(*) from guest", Long.class);
   }
 
+  private StoredGuest findGuestBySessionHash(String hash) {
+    long guestId = jdbcTemplate.queryForObject("select guest_id from guest_session where token_hash = ?",
+        Long.class, hash);
+    return findGuest(guestId);
+  }
+
   private StoredGuest findGuestByHash(String hash) {
+    long guestId = jdbcTemplate.queryForObject("select guest_id from guest where auth_token_hash = ?",
+        Long.class, hash);
+    return findGuest(guestId);
+  }
+
+  private StoredGuest findGuest(long guestId) {
     return jdbcTemplate.queryForObject("""
         select guest_id, nickname, character_type, drink_type, auth_token_hash,
                last_seen_at, expires_at, created_at, last_modified_at
         from guest
-        where auth_token_hash = ?
+        where guest_id = ?
         """, (resultSet, rowNumber) -> new StoredGuest(
         resultSet.getLong("guest_id"),
         resultSet.getString("nickname"),
@@ -520,7 +549,7 @@ class GuestServiceH2IntegrationTest {
         resultSet.getObject("expires_at", LocalDateTime.class),
         resultSet.getObject("created_at", LocalDateTime.class),
         resultSet.getObject("last_modified_at", LocalDateTime.class)
-    ), hash);
+    ), guestId);
   }
 
   private void clearTestDatabase() throws SQLException {
