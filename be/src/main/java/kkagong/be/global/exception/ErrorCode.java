@@ -18,6 +18,7 @@ public enum ErrorCode {
   IP_BLOCKED(HttpStatus.FORBIDDEN, "운영 정책에 따라 이 IP의 서비스 이용이 제한되었습니다."),
   EXPIRED_TOKEN(HttpStatus.UNAUTHORIZED, "유효하지 않은 인증 정보입니다."),
   INVALID_GOOGLE_LINK_REQUEST(HttpStatus.BAD_REQUEST, "구글 계정 연동을 처음부터 다시 시작해 주세요."),
+  INVALID_GOOGLE_LOGIN_REQUEST(HttpStatus.BAD_REQUEST, "구글 로그인을 처음부터 다시 시작해 주세요."),
   GOOGLE_ACCOUNT_LINK_CONFLICT(HttpStatus.CONFLICT, "구글 계정 연동이 기존 연결과 충돌합니다."),
 
   //5xx Error

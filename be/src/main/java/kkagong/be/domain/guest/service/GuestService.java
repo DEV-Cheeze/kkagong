@@ -71,24 +71,41 @@ public class GuestService {
     // 게스트와 초기 설정, 첫 세션을 같은 트랜잭션에 저장한다.
     guestRepository.save(guest);
     guestSettingService.initialize(guest);
-    ZoneId serverZone = ZoneId.systemDefault();
-    Instant expiresAt = guest.getExpiresAt().atZone(serverZone).toInstant();
-    guestSessionRepository.save(new GuestSession(guest, hash,
-        guest.getLastSeenAt().atZone(serverZone).toInstant(), expiresAt));
+    IssuedSession issued = saveIssuedSession(guest, token, hash);
 
     // 가입 발급일은 커밋이 성공한 뒤 집계 단계에서 정한다.
     events.publishEvent(new GuestAccessRecorded.Issuance());
 
     // 신규 게스트의 첫 정상 접속도 IP 저장 대상으로 등록한다.
     publishGuestVisit(guest);
+    return issued;
+  }
+
+  @Transactional
+  public IssuedSession issueSessionForLogin(long guestId) {
+    // 소셜 계정에 연결된 기존 게스트의 방문을 갱신하고 새 기기의 세션 행만 추가한다.
+    LocalDateTime previousVisit = lockPreviousVisit(guestId);
+    LocalDateTime now = LocalDateTime.now();
+    renewGuestExpiration(guestId, now);
+    Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+    String token = sessionTokenGenerator.generate();
+    IssuedSession issued = saveIssuedSession(guest, token, sessionTokenGenerator.hashForLookup(token));
+    publishRevisit(guest, previousVisit, now);
+    return issued;
+  }
+
+  private IssuedSession saveIssuedSession(Guest guest, String token, String hash) {
+    ZoneId serverZone = ZoneId.systemDefault();
+    Instant expiresAt = guest.getExpiresAt().atZone(serverZone).toInstant();
+    guestSessionRepository.save(new GuestSession(guest, hash,
+        guest.getLastSeenAt().atZone(serverZone).toInstant(), expiresAt));
     return new IssuedSession(token, expiresAt);
   }
 
   @Transactional
   public VisitRenewal getMeAndRenewVisit(Long guestId, String token) {
     // 잠금 안에서 직전 접속을 읽고 현재 시각으로 정상 접속을 갱신한다.
-    LocalDateTime previousVisit = guestRepository.findLastSeenAtForUpdate(guestId)
-        .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
+    LocalDateTime previousVisit = lockPreviousVisit(guestId);
     LocalDateTime now = LocalDateTime.now();
     renewGuestExpiration(guestId, now);
 
@@ -111,6 +128,18 @@ public class GuestService {
     GuestSettings guestSettings = GuestSettings.from(guestSetting);
     GuestProfile guestProfile = GuestProfile.from(guest);
 
+    publishRevisit(guest, previousVisit, now);
+    GuestMeResponse response = new GuestMeResponse(guestProfile, guestSettings,
+        guestId.toString(), guestProfile.drinkType().displayName());
+    return new VisitRenewal(response, expiresAt);
+  }
+
+  private LocalDateTime lockPreviousVisit(long guestId) {
+    return guestRepository.findLastSeenAtForUpdate(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
+  }
+
+  private void publishRevisit(Guest guest, LocalDateTime previousVisit, LocalDateTime now) {
     // 서울 날짜가 바뀐 첫 요청만 실제 재방문일에 집계한다.
     LocalDate visitDate = toSeoulDate(now);
     if (visitDate.isAfter(toSeoulDate(previousVisit))) {
@@ -118,10 +147,6 @@ public class GuestService {
     }
     // 같은 날 다시 방문해도 정상 접속 IP는 새로 수집한다.
     publishGuestVisit(guest);
-
-    GuestMeResponse response = new GuestMeResponse(guestProfile, guestSettings,
-        guestId.toString(), guestProfile.drinkType().displayName());
-    return new VisitRenewal(response, expiresAt);
   }
 
   private void publishGuestVisit(Guest guest) {

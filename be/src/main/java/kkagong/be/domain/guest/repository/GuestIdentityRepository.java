@@ -1,5 +1,6 @@
 package kkagong.be.domain.guest.repository;
 
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -9,6 +10,13 @@ import org.springframework.stereotype.Repository;
 public class GuestIdentityRepository {
 
   private final JdbcTemplate jdbc;
+
+  public Optional<Long> findGuestId(String provider, String issuer, String subject) {
+    // V37의 issuer·subject UNIQUE로 인증된 소셜 계정에 연결된 게스트를 한 명만 조회한다.
+    return jdbc.queryForList("""
+        SELECT guest_id FROM guest_identity WHERE provider = ? AND issuer = ? AND subject = ?
+        """, Long.class, provider, issuer, subject).stream().findFirst();
+  }
 
   public boolean insertIfAbsent(long guestId, String provider, String issuer, String subject) {
     // 동일한 소셜 계정의 동시 연결은 DB의 UNIQUE 제약으로 한 건만 저장한다.

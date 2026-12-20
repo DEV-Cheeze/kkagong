@@ -2,6 +2,7 @@ package kkagong.be.domain.guest.oauth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -22,6 +23,8 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.Date;
 import java.util.Map;
 import java.util.UUID;
@@ -46,6 +49,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.databind.ObjectMapper;
@@ -61,6 +65,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
   private static final String SCHEMA = "google_link_" + UUID.randomUUID().toString().replace("-", "");
   private static final String CLIENT_ID = "test-google-link-client";
   private static final String REDIRECT_URI = "https://api.example.test" + GoogleGuestLinkController.CALLBACK_PATH;
+  private static final String LOGIN_FLOW_COOKIE = "__Host-GOOGLE_LOGIN_FLOW";
 
   @TestBean(methodName = "testGoogleClientRegistration")
   private ClientRegistration googleGuestClientRegistration;
@@ -194,6 +199,112 @@ class GoogleGuestLinkPostgresIntegrationTest {
     assertNoIdentity(guest.id());
   }
 
+  @Test
+  void signsInToExistingGuestWithNewSessionAndPreservesOtherDevice() throws Exception {
+    var guest = signUp("소셜 로그인 주인");
+    var link = start(guest.cookie());
+    callback(guest.cookie(), link.state(), issueCode(link, "returning-social-user")).andExpect(status().isOk());
+    String oldHash = tokens.hashForLookup(guest.cookie().getValue());
+    var oldSession = jdbc.queryForMap("SELECT * FROM guest_session WHERE token_hash = ?", oldHash);
+    long guestsBefore = rowCount("guest");
+
+    // 이전 쿠키가 유효하지 않아도 구글 로그인은 처음부터 진행할 수 있다.
+    var staleCookie = new Cookie("guestId", "0".repeat(64));
+    var started = startLogin(staleCookie);
+    var response = mvc.perform(loginCallback(started, issueCode(started.authorization(), "returning-social-user"))
+        .cookie(started.browserCookie(), staleCookie))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("LOGGED_IN"))
+        .andExpect(jsonPath("$.data.guestId").value(guest.id())).andReturn().getResponse();
+
+    Cookie issued = response.getCookie("guestId");
+    assertThat(issued).isNotNull();
+    assertThat(issued.getValue()).isNotEqualTo(guest.cookie().getValue());
+    assertThat(issued.isHttpOnly()).isTrue();
+    assertThat(issued.getSecure()).isTrue();
+    assertThat(issued.getAttribute("SameSite")).isEqualTo("Lax");
+    assertThat(response.getCookie(LOGIN_FLOW_COOKIE).getMaxAge()).isZero();
+    String newHash = tokens.hashForLookup(issued.getValue());
+    assertThat(jdbc.queryForMap("SELECT * FROM guest_session WHERE token_hash = ?", oldHash)).isEqualTo(oldSession);
+    assertThat(jdbc.queryForObject("SELECT guest_id FROM guest_session WHERE token_hash = ?", Long.class, newHash))
+        .isEqualTo(guest.id());
+    Instant expiry = jdbc.queryForObject("SELECT expires_at FROM guest_session WHERE token_hash = ?",
+        OffsetDateTime.class, newHash).toInstant();
+    assertThat((long) issued.getMaxAge()).isBetween(Duration.between(Instant.now(), expiry).getSeconds(), 30L * 86_400L);
+    assertThat(rowCount("guest")).isEqualTo(guestsBefore);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_session WHERE guest_id = ?", Long.class, guest.id()))
+        .isEqualTo(2L);
+
+    // 서로 다른 두 쿠키가 원래 프로필에 동일하게 접근할 수 있는지도 확인한다.
+    for (Cookie cookie : new Cookie[] {guest.cookie(), issued}) {
+      mvc.perform(post("/api/v1/guests/me").cookie(cookie)).andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.guestProfile.nickname").value("소셜 로그인 주인"));
+    }
+  }
+
+  @Test
+  void returnsSignupRequiredForUnlinkedAccountWithoutCreatingGuestOrSession() throws Exception {
+    long guestsBefore = rowCount("guest");
+    long identitiesBefore = rowCount("guest_identity");
+    long sessionsBefore = rowCount("guest_session");
+    var started = startLogin();
+
+    var response = mvc.perform(loginCallback(started, issueCode(started.authorization(), "unlinked-social-user"))
+        .cookie(started.browserCookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SIGNUP_REQUIRED"))
+        .andExpect(jsonPath("$.data.guestId").doesNotExist()).andReturn().getResponse();
+
+    assertThat(response.getCookie("guestId")).isNull();
+    assertThat(rowCount("guest")).isEqualTo(guestsBefore);
+    assertThat(rowCount("guest_identity")).isEqualTo(identitiesBefore);
+    assertThat(rowCount("guest_session")).isEqualTo(sessionsBefore);
+  }
+
+  @Test
+  void acceptsLoginCallbackOnlyForTheStartingBrowserAndConsumesStateOnce() throws Exception {
+    var started = startLogin();
+    var differentBrowser = startLogin();
+    String code = issueCode(started.authorization(), "login-browser-only");
+    int before = Provider.SERVER.exchanges.get();
+
+    mvc.perform(loginCallback(started, code)).andExpect(status().isBadRequest());
+    mvc.perform(loginCallback(started, code).cookie(differentBrowser.browserCookie())).andExpect(status().isForbidden());
+    mvc.perform(head(GoogleGuestLoginController.CALLBACK_PATH)
+        .param("state", started.authorization().state()).param("code", code).cookie(started.browserCookie()))
+        .andExpect(status().isUnauthorized());
+    assertThat(Provider.SERVER.exchanges.get()).isEqualTo(before);
+    mvc.perform(loginCallback(started, code).cookie(started.browserCookie())).andExpect(status().isOk());
+    mvc.perform(loginCallback(started, code).cookie(started.browserCookie())).andExpect(status().isBadRequest());
+    assertThat(Provider.SERVER.exchanges.get()).isEqualTo(before + 1);
+  }
+
+  @Test
+  void rollsBackVisitAndReturnsNoGuestCookieWhenNewSessionCannotBeSaved() throws Exception {
+    var guest = signUp("소셜 세션 롤백");
+    var link = start(guest.cookie());
+    callback(guest.cookie(), link.state(), issueCode(link, "rollback-social-user")).andExpect(status().isOk());
+    var previous = jdbc.queryForMap("SELECT last_seen_at, expires_at FROM guest WHERE guest_id = ?", guest.id());
+    long sessionsBefore = rowCount("guest_session");
+    var started = startLogin();
+
+    transactions.executeWithoutResult(ignored -> jdbc.execute("""
+        ALTER TABLE guest_session ADD CONSTRAINT reject_social_login_test_session
+        CHECK (guest_id <> %d) NOT VALID
+        """.formatted(guest.id())));
+    try {
+      var response = mvc.perform(loginCallback(started, issueCode(started.authorization(), "rollback-social-user"))
+          .cookie(started.browserCookie())).andExpect(status().isInternalServerError()).andReturn().getResponse();
+      assertThat(response.getCookie("guestId")).isNull();
+      assertThat(jdbc.queryForMap("SELECT last_seen_at, expires_at FROM guest WHERE guest_id = ?", guest.id()))
+          .isEqualTo(previous);
+      assertThat(rowCount("guest_session")).isEqualTo(sessionsBefore);
+    } finally {
+      transactions.executeWithoutResult(ignored -> jdbc.execute("""
+          ALTER TABLE guest_session DROP CONSTRAINT reject_social_login_test_session
+          """));
+    }
+  }
+
   private Guest signUp(String nickname) throws Exception {
     var cookie = mvc.perform(post("/api/v1/guests/signup").contentType(MediaType.APPLICATION_JSON)
         .content(json.writeValueAsString(Map.of("nickname", nickname))))
@@ -207,11 +318,39 @@ class GoogleGuestLinkPostgresIntegrationTest {
     var response = mvc.perform(post(GoogleGuestLinkController.START_PATH).cookie(cookie)
         .contentType(MediaType.APPLICATION_JSON).content("{}"))
         .andExpect(status().isOk()).andReturn().getResponse();
-    String url = json.readTree(response.getContentAsString()).path("data").path("authorizationUrl").asString();
+    return readAuthorization(response.getContentAsString(), REDIRECT_URI);
+  }
+
+  private StartedLogin startLogin(Cookie... cookies) throws Exception {
+    var request = post(GoogleGuestLoginController.START_PATH).contentType(MediaType.APPLICATION_JSON).content("{}");
+    if (cookies.length > 0) {
+      request.cookie(cookies);
+    }
+    var response = mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse();
+    var authorization = readAuthorization(response.getContentAsString(),
+        "https://api.example.test" + GoogleGuestLoginController.CALLBACK_PATH);
+    Cookie cookie = response.getCookie(LOGIN_FLOW_COOKIE);
+    assertThat(cookie).isNotNull();
+    assertThat(cookie.isHttpOnly()).isTrue();
+    assertThat(cookie.getSecure()).isTrue();
+    return new StartedLogin(authorization, cookie);
+  }
+
+  private Link readAuthorization(String body, String redirectUri) {
+    String url = json.readTree(body).path("data").path("authorizationUrl").asString();
     var params = UriComponentsBuilder.fromUriString(url).build().getQueryParams();
+    assertThat(decode(params.getFirst("redirect_uri"))).isEqualTo(redirectUri);
     assertThat(params.getFirst("code_challenge_method")).isEqualTo("S256");
     assertThat(params.getFirst("code_challenge")).isNotBlank();
     return new Link(decode(params.getFirst("state")), decode(params.getFirst("nonce")));
+  }
+
+  private MockHttpServletRequestBuilder loginCallback(StartedLogin started, String code) {
+    return get(GoogleGuestLoginController.CALLBACK_PATH).param("state", started.authorization().state()).param("code", code);
+  }
+
+  private long rowCount(String table) {
+    return jdbc.queryForObject("SELECT count(*) FROM " + table, Long.class);
   }
 
   private ResultActions callback(Cookie cookie, String state, String code) throws Exception {
@@ -256,6 +395,8 @@ class GoogleGuestLinkPostgresIntegrationTest {
   private record Guest(long id, Cookie cookie) {}
 
   private record Link(String state, String nonce) {}
+
+  private record StartedLogin(Link authorization, Cookie browserCookie) {}
 
   private static final class Provider {
     static final Provider SERVER = new Provider();
