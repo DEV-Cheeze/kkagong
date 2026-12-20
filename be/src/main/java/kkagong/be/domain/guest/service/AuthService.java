@@ -3,10 +3,9 @@ package kkagong.be.domain.guest.service;
 import jakarta.transaction.Transactional;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSessionRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository.AuthenticationRow;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
@@ -24,6 +23,17 @@ public class AuthService {
 
   @Transactional
   public Long validateHttpSession(String token) {
+    return authenticateSession(token).getGuestId();
+  }
+
+  @Transactional
+  public AuthenticatedStompSession validateStompSession(String token) {
+    // STOMP는 연결이 열린 뒤에도 같은 로그인 세션을 확인할 수 있게 행 ID를 함께 전달한다.
+    AuthenticationRow session = authenticateSession(token);
+    return new AuthenticatedStompSession(session.getGuestId(), session.getSessionId());
+  }
+
+  private AuthenticationRow authenticateSession(String token) {
     // 받은 쿠키를 해싱해 해당 세션과 소유 게스트를 조회한다.
     String tokenHash = sessionTokenGenerator.hashForLookup(token);
     var session = guestSessionRepository.findAuthentication(tokenHash)
@@ -33,31 +43,13 @@ public class AuthService {
     if (session.getRevokedAt() != null || !session.getExpiresAt().isAfter(Instant.now())) {
       throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
     }
-    return startVisit(session.getGuestId());
-  }
-
-  @Transactional
-  public Long validateToken(String token) {
-
-    String tokenHash = sessionTokenGenerator.hashForLookup(token);
-
-    Guest guest = guestRepository.findByAuthTokenHash(tokenHash).orElseThrow(() -> new ErrorException(
-        ErrorCode.UNAUTHORIZED)); //필터 관련 에러이기에 사용자가 존재하지 않는다는 에러를 반환할 경우, 공격자가 추론하기 쉬워 변경
-
-    LocalDateTime now = LocalDateTime.now();
-
-    if(!guest.getExpiresAt().isAfter(now)){ //토큰 만료 검사
-      throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
-    }
-
-    return startVisit(guest.getGuestId());
-  }
-
-  private Long startVisit(Long guestId) {
     // 세션이나 게스트 조회 후 삭제가 커밋됐을 수 있으므로 방문을 기록할 때 게스트를 다시 확인한다.
-    if (!visitStore.startVisitIfGuestExists(guestId, clock.instant(), guestRepository::existsById)) {
+    if (!visitStore.startVisitIfGuestExists(session.getGuestId(), clock.instant(), guestRepository::existsById)) {
       throw new ErrorException(ErrorCode.UNAUTHORIZED);
     }
-    return guestId;
+    return session;
+  }
+
+  public record AuthenticatedStompSession(long guestId, long sessionId) {
   }
 }

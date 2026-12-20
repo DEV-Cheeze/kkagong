@@ -15,9 +15,6 @@ import org.springframework.data.repository.query.Param;
 
 public interface GuestRepository extends JpaRepository<Guest, Long> {
 
-
-  Optional<Guest> findByAuthTokenHash(String authTokenHash);
-
   @Query("SELECT g.expiresAt FROM Guest g WHERE g.guestId = :guestId")
   Optional<LocalDateTime> findExpiresAtByGuestId(@Param("guestId") Long guestId);
 

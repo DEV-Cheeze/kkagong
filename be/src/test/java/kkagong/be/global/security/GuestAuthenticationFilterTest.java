@@ -121,14 +121,15 @@ class GuestAuthenticationFilterTest {
   }
 
   @Test
-  void stompHandshakeKeepsLegacyAuthentication() throws Exception {
+  void stompHandshakePassesValidatedLoginSessionId() throws Exception {
     var handshake = new MockHttpServletRequest("GET", "/ws-stomp");
     handshake.setCookies(new Cookie("guestId", TOKEN));
-    when(authService.validateToken(TOKEN)).thenReturn(GUEST_ID);
+    when(authService.validateStompSession(TOKEN)).thenReturn(new AuthService.AuthenticatedStompSession(GUEST_ID, 7L));
 
     filter.doFilter(handshake, response, nextFilter);
 
-    verify(authService).validateToken(TOKEN);
+    assertThat(handshake.getAttribute(GuestAuthenticationFilter.GUEST_SESSION_ID_ATTRIBUTE)).isEqualTo(7L);
+    assertThat(SecurityContextHolder.getContext().getAuthentication().getPrincipal()).isEqualTo(GUEST_ID);
     verify(nextFilter).doFilter(handshake, response);
   }
 

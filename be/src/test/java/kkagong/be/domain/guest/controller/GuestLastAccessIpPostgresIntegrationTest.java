@@ -1128,6 +1128,72 @@ class GuestLastAccessIpPostgresIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"missing", "expired", "revoked"})
+  @DisplayName("게스트 행이 유효해도 세션이 없거나 만료·폐기되면 STOMP 핸드셰이크는 401이다")
+  void rejectsStompHandshakeWithInvalidLoginSession(String state) throws Exception {
+    var guest = signUp("연결 " + state, IPV4);
+    String hash = legacyTokenHash(guest.guestId());
+    String invalidation = switch (state) {
+      case "missing" -> "DELETE FROM guest_session WHERE token_hash = ?";
+      case "expired" -> """
+          UPDATE guest_session SET created_at = CURRENT_TIMESTAMP - INTERVAL '2 days',
+              expires_at = CURRENT_TIMESTAMP - INTERVAL '1 day' WHERE token_hash = ?
+          """;
+      case "revoked" -> "UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?";
+      default -> throw new IllegalArgumentException(state);
+    };
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
+        assertThat(jdbc.update(invalidation, hash)).isEqualTo(1));
+
+    assertThat(expiresAt(guest.guestId())).isAfter(Instant.now());
+    assertStompHandshakeStatus(guest, IPV4, 401);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @DisplayName("만료 시각 도달과 폐기는 해당 세션의 두 탭만 종료하고 다른 기기의 구독·전송은 유지한다")
+  void closesOnlyTabsUsingTheInvalidLoginSession(boolean revoked) throws Exception {
+    var guest = signUp(revoked ? "기기별 폐기" : "기기별 만료", IPV4);
+    String primaryHash = legacyTokenHash(guest.guestId());
+    String otherToken = guestTokens.generate();
+    String otherHash = guestTokens.hashForLookup(otherToken);
+    Instant expiresAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(300);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("UPDATE guest_session SET expires_at = ? WHERE token_hash = ?",
+          expiresAt.atOffset(ZoneOffset.UTC), primaryHash);
+      jdbc.update("""
+          INSERT INTO guest_session (guest_id, token_hash, expires_at)
+          VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL '1 day')
+          """, guest.guestId(), otherHash);
+    });
+    var otherDevice = new GuestSession(guest.guestId(), guest.nickname(), new Cookie(COOKIE_NAME, otherToken));
+    doReturn(expiresAt.minusMillis(1)).when(clock).instant();
+
+    // 같은 세션은 IP가 다른 두 탭에서 쓰고, 다른 기기는 차단 대상 탭과 같은 IP에서 연결한다.
+    try (var firstTab = openStompTab(guest, IPV4);
+         var secondTab = openStompTab(guest, IPV6);
+         var otherTab = openStompTab(otherDevice, IPV4)) {
+      assertStompResponds(firstTab);
+      assertStompResponds(secondTab);
+      assertStompResponds(otherTab);
+
+      if (revoked) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
+            assertThat(jdbc.update("UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?",
+                primaryHash)).isEqualTo(1));
+      } else {
+        doReturn(expiresAt).when(clock).instant();
+      }
+
+      // 종료를 기다리는 동안 프레임을 보내지 않아도 정기 검사에서 해당 두 소켓이 닫혀야 한다.
+      assertStompClosed(firstTab, "SESSION_INVALID");
+      assertStompClosed(secondTab, "SESSION_INVALID");
+      assertStompResponds(otherTab);
+      assertThat(otherTab.closed).isNotDone();
+    }
+  }
+
   @Test
   @DisplayName("IP 차단을 롤백하면 기존 STOMP 연결이 유지되고 새 핸드셰이크도 허용된다")
   void keepsStompConnectedWhenIpBlockRollsBack() throws Exception {
@@ -1257,17 +1323,25 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   private void assertStompHandshakeForbidden(GuestSession guest, String ipAddress) {
+    assertStompHandshakeStatus(guest, ipAddress, 403);
+  }
+
+  private void assertStompHandshakeStatus(GuestSession guest, String ipAddress, int status) {
     var handshake = openWebSocket(guest, ipAddress, new WebSocket.Listener() {}).thenAccept(WebSocket::abort);
     assertThatThrownBy(() -> handshake.get(5, SECONDS))
         .hasCauseInstanceOf(WebSocketHandshakeException.class)
         .extracting(failure -> ((WebSocketHandshakeException) failure.getCause()).getResponse().statusCode())
-        .isEqualTo(403);
+        .isEqualTo(status);
   }
 
   private void assertStompClosedByIpBlock(StompTab tab) {
+    assertStompClosed(tab, "IP_BLOCKED");
+  }
+
+  private void assertStompClosed(StompTab tab, String reason) {
     assertThat(tab.closed).succeedsWithin(Duration.ofSeconds(5)).satisfies(closeStatus -> {
       assertThat(closeStatus.getCode()).isEqualTo(1008);
-      assertThat(closeStatus.getReason()).isEqualTo("IP_BLOCKED");
+      assertThat(closeStatus.getReason()).isEqualTo(reason);
     });
   }
 

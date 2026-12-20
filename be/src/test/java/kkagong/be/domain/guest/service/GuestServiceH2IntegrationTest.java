@@ -22,11 +22,13 @@ import kkagong.be.domain.guest.dto.GuestSettings;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.dto.response.GuestMeResponse;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.entity.GuestSession;
 import kkagong.be.domain.guest.entity.GuestSetting;
 import kkagong.be.domain.guest.enums.CharacterType;
 import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.enums.WorkPose;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
 import kkagong.be.domain.timer.service.InMemoryTimerStore;
 import kkagong.be.global.exception.ErrorCode;
@@ -91,6 +93,9 @@ class GuestServiceH2IntegrationTest {
 
   @Autowired
   private GuestRepository guestRepository;
+
+  @Autowired
+  private GuestSessionRepository guestSessions;
 
   @Autowired
   private JdbcTemplate jdbcTemplate;
@@ -403,7 +408,7 @@ class GuestServiceH2IntegrationTest {
   void repeatedAuthenticationPreservesStoredGuestAndSettings() {
     String token = "1".repeat(64);
     LocalDateTime previousVisit = LocalDateTime.now().minusDays(1);
-    StoredGuest original = createStoredGuest(
+    StoredGuest original = createStoredGuestWithSession(
         token, previousVisit, previousVisit.plusDays(30));
     guestSettingService.initialize(guestRepository.findById(original.guestId()).orElseThrow());
     jdbcTemplate.update("""
@@ -414,8 +419,8 @@ class GuestServiceH2IntegrationTest {
         """, original.guestId());
     StoredSettings originalSettings = findSettings(original.guestId());
 
-    assertThat(authService.validateToken(token)).isEqualTo(original.guestId());
-    assertThat(authService.validateToken(token)).isEqualTo(original.guestId());
+    assertThat(authService.validateHttpSession(token)).isEqualTo(original.guestId());
+    assertThat(authService.validateHttpSession(token)).isEqualTo(original.guestId());
 
     assertThat(guestCount()).isEqualTo(1);
     assertThat(settingCount()).isEqualTo(1);
@@ -428,9 +433,9 @@ class GuestServiceH2IntegrationTest {
   void expiredAuthenticationDoesNotRenewStoredGuest() {
     String token = "2".repeat(64);
     LocalDateTime expiresAt = LocalDateTime.now().minusSeconds(1);
-    StoredGuest original = createStoredGuest(token, expiresAt.minusDays(30), expiresAt);
+    StoredGuest original = createStoredGuestWithSession(token, expiresAt.minusDays(30), expiresAt);
 
-    assertThatThrownBy(() -> authService.validateToken(token))
+    assertThatThrownBy(() -> authService.validateHttpSession(token))
         .isInstanceOfSatisfying(ErrorException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN));
 
@@ -441,12 +446,21 @@ class GuestServiceH2IntegrationTest {
   @Test
   @DisplayName("미등록 토큰의 인증 실패는 새 게스트나 설정을 생성하지 않는다")
   void unregisteredAuthenticationDoesNotCreateRows() {
-    assertThatThrownBy(() -> authService.validateToken("3".repeat(64)))
+    assertThatThrownBy(() -> authService.validateHttpSession("3".repeat(64)))
         .isInstanceOfSatisfying(ErrorException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHORIZED));
 
     assertThat(guestCount()).isZero();
     assertThat(settingCount()).isZero();
+  }
+
+  private StoredGuest createStoredGuestWithSession(
+      String token, LocalDateTime lastSeenAt, LocalDateTime expiresAt) {
+    StoredGuest stored = createStoredGuest(token, lastSeenAt, expiresAt);
+    ZoneId zone = ZoneId.systemDefault();
+    guestSessions.saveAndFlush(new GuestSession(guestRepository.getReferenceById(stored.guestId()),
+        stored.authTokenHash(), lastSeenAt.atZone(zone).toInstant(), expiresAt.atZone(zone).toInstant()));
+    return stored;
   }
 
   private StoredGuest createStoredGuest(

@@ -31,9 +31,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -152,6 +152,7 @@ import tools.jackson.databind.ObjectMapper;
 @Import(RoomStompIntegrationTest.FixedClockConfig.class)
 // 고정 시각을 변경하는 사이 백그라운드 검사가 먼저 실행되지 않도록 만료 검사는 테스트에서 직접 호출한다.
 @MockitoBean(name = "stompHeartbeatTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
+@MockitoBean(name = "stompAuthenticationTaskScheduler", types = TaskScheduler.class, enforceOverride = true)
 class RoomStompIntegrationTest {
 
   private static final String JOIN_DESTINATION = "/app/rooms/join";
@@ -2052,7 +2053,7 @@ class RoomStompIntegrationTest {
   void rejectsFramesAtGuestAuthenticationDeadline(SimpMessageType type) throws Exception {
     boolean subscribe = type == SimpMessageType.SUBSCRIBE;
     GuestSession guest = signUp(subscribe ? "만료구독" : "만료전송");
-    Instant expiresAt = setNearGuestExpiration(guest);
+    Instant expiresAt = setNearSessionExpiration(guest);
     roomTestClock.set(expiresAt.minusSeconds(1));
     StompSession session = openSession(guest);
     awaitSubscriptionProbe(session);
@@ -2083,7 +2084,7 @@ class RoomStompIntegrationTest {
   void suppressesNotificationsToAnExistingSubscriptionAtGuestAuthenticationDeadline() throws Exception {
     GuestSession expiring = signUp("만료통지차단");
     GuestSession active = signUp("만료통지관찰");
-    Instant expiresAt = setNearGuestExpiration(expiring);
+    Instant expiresAt = setNearSessionExpiration(expiring);
     roomTestClock.set(expiresAt.minusSeconds(1));
     StompSession expiringTab = joinRoom(expiring).session;
     StompSession activeTab = joinRoom(active).session;
@@ -2104,7 +2105,7 @@ class RoomStompIntegrationTest {
   @Test
   void keepsExistingTabAuthorizedWhenRevisitRenewsAuthentication() throws Exception {
     GuestSession guest = signUp("연장된탭인증");
-    Instant previousExpiresAt = setNearGuestExpiration(guest);
+    Instant previousExpiresAt = setNearSessionExpiration(guest);
     roomTestClock.set(previousExpiresAt.minusSeconds(1));
     StompSession session = openSession(guest);
     awaitSubscriptionProbe(session);
@@ -2756,11 +2757,11 @@ class RoomStompIntegrationTest {
         .values().stream().mapToInt(List::size).sum();
   }
 
-  private Instant setNearGuestExpiration(GuestSession guest) {
-    LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(5).withNano(0);
-    assertThat(jdbcTemplate.update("update guest set expires_at = ? where guest_id = ?",
-        expiresAt, guest.guestId())).isEqualTo(1);
-    return expiresAt.atZone(ZoneId.systemDefault()).toInstant();
+  private Instant setNearSessionExpiration(GuestSession guest) {
+    Instant expiresAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(300);
+    assertThat(jdbcTemplate.update("update guest_session set expires_at = ? where guest_id = ?",
+        expiresAt.atOffset(ZoneOffset.UTC), guest.guestId())).isEqualTo(1);
+    return expiresAt;
   }
 
   private ChannelInterceptor inboundRejectionProbe(SimpMessageType type, String destination,

@@ -1,11 +1,13 @@
 package kkagong.be.global.stomp;
 
 import java.util.Map;
+import kkagong.be.global.security.GuestAuthenticationFilter;
 import kkagong.be.global.security.GuestIpBlockFilter;
 import kkagong.be.global.security.GuestIpBlockFilter.StompClientIp;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.http.server.ServletServerHttpRequest;
@@ -49,10 +51,18 @@ public class StompWebSocketConfig
       @Override
       public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
           WebSocketHandler handler, Map<String, Object> attributes) {
+        // HTTP 단계에서 검증한 로그인 세션을 이 WebSocket 연결의 인증 기준으로 넘긴다.
+        String sessionIdAttribute = GuestAuthenticationFilter.GUEST_SESSION_ID_ATTRIBUTE;
+        if (!(request instanceof ServletServerHttpRequest servletRequest)
+            || !(servletRequest.getServletRequest().getAttribute(sessionIdAttribute) instanceof Long sessionId)) {
+          response.setStatusCode(HttpStatus.UNAUTHORIZED);
+          return false;
+        }
+        attributes.put(sessionIdAttribute, sessionId);
+
         // 필터가 판정한 IP와 검사 당시의 최신 차단 ID를 이 WebSocket 세션에 보관한다.
-        if (request instanceof ServletServerHttpRequest servletRequest
-            && servletRequest.getServletRequest().getAttribute(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE)
-                instanceof StompClientIp clientIp) {
+        if (servletRequest.getServletRequest().getAttribute(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE)
+            instanceof StompClientIp clientIp) {
           attributes.put(GuestIpBlockFilter.CLIENT_IP_ATTRIBUTE, clientIp);
         }
         return true;
@@ -105,6 +115,14 @@ public class StompWebSocketConfig
     // 하트비트와 무응답 검사는 기존 타이머 종료 예약 스레드와 분리한다.
     ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
     scheduler.setThreadNamePrefix("stomp-heartbeat-");
+    return scheduler;
+  }
+
+  @Bean
+  public TaskScheduler stompAuthenticationTaskScheduler() {
+    // DB 조회가 지연돼도 브로커 하트비트와 무응답 처리는 계속 실행한다.
+    ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+    scheduler.setThreadNamePrefix("stomp-session-auth-");
     return scheduler;
   }
 

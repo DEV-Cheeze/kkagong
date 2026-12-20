@@ -272,7 +272,7 @@ class ReportSubmissionPostgresIntegrationTest {
 
   private GuestSession signUp(String nickname) {
     String token = guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null));
-    return new GuestSession(authService.validateToken(token), new Cookie("guestId", token));
+    return new GuestSession(authService.validateHttpSession(token), new Cookie("guestId", token));
   }
 
   private RoomParticipant seat(GuestSession guest, long roomId, int seatIndex) {
