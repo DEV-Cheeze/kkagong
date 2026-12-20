@@ -32,6 +32,7 @@ import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
 import kkagong.be.domain.guest.enums.SoundCodes;
 import kkagong.be.domain.guest.event.GuestAccessRecorded;
 import kkagong.be.domain.guest.event.GuestVisitRecorded;
+import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
@@ -50,6 +51,7 @@ public class GuestService {
 
   private final SessionTokenGenerator sessionTokenGenerator;
   private final GuestRepository guestRepository;
+  private final GuestIdentityRepository guestIdentityRepository;
   private final GuestSessionRepository guestSessionRepository;
   private final GuestSettingService guestSettingService;
   private final GuestSoundSettingRepository guestSoundSettingRepository;
@@ -135,9 +137,11 @@ public class GuestService {
     GuestSettings guestSettings = GuestSettings.from(guestSetting);
     GuestProfile guestProfile = GuestProfile.from(guest);
 
+    // 방문 갱신에 성공한 본인의 연결 정보를 응답에 포함한다.
+    List<String> linkedProviders = guestIdentityRepository.findProvidersByGuestId(guestId);
     publishRevisit(guest, previousVisit, now);
     GuestMeResponse response = new GuestMeResponse(guestProfile, guestSettings,
-        guestId.toString(), guestProfile.drinkType().displayName());
+        guestId.toString(), guestProfile.drinkType().displayName(), linkedProviders);
     return new VisitRenewal(response, expiresAt);
   }
 

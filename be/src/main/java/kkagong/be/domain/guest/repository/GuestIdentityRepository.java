@@ -1,5 +1,6 @@
 package kkagong.be.domain.guest.repository;
 
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -10,6 +11,13 @@ import org.springframework.stereotype.Repository;
 public class GuestIdentityRepository {
 
   private final JdbcTemplate jdbc;
+
+  public List<String> findProvidersByGuestId(long guestId) {
+    // 응답에 필요한 제공자 이름만 읽고 소셜 계정의 식별자는 조회하지 않는다.
+    return jdbc.queryForList("""
+        SELECT provider FROM guest_identity WHERE guest_id = ? ORDER BY provider
+        """, String.class, guestId);
+  }
 
   public Optional<Long> findGuestId(String provider, String issuer, String subject) {
     // V37의 issuer·subject UNIQUE로 인증된 소셜 계정에 연결된 게스트를 한 명만 조회한다.

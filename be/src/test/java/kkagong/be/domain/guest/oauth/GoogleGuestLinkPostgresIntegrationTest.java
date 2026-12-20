@@ -471,6 +471,9 @@ class GoogleGuestLinkPostgresIntegrationTest {
     var other = signUp("카카오 중복 연동");
     var google = start(owner.cookie());
     callback(owner.cookie(), google.state(), issueCode(google, "same-subject")).andExpect(status().isOk());
+    mvc.perform(post("/api/v1/guests/me").cookie(owner.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.linkedProviders.length()").value(1))
+        .andExpect(jsonPath("$.data.linkedProviders[0]").value("GOOGLE"));
     mvc.perform(post(KAKAO_LINK).contentType(MediaType.APPLICATION_JSON).content("{}"))
         .andExpect(status().isUnauthorized());
     Link kakao = startKakaoLink(owner.cookie());
@@ -482,6 +485,9 @@ class GoogleGuestLinkPostgresIntegrationTest {
     mvc.perform(kakaoLinkCallback(duplicate, Provider.KAKAO.issue(duplicate.nonce(), "same-subject", () -> {}))
         .cookie(other.cookie())).andExpect(status().isConflict());
     assertNoIdentity(other.id());
+    mvc.perform(post("/api/v1/guests/me").cookie(other.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.linkedProviders").isArray())
+        .andExpect(jsonPath("$.data.linkedProviders.length()").value(0));
     assertThat(jdbc.queryForList("""
         SELECT provider, issuer, subject FROM guest_identity WHERE guest_id = ? ORDER BY provider
         """, owner.id())).containsExactly(
@@ -499,7 +505,10 @@ class GoogleGuestLinkPostgresIntegrationTest {
     assertThat(jdbc.queryForList("SELECT * FROM guest_session WHERE guest_id = ?", owner.id()))
         .hasSize(2).containsAll(before);
     mvc.perform(post("/api/v1/guests/me").cookie(issued)).andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.guestProfile.nickname").value("카카오 연동 주인"));
+        .andExpect(jsonPath("$.data.guestProfile.nickname").value("카카오 연동 주인"))
+        .andExpect(jsonPath("$.data.linkedProviders.length()").value(2))
+        .andExpect(jsonPath("$.data.linkedProviders[0]").value("GOOGLE"))
+        .andExpect(jsonPath("$.data.linkedProviders[1]").value("KAKAO"));
   }
 
   @Test

@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import kkagong.be.domain.guest.dto.GuestProfile;
@@ -27,6 +28,7 @@ import kkagong.be.domain.guest.entity.GuestSetting;
 import kkagong.be.domain.guest.enums.CharacterType;
 import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.enums.WorkPose;
+import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.domain.guest.repository.GuestSettingRepository;
@@ -63,7 +65,8 @@ import org.springframework.transaction.annotation.Transactional;
 })
 @AutoConfigureTestDatabase(replace = Replace.ANY)
 @ActiveProfiles("test")
-@Import({GuestService.class, GuestSettingService.class, AuthService.class, SessionTokenGenerator.class,
+@Import({GuestService.class, GuestIdentityRepository.class, GuestSettingService.class, AuthService.class,
+    SessionTokenGenerator.class,
     InMemoryVisitStore.class, InMemoryTimerStore.class, GuestServiceH2IntegrationTest.AuthTestConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class GuestServiceH2IntegrationTest {
@@ -358,7 +361,7 @@ class GuestServiceH2IntegrationTest {
     assertThat(renewal.response()).isEqualTo(new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
         new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true),
-        Long.toString(guestId), "아이스 카페라떼"));
+        Long.toString(guestId), "아이스 카페라떼", List.of()));
     StoredGuest renewed = findGuestBySessionHash(tokenHash);
     assertThat(renewed.guestId()).isEqualTo(guestId);
     assertThat(renewed.lastSeenAt()).isBetween(before, after);
