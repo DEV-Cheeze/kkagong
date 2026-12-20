@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.callback.BaseCallback;
+import org.flywaydb.core.api.callback.Context;
+import org.flywaydb.core.api.callback.Event;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -14,6 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -36,6 +40,28 @@ class GuestOAuthPostgresIntegrationTest {
     existingGuestId = insertGuest("기존 게스트");
     existingGuest = readGuest(existingGuestId);
     migration.target("37").load().migrate();
+    migration.target("38").callbacks(new BaseCallback() {
+      @Override
+      public boolean supports(Event event, Context context) {
+        return event == Event.BEFORE_EACH_MIGRATE;
+      }
+
+      @Override
+      public void handle(Event event, Context context) {
+        // V38과 같은 트랜잭션의 CURRENT_TIMESTAMP를 사용해 정확한 만료 경계를 만든다.
+        var migrationJdbc = new JdbcTemplate(new SingleConnectionDataSource(context.getConnection(), true));
+        migrationJdbc.update("""
+            INSERT INTO guest (auth_token_hash, nickname, character_type, drink_type, last_seen_at, expires_at)
+            SELECT token_hash, '만료 경계 게스트', 'Default_Male', 'Americano_ICE',
+                CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP + expiry_offset
+            FROM (VALUES
+                ('legacy-still-valid', INTERVAL '1 microsecond'),
+                ('legacy-exact-expiry', INTERVAL '0 microseconds'),
+                ('legacy-already-expired', INTERVAL '-1 microsecond')
+            ) AS fixtures(token_hash, expiry_offset)
+            """);
+      }
+    }).load().migrate();
   }
 
   @AfterAll
@@ -48,6 +74,25 @@ class GuestOAuthPostgresIntegrationTest {
   @Test
   void preservesGuestCreatedBeforeMigration() {
     assertThat(readGuest(existingGuestId)).isEqualTo(existingGuest);
+  }
+
+  @Test
+  void copiesLegacyHashAndExpirationWithoutChangingThem() {
+    var session = jdbc.queryForMap("""
+        SELECT token_hash, expires_at, revoked_at FROM guest_session WHERE guest_id = ?
+        """, existingGuestId);
+
+    assertThat(session).containsEntry("token_hash", existingGuest.get("auth_token_hash"))
+        .containsEntry("expires_at", existingGuest.get("expires_at"))
+        .containsEntry("revoked_at", null);
+  }
+
+  @Test
+  void backfillsOnlyTokensStrictlyBeforeExpiration() {
+    assertThat(jdbc.queryForList("""
+        SELECT token_hash FROM guest_session
+        WHERE token_hash IN ('legacy-still-valid', 'legacy-exact-expiry', 'legacy-already-expired')
+        """, String.class)).containsExactly("legacy-still-valid");
   }
 
   @Test
