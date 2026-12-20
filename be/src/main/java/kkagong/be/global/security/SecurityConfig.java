@@ -7,6 +7,7 @@ import java.util.Optional;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
 import kkagong.be.domain.guest.oauth.GoogleGuestLinkController;
 import kkagong.be.domain.guest.oauth.GoogleGuestLoginController;
+import kkagong.be.domain.guest.oauth.GoogleGuestSignupController;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.global.exception.ErrorCode;
@@ -87,6 +88,7 @@ public class SecurityConfig {
             .requestMatchers(GoogleGuestLinkController.START_PATH, GoogleGuestLinkController.CALLBACK_PATH)
                 .authenticated()
             .requestMatchers(HttpMethod.POST, GoogleGuestLoginController.START_PATH).permitAll()
+            .requestMatchers(HttpMethod.POST, GoogleGuestSignupController.SIGNUP_PATH).permitAll()
             .requestMatchers(HttpMethod.GET, GoogleGuestLoginController.CALLBACK_PATH).permitAll()
             // MVC가 GET과 같은 컨트롤러를 호출하는 HEAD는 로그인 콜백으로 처리하지 않는다.
             .requestMatchers(HttpMethod.HEAD, GoogleGuestLoginController.CALLBACK_PATH).denyAll()

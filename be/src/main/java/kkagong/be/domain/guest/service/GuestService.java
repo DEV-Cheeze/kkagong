@@ -62,6 +62,11 @@ public class GuestService {
 
   @Transactional
   public IssuedSession guestSignUpWithSession(GuestSignUpRequest request) {
+    return registerGuest(request).session();
+  }
+
+  @Transactional
+  public RegisteredGuest registerGuest(GuestSignUpRequest request) {
     Guest guest = Guest.create(request.characterType(), request.nickname(), request.drinkType());
 
     // 쿠키에 발급할 원본 토큰을 만들고 조회용 해시는 첫 세션에만 저장한다.
@@ -78,7 +83,7 @@ public class GuestService {
 
     // 신규 게스트의 첫 정상 접속도 IP 저장 대상으로 등록한다.
     publishGuestVisit(guest);
-    return issued;
+    return new RegisteredGuest(guest.getGuestId(), issued);
   }
 
   @Transactional
@@ -273,6 +278,9 @@ public class GuestService {
   }
 
   public record IssuedSession(String token, Instant expiresAt) {
+  }
+
+  public record RegisteredGuest(long guestId, IssuedSession session) {
   }
 
   public record VisitRenewal(GuestMeResponse response, Instant expiresAt) {

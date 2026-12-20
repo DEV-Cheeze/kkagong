@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.util.List;
 import kkagong.be.domain.guest.oauth.GoogleGuestLinkController;
 import kkagong.be.domain.guest.oauth.GoogleGuestLoginController;
+import kkagong.be.domain.guest.oauth.GoogleGuestSignupController;
 import kkagong.be.domain.guest.service.AuthService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpMethod;
@@ -34,12 +35,13 @@ public class GuestAuthenticationFilter extends OncePerRequestFilter {
   private static final RequestMatcher COOKIE_INDEPENDENT = new OrRequestMatcher(
       PATHS.matcher(HttpMethod.POST, "/api/v1/guests/signup"),
       PATHS.matcher(HttpMethod.POST, GoogleGuestLoginController.START_PATH),
+      PATHS.matcher(HttpMethod.POST, GoogleGuestSignupController.SIGNUP_PATH),
       PATHS.matcher(HttpMethod.GET, GoogleGuestLoginController.CALLBACK_PATH));
 
 
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) throws ServletException {
-    // 게스트 가입과 소셜 로그인은 이전 쿠키가 만료됐어도 시작할 수 있다.
+    // 가입과 소셜 로그인은 이전 쿠키가 만료돼도 진행할 수 있다. 필요한 기존 세션 확인은 소셜 흐름에서 한다.
     return COOKIE_INDEPENDENT.matches(request);
   }
 

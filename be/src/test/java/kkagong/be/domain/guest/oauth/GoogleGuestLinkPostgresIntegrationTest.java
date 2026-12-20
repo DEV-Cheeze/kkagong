@@ -22,13 +22,17 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Date;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
 import org.junit.jupiter.api.AfterAll;
@@ -40,6 +44,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.config.oauth2.client.CommonOAuth2Provider;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.core.oidc.OidcScopes;
@@ -66,6 +71,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
   private static final String CLIENT_ID = "test-google-link-client";
   private static final String REDIRECT_URI = "https://api.example.test" + GoogleGuestLinkController.CALLBACK_PATH;
   private static final String LOGIN_FLOW_COOKIE = "__Host-GOOGLE_LOGIN_FLOW";
+  private static final String SIGNUP_COOKIE = "__Host-GOOGLE_SIGNUP";
 
   @TestBean(methodName = "testGoogleClientRegistration")
   private ClientRegistration googleGuestClientRegistration;
@@ -255,6 +261,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
         .andExpect(jsonPath("$.data.guestId").doesNotExist()).andReturn().getResponse();
 
     assertThat(response.getCookie("guestId")).isNull();
+    assertThat(response.getCookie(SIGNUP_COOKIE)).isNotNull();
     assertThat(rowCount("guest")).isEqualTo(guestsBefore);
     assertThat(rowCount("guest_identity")).isEqualTo(identitiesBefore);
     assertThat(rowCount("guest_session")).isEqualTo(sessionsBefore);
@@ -303,6 +310,146 @@ class GoogleGuestLinkPostgresIntegrationTest {
           ALTER TABLE guest_session DROP CONSTRAINT reject_social_login_test_session
           """));
     }
+  }
+
+  @Test
+  void signsUpVerifiedAccountWithDefaultSettingsAndFirstSession() throws Exception {
+    Cookie ticket = signupTicket("new-social-guest");
+    assertThat(ticket.isHttpOnly()).isTrue();
+    assertThat(ticket.getSecure()).isTrue();
+    assertThat(ticket.getAttribute("SameSite")).isEqualTo("Lax");
+    assertThat(ticket.getMaxAge()).isEqualTo(300);
+    var response = mvc.perform(signupRequest().cookie(ticket)).andExpect(status().isCreated())
+        .andExpect(jsonPath("$.data.status").value("SIGNED_UP")).andReturn().getResponse();
+
+    Cookie session = response.getCookie("guestId");
+    assertThat(session).isNotNull();
+    assertThat(session.isHttpOnly()).isTrue();
+    assertThat(session.getMaxAge()).isPositive();
+    assertThat(response.getCookie(SIGNUP_COOKIE).getMaxAge()).isZero();
+    long guestId = json.readTree(response.getContentAsString()).path("data").path("guestId").asLong();
+    assertThat(identityFor(guestId)).containsEntry("issuer", Provider.SERVER.issuer())
+        .containsEntry("provider", "GOOGLE").containsEntry("subject", "new-social-guest");
+    String hash = tokens.hashForLookup(session.getValue());
+    assertThat(jdbc.queryForMap("SELECT guest_id, token_hash FROM guest_session WHERE guest_id = ?", guestId))
+        .containsEntry("guest_id", guestId).containsEntry("token_hash", hash);
+    assertThat(jdbc.queryForMap("SELECT nickname, auth_token_hash FROM guest WHERE guest_id = ?", guestId))
+        .containsEntry("nickname", "까공이").containsEntry("auth_token_hash", null);
+
+    mvc.perform(post("/api/v1/guests/me").cookie(session)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestProfile.nickname").value("까공이"))
+        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25));
+    // 이미 소비된 증표는 새 쿠키 없이 다시 보내도 가입을 만들 수 없다.
+    mvc.perform(signupRequest().cookie(ticket)).andExpect(status().isBadRequest());
+    var login = startLogin();
+    mvc.perform(loginCallback(login, issueCode(login.authorization(), "new-social-guest")).cookie(login.browserCookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.guestId").value(guestId));
+  }
+
+  @Test
+  void pointsExistingGuestToLinkAtCallbackAndRechecksCookieBeforeSignup() throws Exception {
+    var guest = signUp("기존 공부 기록");
+    var started = startLogin(guest.cookie());
+    var response = mvc.perform(loginCallback(started, issueCode(started.authorization(), "must-link"))
+        .cookie(started.browserCookie(), guest.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("LINK_REQUIRED")).andReturn().getResponse();
+    assertThat(response.getCookie(SIGNUP_COOKIE)).isNull();
+    assertThat(response.getCookie("guestId")).isNull();
+    assertNoIdentity(guest.id());
+
+    Cookie ticket = signupTicket("recheck-at-signup");
+    long guestsBefore = rowCount("guest");
+    var linkResponse = mvc.perform(signupRequest().cookie(ticket, guest.cookie()))
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.data.status").value("LINK_REQUIRED"))
+        .andReturn().getResponse();
+    assertThat(linkResponse.getCookie("guestId")).isNull();
+    assertThat(rowCount("guest")).isEqualTo(guestsBefore);
+
+    transactions.executeWithoutResult(ignored -> jdbc.update("""
+        UPDATE guest_session SET created_at = CURRENT_TIMESTAMP - INTERVAL '1 day', expires_at = CURRENT_TIMESTAMP
+        WHERE guest_id = ?
+        """, guest.id()));
+    mvc.perform(signupRequest().cookie(ticket, guest.cookie())).andExpect(status().isCreated());
+    assertThat(rowCount("guest")).isEqualTo(guestsBefore + 1);
+  }
+
+  @Test
+  void rejectsSignupWithoutAValidTicket() throws Exception {
+    long guestsBefore = rowCount("guest");
+    mvc.perform(signupRequest()).andExpect(status().isBadRequest());
+    mvc.perform(signupRequest().cookie(new Cookie(SIGNUP_COOKIE, "0".repeat(64))))
+        .andExpect(status().isBadRequest());
+    assertThat(rowCount("guest")).isEqualTo(guestsBefore);
+  }
+
+  @Test
+  void allowsOnlyOneConcurrentSignupForTheSameGoogleAccount() throws Exception {
+    Cookie first = signupTicket("concurrent-signup");
+    Cookie second = signupTicket("concurrent-signup");
+    long guestsBefore = rowCount("guest");
+    long settingsBefore = rowCount("guest_setting");
+    long sessionsBefore = rowCount("guest_session");
+    var ready = new CountDownLatch(2);
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      var a = executor.submit(() -> submitSignupTogether(first, ready));
+      var b = executor.submit(() -> submitSignupTogether(second, ready));
+      var responses = List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS));
+      assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsExactlyInAnyOrder(201, 409);
+      assertThat(responses).filteredOn(item -> item.getStatus() == 409)
+          .allSatisfy(item -> assertThat(item.getCookie("guestId")).isNull());
+    }
+    assertThat(rowCount("guest")).isEqualTo(guestsBefore + 1);
+    assertThat(rowCount("guest_setting")).isEqualTo(settingsBefore + 1);
+    assertThat(rowCount("guest_session")).isEqualTo(sessionsBefore + 1);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_identity WHERE subject = 'concurrent-signup'", Long.class))
+        .isEqualTo(1L);
+  }
+
+  @Test
+  void rollsBackTheWholeSignupOnIdentitySaveFailureAndCanRetry() throws Exception {
+    Cookie ticket = signupTicket("rollback-signup");
+    long guestsBefore = rowCount("guest");
+    long settingsBefore = rowCount("guest_setting");
+    long identitiesBefore = rowCount("guest_identity");
+    long sessionsBefore = rowCount("guest_session");
+    transactions.executeWithoutResult(ignored -> jdbc.execute("""
+        ALTER TABLE guest_identity ADD CONSTRAINT reject_google_signup_test
+        CHECK (subject <> 'rollback-signup') NOT VALID
+        """));
+    try {
+      var failure = mvc.perform(signupRequest().cookie(ticket)).andExpect(status().isInternalServerError())
+          .andReturn().getResponse();
+      assertThat(failure.getCookie("guestId")).isNull();
+      assertThat(rowCount("guest")).isEqualTo(guestsBefore);
+      assertThat(rowCount("guest_setting")).isEqualTo(settingsBefore);
+      assertThat(rowCount("guest_identity")).isEqualTo(identitiesBefore);
+      assertThat(rowCount("guest_session")).isEqualTo(sessionsBefore);
+    } finally {
+      transactions.executeWithoutResult(ignored -> jdbc.execute("""
+          ALTER TABLE guest_identity DROP CONSTRAINT reject_google_signup_test
+          """));
+    }
+    mvc.perform(signupRequest().cookie(ticket)).andExpect(status().isCreated());
+  }
+
+  private Cookie signupTicket(String subject) throws Exception {
+    var started = startLogin();
+    var response = mvc.perform(loginCallback(started, issueCode(started.authorization(), subject))
+        .cookie(started.browserCookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("SIGNUP_REQUIRED")).andReturn().getResponse();
+    Cookie signupCookie = response.getCookie(SIGNUP_COOKIE);
+    assertThat(signupCookie).isNotNull();
+    return signupCookie;
+  }
+
+  private MockHttpServletRequestBuilder signupRequest() {
+    return post(GoogleGuestSignupController.SIGNUP_PATH).contentType(MediaType.APPLICATION_JSON).content("{}");
+  }
+
+  private MockHttpServletResponse submitSignupTogether(Cookie ticket, CountDownLatch ready) throws Exception {
+    ready.countDown();
+    assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+    return mvc.perform(signupRequest().cookie(ticket)).andReturn().getResponse();
   }
 
   private Guest signUp(String nickname) throws Exception {

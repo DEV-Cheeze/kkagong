@@ -34,6 +34,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class GuestServiceTest {
@@ -67,6 +68,11 @@ class GuestServiceTest {
   void returnsRawTokenAndSavesHashOnlyInSession() {
     when(sessionTokenGenerator.generate()).thenReturn(RAW_TOKEN);
     when(sessionTokenGenerator.hashForLookup(RAW_TOKEN)).thenReturn(TOKEN_HASH);
+    when(guestRepository.save(any(Guest.class))).thenAnswer(invocation -> {
+      Guest guest = invocation.getArgument(0);
+      ReflectionTestUtils.setField(guest, "guestId", 42L);
+      return guest;
+    });
 
     String result = guestService.guestSignUp(validRequest());
 
