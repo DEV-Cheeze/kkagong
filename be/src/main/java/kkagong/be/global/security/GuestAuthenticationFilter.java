@@ -7,9 +7,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
-import kkagong.be.domain.guest.oauth.GoogleGuestLinkController;
-import kkagong.be.domain.guest.oauth.GoogleGuestLoginController;
-import kkagong.be.domain.guest.oauth.GoogleGuestSignupController;
+import kkagong.be.domain.guest.oauth.GuestOAuthLinkController;
+import kkagong.be.domain.guest.oauth.GuestOAuthLoginController;
+import kkagong.be.domain.guest.oauth.GuestOAuthSignupController;
 import kkagong.be.domain.guest.service.AuthService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpMethod;
@@ -29,14 +29,14 @@ public class GuestAuthenticationFilter extends OncePerRequestFilter {
   private static final PathPatternRequestMatcher.Builder PATHS = PathPatternRequestMatcher.withDefaults();
   private static final RequestMatcher SESSION_ID_REQUIRED = new OrRequestMatcher(
       PATHS.matcher(HttpMethod.GET, "/ws-stomp"),
-      PATHS.matcher(HttpMethod.POST, GoogleGuestLinkController.START_PATH),
-      PATHS.matcher(HttpMethod.GET, GoogleGuestLinkController.CALLBACK_PATH));
+      PATHS.matcher(HttpMethod.POST, GuestOAuthLinkController.START_PATH),
+      PATHS.matcher(HttpMethod.GET, GuestOAuthLinkController.CALLBACK_PATH));
   private final AuthService authService;
   private static final RequestMatcher COOKIE_INDEPENDENT = new OrRequestMatcher(
       PATHS.matcher(HttpMethod.POST, "/api/v1/guests/signup"),
-      PATHS.matcher(HttpMethod.POST, GoogleGuestLoginController.START_PATH),
-      PATHS.matcher(HttpMethod.POST, GoogleGuestSignupController.SIGNUP_PATH),
-      PATHS.matcher(HttpMethod.GET, GoogleGuestLoginController.CALLBACK_PATH));
+      PATHS.matcher(HttpMethod.POST, GuestOAuthLoginController.START_PATH),
+      PATHS.matcher(HttpMethod.POST, GuestOAuthSignupController.SIGNUP_PATH),
+      PATHS.matcher(HttpMethod.GET, GuestOAuthLoginController.CALLBACK_PATH));
 
 
   @Override

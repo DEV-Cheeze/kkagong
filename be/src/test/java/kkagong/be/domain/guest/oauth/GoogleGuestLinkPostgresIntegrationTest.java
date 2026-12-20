@@ -61,7 +61,8 @@ import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
 @SpringBootTest(properties = {
-    "kkagong.oauth.google.enabled=true", "spring.jpa.show-sql=false", "kkagong.guest.expiration-cleanup-cron=-"
+    "kkagong.oauth.google.enabled=true", "kkagong.oauth.kakao.enabled=true",
+    "spring.jpa.show-sql=false", "kkagong.guest.expiration-cleanup-cron=-"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("postgresql")
@@ -69,12 +70,27 @@ class GoogleGuestLinkPostgresIntegrationTest {
 
   private static final String SCHEMA = "google_link_" + UUID.randomUUID().toString().replace("-", "");
   private static final String CLIENT_ID = "test-google-link-client";
-  private static final String REDIRECT_URI = "https://api.example.test" + GoogleGuestLinkController.CALLBACK_PATH;
+  private static final String KAKAO_CLIENT_ID = "test-kakao-rest-api-key";
+  private static final String KAKAO_SECRET = "test-kakao-client-secret";
+  private static final String GOOGLE_LINK = "/api/v1/guests/me/oauth/google/link";
+  private static final String GOOGLE_LINK_CALLBACK = GOOGLE_LINK + "/callback";
+  private static final String GOOGLE_LOGIN = "/api/v1/guests/oauth/google/login";
+  private static final String GOOGLE_LOGIN_CALLBACK = GOOGLE_LOGIN + "/callback";
+  private static final String GOOGLE_SIGNUP = "/api/v1/guests/oauth/google/signup";
+  private static final String KAKAO_LINK = "/api/v1/guests/me/oauth/kakao/link";
+  private static final String KAKAO_LOGIN = "/api/v1/guests/oauth/kakao/login";
+  private static final String KAKAO_SIGNUP = "/api/v1/guests/oauth/kakao/signup";
+  private static final String KAKAO_LOGIN_COOKIE = "__Host-KAKAO_LOGIN_FLOW";
+  private static final String KAKAO_SIGNUP_COOKIE = "__Host-KAKAO_SIGNUP";
+  private static final String REDIRECT_URI = "https://api.example.test" + GOOGLE_LINK_CALLBACK;
   private static final String LOGIN_FLOW_COOKIE = "__Host-GOOGLE_LOGIN_FLOW";
   private static final String SIGNUP_COOKIE = "__Host-GOOGLE_SIGNUP";
 
   @TestBean(methodName = "testGoogleClientRegistration")
   private ClientRegistration googleGuestClientRegistration;
+
+  @TestBean(methodName = "testKakaoClientRegistration")
+  private ClientRegistration kakaoGuestClientRegistration;
 
   @Autowired private MockMvc mvc;
   @Autowired private JdbcTemplate jdbc;
@@ -101,9 +117,20 @@ class GoogleGuestLinkPostgresIntegrationTest {
         .build();
   }
 
+  static ClientRegistration testKakaoClientRegistration() {
+    var kakao = new KakaoOidcConfiguration().kakaoGuestClientRegistration(
+        KAKAO_CLIENT_ID, KAKAO_SECRET, "https://api.example.test" + KAKAO_LINK + "/callback");
+    // 실제 카카오 클라이언트 설정에서 엔드포인트만 테스트용 OIDC 서버로 바꾼다.
+    String issuer = Provider.KAKAO.issuer();
+    return ClientRegistration.withClientRegistration(kakao)
+        .issuerUri(issuer).authorizationUri(issuer + "/authorize")
+        .tokenUri(issuer + "/token").jwkSetUri(issuer + "/jwks").build();
+  }
+
   @AfterAll
   static void cleanUp() {
     Provider.SERVER.server.stop(0);
+    Provider.KAKAO.server.stop(0);
     new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), username(), password()))
         .execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
   }
@@ -167,13 +194,13 @@ class GoogleGuestLinkPostgresIntegrationTest {
   @Test
   void rejectsUnauthenticatedExpiredAndRevokedSessionsAndInvalidState() throws Exception {
     var guest = signUp("만료 연동 확인");
-    mvc.perform(post(GoogleGuestLinkController.START_PATH).contentType(MediaType.APPLICATION_JSON).content("{}"))
+    mvc.perform(post(GOOGLE_LINK).contentType(MediaType.APPLICATION_JSON).content("{}"))
         .andExpect(status().isUnauthorized());
-    mvc.perform(post(GoogleGuestLinkController.START_PATH).cookie(guest.cookie())
+    mvc.perform(post(GOOGLE_LINK).cookie(guest.cookie())
         .contentType(MediaType.APPLICATION_FORM_URLENCODED)).andExpect(status().isUnsupportedMediaType());
     var start = start(guest.cookie());
     String code = issueCode(start, "expired-session");
-    mvc.perform(get(GoogleGuestLinkController.CALLBACK_PATH).param("state", start.state()).param("code", code))
+    mvc.perform(get(GOOGLE_LINK_CALLBACK).param("state", start.state()).param("code", code))
         .andExpect(status().isUnauthorized());
     callback(guest.cookie(), "invalid-state", code).andExpect(status().isBadRequest());
     transactions.executeWithoutResult(ignored -> jdbc.update("""
@@ -276,7 +303,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
 
     mvc.perform(loginCallback(started, code)).andExpect(status().isBadRequest());
     mvc.perform(loginCallback(started, code).cookie(differentBrowser.browserCookie())).andExpect(status().isForbidden());
-    mvc.perform(head(GoogleGuestLoginController.CALLBACK_PATH)
+    mvc.perform(head(GOOGLE_LOGIN_CALLBACK)
         .param("state", started.authorization().state()).param("code", code).cookie(started.browserCookie()))
         .andExpect(status().isUnauthorized());
     assertThat(Provider.SERVER.exchanges.get()).isEqualTo(before);
@@ -432,6 +459,126 @@ class GoogleGuestLinkPostgresIntegrationTest {
     mvc.perform(signupRequest().cookie(ticket)).andExpect(status().isCreated());
   }
 
+  @Test
+  void linksKakaoToTheSameGuestAsGoogleAndRejectsCrossGuestLink() throws Exception {
+    var owner = signUp("카카오 연동 주인");
+    var other = signUp("카카오 중복 연동");
+    var google = start(owner.cookie());
+    callback(owner.cookie(), google.state(), issueCode(google, "same-subject")).andExpect(status().isOk());
+    mvc.perform(post(KAKAO_LINK).contentType(MediaType.APPLICATION_JSON).content("{}"))
+        .andExpect(status().isUnauthorized());
+    Link kakao = startKakaoLink(owner.cookie());
+    String code = Provider.KAKAO.issue(kakao.nonce(), "same-subject", () -> {});
+    mvc.perform(kakaoLinkCallback(kakao, code).cookie(other.cookie())).andExpect(status().isForbidden());
+    mvc.perform(kakaoLinkCallback(kakao, code).cookie(owner.cookie())).andExpect(status().isOk());
+
+    Link duplicate = startKakaoLink(other.cookie());
+    mvc.perform(kakaoLinkCallback(duplicate, Provider.KAKAO.issue(duplicate.nonce(), "same-subject", () -> {}))
+        .cookie(other.cookie())).andExpect(status().isConflict());
+    assertNoIdentity(other.id());
+    assertThat(jdbc.queryForList("""
+        SELECT provider, issuer, subject FROM guest_identity WHERE guest_id = ? ORDER BY provider
+        """, owner.id())).containsExactly(
+        Map.of("provider", "GOOGLE", "issuer", Provider.SERVER.issuer(), "subject", "same-subject"),
+        Map.of("provider", "KAKAO", "issuer", Provider.KAKAO.issuer(), "subject", "same-subject"));
+
+    var before = jdbc.queryForList("SELECT * FROM guest_session WHERE guest_id = ?", owner.id());
+    var login = startKakaoLogin();
+    var loggedIn = mvc.perform(kakaoLoginCallback(login, "same-subject").cookie(login.browserCookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("LOGGED_IN"))
+        .andExpect(jsonPath("$.data.guestId").value(owner.id())).andReturn().getResponse();
+    Cookie issued = loggedIn.getCookie("guestId");
+    assertThat(issued).isNotNull();
+    assertThat(issued.getValue()).isNotEqualTo(owner.cookie().getValue());
+    assertThat(jdbc.queryForList("SELECT * FROM guest_session WHERE guest_id = ?", owner.id()))
+        .hasSize(2).containsAll(before);
+    mvc.perform(post("/api/v1/guests/me").cookie(issued)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestProfile.nickname").value("카카오 연동 주인"));
+  }
+
+  @Test
+  void signsUpKakaoWithProviderBoundTicketAndDefaultSettings() throws Exception {
+    var started = startKakaoLogin();
+    var response = mvc.perform(kakaoLoginCallback(started, "kakao-signup").cookie(started.browserCookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SIGNUP_REQUIRED"))
+        .andReturn().getResponse();
+    var ticket = response.getCookie(KAKAO_SIGNUP_COOKIE);
+    assertThat(ticket).isNotNull();
+    assertThat(ticket.getSecure()).isTrue();
+    assertThat(response.getCookie("guestId")).isNull();
+    mvc.perform(signupRequest().cookie(new Cookie(SIGNUP_COOKIE, ticket.getValue())))
+        .andExpect(status().isBadRequest());
+
+    var signedUp = mvc.perform(post(KAKAO_SIGNUP).contentType(MediaType.APPLICATION_JSON).content("{}").cookie(ticket))
+        .andExpect(status().isCreated()).andExpect(jsonPath("$.data.status").value("SIGNED_UP"))
+        .andReturn().getResponse();
+    long guestId = json.readTree(signedUp.getContentAsString()).path("data").path("guestId").asLong();
+    assertThat(identityFor(guestId)).containsEntry("provider", "KAKAO")
+        .containsEntry("issuer", Provider.KAKAO.issuer()).containsEntry("subject", "kakao-signup");
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_session WHERE guest_id = ?", Long.class, guestId))
+        .isEqualTo(1L);
+    mvc.perform(post("/api/v1/guests/me").cookie(signedUp.getCookie("guestId"))).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25));
+    mvc.perform(post(KAKAO_SIGNUP).contentType(MediaType.APPLICATION_JSON).content("{}").cookie(ticket))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void rejectsKakaoCallbackForAnotherProviderAndRejectsUnexpectedIssuer() throws Exception {
+    var kakao = startKakaoLogin();
+    var google = startLogin();
+    int before = Provider.KAKAO.exchanges.get();
+    String wrongIssuerCode = Provider.KAKAO.issue(kakao.authorization().nonce(), "wrong-issuer",
+        Provider.SERVER.issuer(), () -> {});
+
+    mvc.perform(get(KAKAO_LOGIN + "/callback").param("state", google.authorization().state()).param("code", wrongIssuerCode)
+        .cookie(kakao.browserCookie())).andExpect(status().isBadRequest());
+    assertThat(Provider.KAKAO.exchanges.get()).isEqualTo(before);
+    var response = mvc.perform(get(KAKAO_LOGIN + "/callback").param("state", kakao.authorization().state())
+        .param("code", wrongIssuerCode).cookie(kakao.browserCookie())).andExpect(status().isBadRequest())
+        .andReturn().getResponse();
+    assertThat(Provider.KAKAO.exchanges.get()).isEqualTo(before + 1);
+    assertThat(response.getCookie(KAKAO_SIGNUP_COOKIE)).isNull();
+    assertThat(response.getCookie("guestId")).isNull();
+  }
+
+  @Test
+  void offersLinkInsteadOfKakaoSignupWhenGuestCookieIsActive() throws Exception {
+    var guest = signUp("카카오 연동 안내");
+    var started = startKakaoLogin();
+    var response = mvc.perform(kakaoLoginCallback(started, "kakao-link-required")
+        .cookie(started.browserCookie(), guest.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("LINK_REQUIRED")).andReturn().getResponse();
+    assertThat(response.getCookie(KAKAO_SIGNUP_COOKIE)).isNull();
+    assertThat(response.getCookie("guestId")).isNull();
+    assertNoIdentity(guest.id());
+  }
+
+  private Link startKakaoLink(Cookie guest) throws Exception {
+    var response = mvc.perform(post(KAKAO_LINK).cookie(guest).contentType(MediaType.APPLICATION_JSON).content("{}"))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    return readAuthorization(response.getContentAsString(), "https://api.example.test" + KAKAO_LINK + "/callback");
+  }
+
+  private StartedLogin startKakaoLogin() throws Exception {
+    var response = mvc.perform(post(KAKAO_LOGIN).contentType(MediaType.APPLICATION_JSON).content("{}"))
+        .andExpect(status().isOk()).andReturn().getResponse();
+    var authorization = readAuthorization(response.getContentAsString(), "https://api.example.test" + KAKAO_LOGIN + "/callback");
+    Cookie cookie = response.getCookie(KAKAO_LOGIN_COOKIE);
+    assertThat(cookie).isNotNull();
+    return new StartedLogin(authorization, cookie);
+  }
+
+  private MockHttpServletRequestBuilder kakaoLinkCallback(Link link, String code) {
+    return get(KAKAO_LINK + "/callback").param("state", link.state()).param("code", code);
+  }
+
+  private MockHttpServletRequestBuilder kakaoLoginCallback(StartedLogin login, String subject) {
+    var authorization = login.authorization();
+    String code = Provider.KAKAO.issue(authorization.nonce(), subject, () -> {});
+    return get(KAKAO_LOGIN + "/callback").param("state", authorization.state()).param("code", code);
+  }
+
   private Cookie signupTicket(String subject) throws Exception {
     var started = startLogin();
     var response = mvc.perform(loginCallback(started, issueCode(started.authorization(), subject))
@@ -443,7 +590,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
   }
 
   private MockHttpServletRequestBuilder signupRequest() {
-    return post(GoogleGuestSignupController.SIGNUP_PATH).contentType(MediaType.APPLICATION_JSON).content("{}");
+    return post(GOOGLE_SIGNUP).contentType(MediaType.APPLICATION_JSON).content("{}");
   }
 
   private MockHttpServletResponse submitSignupTogether(Cookie ticket, CountDownLatch ready) throws Exception {
@@ -462,20 +609,20 @@ class GoogleGuestLinkPostgresIntegrationTest {
   }
 
   private Link start(Cookie cookie) throws Exception {
-    var response = mvc.perform(post(GoogleGuestLinkController.START_PATH).cookie(cookie)
+    var response = mvc.perform(post(GOOGLE_LINK).cookie(cookie)
         .contentType(MediaType.APPLICATION_JSON).content("{}"))
         .andExpect(status().isOk()).andReturn().getResponse();
     return readAuthorization(response.getContentAsString(), REDIRECT_URI);
   }
 
   private StartedLogin startLogin(Cookie... cookies) throws Exception {
-    var request = post(GoogleGuestLoginController.START_PATH).contentType(MediaType.APPLICATION_JSON).content("{}");
+    var request = post(GOOGLE_LOGIN).contentType(MediaType.APPLICATION_JSON).content("{}");
     if (cookies.length > 0) {
       request.cookie(cookies);
     }
     var response = mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse();
     var authorization = readAuthorization(response.getContentAsString(),
-        "https://api.example.test" + GoogleGuestLoginController.CALLBACK_PATH);
+        "https://api.example.test" + GOOGLE_LOGIN_CALLBACK);
     Cookie cookie = response.getCookie(LOGIN_FLOW_COOKIE);
     assertThat(cookie).isNotNull();
     assertThat(cookie.isHttpOnly()).isTrue();
@@ -493,7 +640,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
   }
 
   private MockHttpServletRequestBuilder loginCallback(StartedLogin started, String code) {
-    return get(GoogleGuestLoginController.CALLBACK_PATH).param("state", started.authorization().state()).param("code", code);
+    return get(GOOGLE_LOGIN_CALLBACK).param("state", started.authorization().state()).param("code", code);
   }
 
   private long rowCount(String table) {
@@ -501,7 +648,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
   }
 
   private ResultActions callback(Cookie cookie, String state, String code) throws Exception {
-    return mvc.perform(get(GoogleGuestLinkController.CALLBACK_PATH).cookie(cookie)
+    return mvc.perform(get(GOOGLE_LINK_CALLBACK).cookie(cookie)
         .param("state", state).param("code", code));
   }
 
@@ -546,15 +693,20 @@ class GoogleGuestLinkPostgresIntegrationTest {
   private record StartedLogin(Link authorization, Cookie browserCookie) {}
 
   private static final class Provider {
-    static final Provider SERVER = new Provider();
+    static final Provider SERVER = new Provider(CLIENT_ID, null);
+    static final Provider KAKAO = new Provider(KAKAO_CLIENT_ID, KAKAO_SECRET);
+    private final String clientId;
+    private final String requiredFormSecret;
     private final Map<String, Reply> codes = new ConcurrentHashMap<>();
     private final AtomicInteger exchanges = new AtomicInteger();
     private final HttpServer server;
     private final RSAKey key;
 
-    private Provider() {
+    private Provider(String clientId, String requiredFormSecret) {
+      this.clientId = clientId;
+      this.requiredFormSecret = requiredFormSecret;
       try {
-        key = new RSAKeyGenerator(2048).keyID("test-google-key").generate();
+        key = new RSAKeyGenerator(2048).keyID(clientId + "-key").generate();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/jwks", exchange -> respond(exchange, 200, new JWKSet(key.toPublicJWK()).toString()));
         server.createContext("/token", this::token);
@@ -569,14 +721,24 @@ class GoogleGuestLinkPostgresIntegrationTest {
     }
 
     String issue(String nonce, String subject, Runnable onExchange) {
+      return issue(nonce, subject, issuer(), onExchange);
+    }
+
+    String issue(String nonce, String subject, String tokenIssuer, Runnable onExchange) {
       String code = UUID.randomUUID().toString();
-      codes.put(code, new Reply(nonce, subject, onExchange));
+      codes.put(code, new Reply(nonce, subject, tokenIssuer, onExchange));
       return code;
     }
 
     private void token(HttpExchange exchange) throws IOException {
       try (exchange) {
         String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        if (requiredFormSecret != null && (!form.contains("client_id=" + clientId)
+            || !form.contains("client_secret=" + requiredFormSecret)
+            || exchange.getRequestHeaders().containsKey("Authorization"))) {
+          respond(exchange, 400, "{\"error\":\"invalid_client\"}");
+          return;
+        }
         String code = java.util.Arrays.stream(form.split("&")).filter(field -> field.startsWith("code="))
             .map(field -> decode(field.substring(5))).findFirst().orElse("");
         Reply reply = codes.remove(code);
@@ -588,7 +750,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
         reply.onExchange().run();
         Instant now = Instant.now();
         var token = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(),
-            new JWTClaimsSet.Builder().issuer(issuer()).audience(CLIENT_ID).subject(reply.subject())
+            new JWTClaimsSet.Builder().issuer(reply.issuer()).audience(clientId).subject(reply.subject())
                 .issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(300)))
                 .claim("nonce", reply.nonce()).build());
         token.sign(new RSASSASigner(key));
@@ -609,6 +771,6 @@ class GoogleGuestLinkPostgresIntegrationTest {
       }
     }
 
-    private record Reply(String nonce, String subject, Runnable onExchange) {}
+    private record Reply(String nonce, String subject, String issuer, Runnable onExchange) {}
   }
 }

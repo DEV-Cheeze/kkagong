@@ -2,6 +2,7 @@ package kkagong.be.domain.guest.oauth;
 
 import jakarta.transaction.Transactional;
 import java.time.Instant;
+import kkagong.be.domain.guest.oauth.GuestOidcClient.VerifiedAccount;
 import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.guest.repository.GuestSessionRepository;
@@ -19,12 +20,12 @@ class GuestIdentityLinkService {
   private final GuestIdentityRepository identities;
 
   @Transactional
-  public void linkGoogle(long guestId, long sessionId, String issuer, String subject) {
+  public void link(long guestId, long sessionId, VerifiedAccount account) {
     // 게스트 삭제와 재방문에서 사용하는 순서대로 게스트 행을 먼저 잠근다.
     if (guests.lockGuestForUpdate(guestId).isEmpty()) {
       throw new ErrorException(ErrorCode.UNAUTHORIZED);
     }
-    // 구글 응답을 기다리는 사이 폐기·만료된 세션이 연결을 저장하지 못하도록 잠금 뒤 재검증한다.
+    // 제공자 응답을 기다리는 사이 폐기·만료된 세션이 연결을 저장하지 못하도록 잠금 뒤 재검증한다.
     var session = sessions.findForUpdate(guestId, sessionId)
         .orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
     if (!session.isActiveAt(Instant.now())) {
@@ -32,9 +33,10 @@ class GuestIdentityLinkService {
     }
 
     // 같은 연결의 재요청은 성공으로 응답하고, 다른 게스트나 같은 제공자의 다른 연결은 409로 처리한다.
-    if (!identities.insertIfAbsent(guestId, "GOOGLE", issuer, subject)
-        && !identities.isLinked(guestId, "GOOGLE", issuer, subject)) {
-      throw new ErrorException(ErrorCode.GOOGLE_ACCOUNT_LINK_CONFLICT);
+    String provider = account.provider().name();
+    if (!identities.insertIfAbsent(guestId, provider, account.issuer(), account.subject())
+        && !identities.isLinked(guestId, provider, account.issuer(), account.subject())) {
+      throw new ErrorException(account.provider().linkConflict);
     }
   }
 }

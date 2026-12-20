@@ -5,24 +5,21 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
-import kkagong.be.domain.guest.oauth.GoogleOidcClient.VerifiedAccount;
+import kkagong.be.domain.guest.oauth.GuestOidcClient.VerifiedAccount;
 import kkagong.be.domain.guest.service.GuestService.RegisteredGuest;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
-import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
-@ConditionalOnProperty(prefix = "kkagong.oauth.google", name = "enabled", havingValue = "true")
-class GoogleSignupFlow {
+class GuestOAuthSignupFlow {
 
   static final Duration TICKET_TTL = Duration.ofMinutes(5);
 
   private final SessionTokenGenerator tokens;
-  private final GoogleGuestSignupService signups;
+  private final GuestOAuthSignupService signups;
   private final Cache<String, PendingSignup> pending = Caffeine.newBuilder()
       .expireAfterWrite(TICKET_TTL).maximumSize(4096).build();
 
@@ -33,15 +30,15 @@ class GoogleSignupFlow {
     return ticket;
   }
 
-  RegisteredGuest complete(String ticket, GuestSignUpRequest request) {
+  RegisteredGuest complete(GuestOAuthProvider provider, String ticket, GuestSignUpRequest request) {
     if (ticket == null || ticket.isBlank()) {
-      throw new ErrorException(ErrorCode.INVALID_GOOGLE_SIGNUP_REQUEST);
+      throw new ErrorException(provider.invalidSignup);
     }
     String hash = tokens.hashForLookup(ticket);
     var signup = pending.getIfPresent(hash);
-    // 같은 가입 요청이 동시에 들어와도 한 건만 DB 저장으로 진행한다.
-    if (signup == null || !signup.inProgress().compareAndSet(false, true)) {
-      throw new ErrorException(ErrorCode.INVALID_GOOGLE_SIGNUP_REQUEST);
+    // 같은 제공자의 증표만 사용할 수 있고, 동시 요청도 한 건만 DB 저장으로 진행한다.
+    if (signup == null || signup.account().provider() != provider || !signup.inProgress().compareAndSet(false, true)) {
+      throw new ErrorException(provider.invalidSignup);
     }
     RegisteredGuest registered;
     try {
