@@ -396,7 +396,8 @@ class AdminAuthIntegrationTest {
     settings.changeTimerSettings(3000, null, null, null);
     guestSettings.saveAndFlush(settings);
 
-    var detail = readGuestDetail(loginAsOperator(), guestId);
+    String adminCookie = loginAsOperator();
+    var detail = readGuestDetail(adminCookie, guestId);
 
     assertThat(detail.path("guestId").asLong()).isEqualTo(guestId);
     assertThat(detail.path("role").asString()).isEqualTo("USER");
@@ -411,6 +412,13 @@ class AdminAuthIntegrationTest {
         .isEqualTo(lastSeenAt.atZone(serverZone).toInstant().toString());
     assertThat(detail.path("expiresAt").asString())
         .isEqualTo(expiresAt.atZone(serverZone).toInstant().toString());
+    assertThat(detail.path("online").isBoolean()).isTrue();
+    assertThat(detail.path("online").asBoolean()).isFalse();
+    var row = readGuestPage(adminCookie, "?guestId=" + guestId).path("guests").path(0);
+    assertThat(row.path("createdAt")).isEqualTo(detail.path("createdAt"));
+    assertThat(row.path("lastSeenAt")).isEqualTo(detail.path("lastSeenAt"));
+    assertThat(row.path("expiresAt")).isEqualTo(detail.path("expiresAt"));
+    assertThat(row.path("online")).isEqualTo(detail.path("online"));
 
     assertThat(detail.path("membership").path("mode").asString()).isEqualTo("SOLO");
     assertThat(detail.path("membership").path("assignment").isNull()).isTrue();
@@ -521,11 +529,15 @@ class AdminAuthIntegrationTest {
       // 실제 STOMP 연결 확정 시각을 마지막 정상 신호로 사용한다.
       await().atMost(Duration.ofSeconds(5))
           .until(() -> sessionRegistry.hasActiveSession(guestId, lastSignalAt));
+      assertThat(readGuestDetail(adminCookie, guestId).path("online").asBoolean()).isTrue();
+      assertThat(readGuestPage(adminCookie, "?guestId=" + guestId)
+          .path("guests").path(0).path("online").asBoolean()).isTrue();
       var running = storeRunningFocus(guestId, startedAt);
       doReturn(running.endsAt()).when(clock).instant();
       assertThat(timerStore.find(guestId)).contains(running);
 
       var detail = readGuestDetail(adminCookie, guestId);
+      assertThat(detail.path("online").asBoolean()).isFalse();
       var timer = detail.path("timer");
       assertThat(timer.path("phase").asString()).isEqualTo("FOCUS");
       assertThat(timer.path("status").asString()).isEqualTo("PAUSED");

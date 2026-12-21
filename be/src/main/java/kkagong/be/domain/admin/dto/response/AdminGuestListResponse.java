@@ -1,6 +1,6 @@
 package kkagong.be.domain.admin.dto.response;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import kkagong.be.domain.admin.enums.GuestRole;
 
@@ -16,9 +16,10 @@ public record AdminGuestListResponse(
       Long guestId,
       String nickname,
       GuestRole role,
-      LocalDateTime createdAt,
-      LocalDateTime lastSeenAt,
-      LocalDateTime expiresAt
+      boolean online,
+      Instant createdAt,
+      Instant lastSeenAt,
+      Instant expiresAt
   ) {
   }
 }
