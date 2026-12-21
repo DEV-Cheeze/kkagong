@@ -44,7 +44,7 @@ public class GuestSetting extends BaseEntity {
   private int longBreakMinutes = 15;
 
   @Column(name = "auto_transition", nullable = false)
-  private boolean autoTransition = false;
+  private boolean autoTransition = true;
 
   @Column(name = "share_current_task", nullable = false)
   private boolean shareCurrentTask = true;

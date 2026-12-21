@@ -1838,6 +1838,9 @@ class RoomStompIntegrationTest {
   @Test
   void publishesConfirmedTimerTransitionsOnlyToTheCurrentRoom() throws Exception {
     GuestSession owner = signUp("타이머통지당사자");
+    assertThat(send("PATCH", TIMER_SETTINGS_URL, """
+        {"autoTransition":false}
+        """, owner).statusCode()).isEqualTo(200);
     RoomUpdateSubscriptions subscriptions = subscribeToRoomUpdates(owner,
         signUp("타이머통지같은방"), signUp("타이머통지다른방"));
     RoomParticipant participant = subscriptions.participant();

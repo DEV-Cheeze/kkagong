@@ -224,6 +224,7 @@ class GuestSessionIntegrationTest {
   void expiredTimerActionReturnsConflictAndPublishesReadyOnce(TimerAction action) throws Exception {
     Cookie session = signUp("만료조작게스트");
     Long guestId = guestIdOf("만료조작게스트");
+    disableAutoTransition(session);
     TimerState expired = storeExpiredFocus(guestId);
 
     mockMvc.perform(timerActionRequest("""
@@ -286,6 +287,7 @@ class GuestSessionIntegrationTest {
   void timerQueryFinishesExpiredRunningInterval() throws Exception {
     Cookie session = signUp("만료조회게스트");
     Long guestId = guestIdOf("만료조회게스트");
+    disableAutoTransition(session);
     storeExpiredFocus(guestId);
 
     mockMvc.perform(get(TIMER_URL).secure(true).cookie(session))
@@ -388,13 +390,14 @@ class GuestSessionIntegrationTest {
         .andExpect(jsonPath("$.data.autoTransition").value(false));
 
     expectTimerSettings(session, 20, 10, 20, false);
-    expectTimerSettings(otherSession, 25, 5, 15, false);
+    expectTimerSettings(otherSession, 25, 5, 15, true);
   }
 
   @Test
   void updatedDurationsApplyFromTheNextFocus() throws Exception {
     Cookie session = signUp("타이머길이검증");
     Long guestId = guestIdOf("타이머길이검증");
+    disableAutoTransition(session);
     Instant startedAt = Instant.now();
     when(timerClock.instant()).thenReturn(startedAt);
 
@@ -466,6 +469,7 @@ class GuestSessionIntegrationTest {
   void enablingWhilePausedStartsTheNextIntervalAtTheScheduledDeadline() throws Exception {
     Cookie session = signUp("일시정지자동전환");
     Long guestId = guestIdOf("일시정지자동전환");
+    disableAutoTransition(session);
     Instant startedAt = Instant.now();
     when(timerClock.instant()).thenReturn(startedAt);
     mockMvc.perform(timerActionRequest("{\"action\":\"START\"}").cookie(session))
@@ -538,6 +542,7 @@ class GuestSessionIntegrationTest {
       throws Exception {
     Cookie session = signUp("대기중자동전환");
     Long guestId = guestIdOf("대기중자동전환");
+    disableAutoTransition(session);
     Instant startedAt = Instant.now();
     when(timerClock.instant()).thenReturn(startedAt);
 
@@ -578,6 +583,7 @@ class GuestSessionIntegrationTest {
   void enablingAutoTransitionWhileWaitingForBreakAppliesAfterManualBreakEnds() throws Exception {
     Cookie session = signUp("휴식대기자동전환");
     Long guestId = guestIdOf("휴식대기자동전환");
+    disableAutoTransition(session);
     Instant startedAt = Instant.now();
     when(timerClock.instant()).thenReturn(startedAt);
     mockMvc.perform(timerActionRequest("{\"action\":\"START\"}").cookie(session))
@@ -710,6 +716,7 @@ class GuestSessionIntegrationTest {
     String nickname = "긴휴식대기스킵";
     Cookie session = signUp(nickname);
     Long guestId = guestIdOf(nickname);
+    disableAutoTransition(session);
     TimerState focus = startFourthFocus(session, guestId, false);
     TimerState readyBreak = finishAndCheckTransition(guestId, focus, false);
     assertThat(readyBreak.phase()).isEqualTo(TimerState.Phase.LONG_BREAK);
@@ -736,6 +743,7 @@ class GuestSessionIntegrationTest {
     String nickname = "긴휴식중스킵";
     Cookie session = signUp(nickname);
     Long guestId = guestIdOf(nickname);
+    disableAutoTransition(session);
     TimerState fourthFocus = startFourthFocus(session, guestId, false);
     TimerState readyBreak = finishAndCheckTransition(guestId, fourthFocus, false);
     Instant breakStart = fourthFocus.endsAt().plusSeconds(30);
@@ -786,7 +794,7 @@ class GuestSessionIntegrationTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value(400));
 
-    expectTimerSettings(session, 25, 5, 15, false);
+    expectTimerSettings(session, 25, 5, 15, true);
   }
 
   @ParameterizedTest
@@ -801,7 +809,7 @@ class GuestSessionIntegrationTest {
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.message").value(ErrorCode.INVALID_TIMER_SETTINGS.getMessage()));
 
-    expectTimerSettings(session, 25, 5, 15, false);
+    expectTimerSettings(session, 25, 5, 15, true);
   }
 
   @Test
@@ -1130,6 +1138,7 @@ class GuestSessionIntegrationTest {
     String nickname = "자연종료정산";
     Cookie session = signUp(nickname);
     Long guestId = guestIdOf(nickname);
+    expectTimerSettings(session, 25, 5, 15, true);
     TimerState running = startTimerAt(session, guestId, focusStartNextDay());
 
     when(timerClock.instant()).thenReturn(running.endsAt().minusSeconds(25));
@@ -1137,7 +1146,10 @@ class GuestSessionIntegrationTest {
 
     when(timerClock.instant()).thenReturn(running.endsAt().plusSeconds(10));
     taskService.finishIfDue(guestId, running.intervalId(), running.endsAt());
-    assertThat(timerStore.find(guestId).orElseThrow().phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
+    TimerState shortBreak = timerStore.find(guestId).orElseThrow();
+    assertThat(shortBreak.phase()).isEqualTo(TimerState.Phase.SHORT_BREAK);
+    assertThat(shortBreak.status()).isEqualTo(TimerState.Status.RUNNING);
+    assertThat(shortBreak.runningSince()).isEqualTo(running.endsAt());
     expectFocusTotals(session, 25 * 60_000);
 
     taskService.finishIfDue(guestId, running.intervalId(), running.endsAt());
@@ -1448,6 +1460,12 @@ class GuestSessionIntegrationTest {
 
   private MockHttpServletRequestBuilder timerSettingsPatch(String body) {
     return patch(TIMER_SETTINGS_URL).secure(true).contentType(MediaType.APPLICATION_JSON).content(body);
+  }
+
+  private void disableAutoTransition(Cookie session) throws Exception {
+    mockMvc.perform(timerSettingsPatch("{\"autoTransition\":false}").cookie(session))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.autoTransition").value(false));
   }
 
   private void expectTimerSettings(Cookie session, int focus, int shortBreak, int longBreak,
