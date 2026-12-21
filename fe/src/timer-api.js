@@ -5,18 +5,18 @@ const phases = { FOCUS: 'focus', SHORT_BREAK: 'short', LONG_BREAK: 'long' };
 
 export function timerDurations(settings) {
   return {
-    focus: settings.focusMinutes * 60_000,
-    short: settings.shortBreakMinutes * 60_000,
-    long: settings.longBreakMinutes * 60_000
+    focus: (settings.focusSeconds ?? settings.focusMinutes * 60) * 1_000,
+    short: (settings.shortBreakSeconds ?? settings.shortBreakMinutes * 60) * 1_000,
+    long: (settings.longBreakSeconds ?? settings.longBreakMinutes * 60) * 1_000
   };
 }
 
 export function timerSettingsRequest(durations, autoStart) {
   const { focus, short, long } = durations;
-  if (![focus, short, long].every(ms => ms >= 60_000 && ms <= 180 * 60_000 && ms % 60_000 === 0)
+  if (![focus, short, long].every(ms => ms >= 60_000 && ms <= 180 * 60_000 && ms % 1_000 === 0)
     || short > long || long > focus) return null;
-  return { focusMinutes: focus / 60_000, shortBreakMinutes: short / 60_000,
-    longBreakMinutes: long / 60_000, autoTransition: autoStart };
+  return { focusSeconds: focus / 1_000, shortBreakSeconds: short / 1_000,
+    longBreakSeconds: long / 1_000, autoTransition: autoStart };
 }
 
 export function connectTimer(stomp, receive, onError) {

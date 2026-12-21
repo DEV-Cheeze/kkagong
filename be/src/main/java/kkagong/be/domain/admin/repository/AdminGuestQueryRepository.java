@@ -61,7 +61,7 @@ public interface AdminGuestQueryRepository extends Repository<Guest, Long> {
       SELECT g.guestId AS guestId, g.nickname AS nickname, op.operatorId AS managerOperatorId,
              g.created_at AS createdAt, g.lastSeenAt AS lastSeenAt, g.expiresAt AS expiresAt,
              g.characterType AS characterType, g.drinkType AS drinkType,
-             COALESCE(s.focusMinutes, 25) AS focusMinutes
+             COALESCE(s.focusSeconds, 1500) AS focusSeconds
       FROM Guest g
       LEFT JOIN g.guestSetting s
       LEFT JOIN OperatorAccount op ON op.guestId = g.guestId AND op.enabled = true
@@ -91,6 +91,6 @@ public interface AdminGuestQueryRepository extends Repository<Guest, Long> {
 
     DrinkType getDrinkType();
 
-    int getFocusMinutes();
+    int getFocusSeconds();
   }
 }

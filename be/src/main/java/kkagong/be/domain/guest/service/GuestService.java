@@ -248,13 +248,15 @@ public class GuestService {
   }
 
   public TimerSettingsResponse updateTimerSettings(Long guestId, TimerSettingsRequest request) {
-    if (request.focusMinutes() == null && request.shortBreakMinutes() == null
-        && request.longBreakMinutes() == null && request.autoTransition() == null) { // 요청 형식이 아예 없을경우 에러 반환
+    Integer focus = request.requestedFocusSeconds();
+    Integer shortBreak = request.requestedShortBreakSeconds();
+    Integer longBreak = request.requestedLongBreakSeconds();
+    if (focus == null && shortBreak == null && longBreak == null && request.autoTransition() == null) {
       throw new ErrorException(ErrorCode.INVALID_REQUEST);
     }
 
-    GuestSetting setting = guestSettingService.updateTimerSettings(guestId, request.focusMinutes(),
-        request.shortBreakMinutes(), request.longBreakMinutes(), request.autoTransition());
+    GuestSetting setting = guestSettingService.updateTimerSettings(guestId, focus,
+        shortBreak, longBreak, request.autoTransition());
     return TimerSettingsResponse.from(setting);
   }
 

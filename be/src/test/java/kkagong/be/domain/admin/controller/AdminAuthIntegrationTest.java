@@ -117,7 +117,7 @@ class AdminAuthIntegrationTest {
   private static final String COOKIE_NAME = "ADMIN_SESSION";
   private static final String CSRF_HEADER = "X-CSRF-TOKEN";
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
-  private static final TimerDurations TIMER_DURATIONS = new TimerDurations(25, 5, 15);
+  private static final TimerDurations TIMER_DURATIONS = new TimerDurations(1500, 300, 900);
 
   private final HttpClient http = HttpClient.newHttpClient();
   private final WebSocketStompClient stomp = new WebSocketStompClient(new StandardWebSocketClient());
@@ -393,7 +393,7 @@ class AdminAuthIntegrationTest {
         UPDATE guest SET created_at = ?, last_seen_at = ?, expires_at = ? WHERE guest_id = ?
         """, createdAt, lastSeenAt, expiresAt, guestId);
     var settings = new GuestSetting(guest);
-    settings.changeTimerSettings(50, null, null, null);
+    settings.changeTimerSettings(3000, null, null, null);
     guestSettings.saveAndFlush(settings);
 
     var detail = readGuestDetail(loginAsOperator(), guestId);

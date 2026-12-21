@@ -67,7 +67,7 @@ public class AdminGuestService {
 
     // 무응답과 자연 종료를 먼저 반영해 이번 조회에서 정산된 시간도 상세에 포함한다.
     var timerSnapshot = timerService.getCurrentTimer(guestId);
-    var timer = PublicTimer.from(timerSnapshot.state().orElse(null), guest.getFocusMinutes(),
+    var timer = PublicTimer.from(timerSnapshot.state().orElse(null), guest.getFocusSeconds(),
         timerSnapshot.serverNow());
     var dailyFocus = dailyFocusService.getDailyFocus(guestId);
 

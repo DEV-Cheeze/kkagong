@@ -429,7 +429,7 @@ class FocusSettlementSchedulerTest {
     addPendingFocusDays(1_000);
     GuestSettingRepository settings = mock(GuestSettingRepository.class);
     when(settings.findTimerSettings(GUEST_ID))
-        .thenReturn(Optional.of(new TimerSettings(25, 5, 15, true)));
+        .thenReturn(Optional.of(new TimerSettings(1500, 300, 900, true)));
     TimerTaskManager taskManager = mock(TimerTaskManager.class);
     TimerStatePublisher publisher = mock(TimerStatePublisher.class);
     TaskService taskService =

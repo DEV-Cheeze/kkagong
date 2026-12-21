@@ -34,14 +34,14 @@ public class GuestSetting extends BaseEntity {
   @JoinColumn(name = "guest_id")
   private Guest guest;
 
-  @Column(name = "focus_minutes", nullable = false)
-  private int focusMinutes = 25;
+  @Column(name = "focus_seconds", nullable = false)
+  private int focusSeconds = 25 * 60;
 
-  @Column(name = "short_break_minutes", nullable = false)
-  private int shortBreakMinutes = 5;
+  @Column(name = "short_break_seconds", nullable = false)
+  private int shortBreakSeconds = 5 * 60;
 
-  @Column(name = "long_break_minutes", nullable = false)
-  private int longBreakMinutes = 15;
+  @Column(name = "long_break_seconds", nullable = false)
+  private int longBreakSeconds = 15 * 60;
 
   @Column(name = "auto_transition", nullable = false)
   private boolean autoTransition = true;
@@ -101,22 +101,22 @@ public class GuestSetting extends BaseEntity {
         spatialAudioEnabled == null ? this.musicSpatialAudioEnabled : spatialAudioEnabled;
   }
 
-  public void changeTimerSettings(Integer focusMinutes, Integer shortBreakMinutes,
-      Integer longBreakMinutes, Boolean autoTransition) {
+  public void changeTimerSettings(Integer focusSeconds, Integer shortBreakSeconds,
+      Integer longBreakSeconds, Boolean autoTransition) {
     // 요청에 포함된 값과 기존 값을 합쳐 실제로 저장될 세 길이를 계산한다.
-    int nextFocus = focusMinutes == null ? this.focusMinutes : focusMinutes;
-    int nextShortBreak = shortBreakMinutes == null ? this.shortBreakMinutes : shortBreakMinutes;
-    int nextLongBreak = longBreakMinutes == null ? this.longBreakMinutes : longBreakMinutes;
+    int nextFocus = focusSeconds == null ? this.focusSeconds : focusSeconds;
+    int nextShortBreak = shortBreakSeconds == null ? this.shortBreakSeconds : shortBreakSeconds;
+    int nextLongBreak = longBreakSeconds == null ? this.longBreakSeconds : longBreakSeconds;
 
     // 최종 조합이 유효할 때만 설정을 변경한다.
-    if (nextShortBreak < 1 || nextShortBreak > nextLongBreak || nextLongBreak > nextFocus
-        || nextFocus > 180) {
+    if (nextShortBreak < 60 || nextShortBreak > nextLongBreak || nextLongBreak > nextFocus
+        || nextFocus > 180 * 60) {
       throw new ErrorException(ErrorCode.INVALID_TIMER_SETTINGS);
     }
 
-    this.focusMinutes = nextFocus;
-    this.shortBreakMinutes = nextShortBreak;
-    this.longBreakMinutes = nextLongBreak;
+    this.focusSeconds = nextFocus;
+    this.shortBreakSeconds = nextShortBreak;
+    this.longBreakSeconds = nextLongBreak;
     if (autoTransition != null) {
       this.autoTransition = autoTransition;
     }
