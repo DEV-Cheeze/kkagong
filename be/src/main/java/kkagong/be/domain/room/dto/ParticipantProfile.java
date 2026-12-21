@@ -13,7 +13,7 @@ public interface ParticipantProfile {
 
   DrinkType getDrinkType();
 
-  int getFocusMinutes();
+  int getFocusSeconds();
 
   String getCurrentTaskTitle();
 }

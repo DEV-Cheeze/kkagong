@@ -3019,7 +3019,7 @@ class RoomStompIntegrationTest {
           (guest_id, focus_date, total_focus_ms, created_at, last_modified_at)
         values (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         """, guestId, SEOUL_TODAY, 120_000L);
-    TimerDurations durations = new TimerDurations(25, 5, 15);
+    TimerDurations durations = new TimerDurations(1500, 300, 900);
     long durationMs = durations.durationMs(TimerState.Phase.FOCUS);
     Instant startedAt = NOW.minusSeconds(45);
     TimerState running = new TimerState(UUID.randomUUID(), TimerState.Phase.FOCUS,

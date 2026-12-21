@@ -766,7 +766,7 @@ class TodoQueryIntegrationTest {
     // 실행 중인 구간은 고정 시각까지 정산된 상태로 시작한다.
     TimerState timer = new TimerState(UUID.randomUUID(), TimerState.Phase.FOCUS, timerStatus,
         durationMs, running ? endsAt.minusMillis(durationMs) : null, endsAt,
-        running ? null : remainingMs, new TimerDurations(25, 5, 15), 0, running ? NOW : null);
+        running ? null : remainingMs, new TimerDurations(1500, 300, 900), 0, running ? NOW : null);
     timerStore.update(session.guestId(), current -> timer);
 
     MvcResult before = mockMvc.perform(get(TIMER_URL).secure(true).cookie(session.cookie()))
@@ -1066,7 +1066,7 @@ class TodoQueryIntegrationTest {
         .andExpect(status().isNoContent());
     assertThat(findCurrentTodoId(session.guestId())).isEqualTo(currentTodoId);
 
-    TimerDurations durations = new TimerDurations(25, 5, 15);
+    TimerDurations durations = new TimerDurations(1500, 300, 900);
     long durationMs = durations.durationMs(TimerState.Phase.FOCUS);
     Instant startedAt = NOW.minusSeconds(45);
     TimerState running = new TimerState(UUID.randomUUID(), TimerState.Phase.FOCUS,
@@ -1540,7 +1540,7 @@ class TodoQueryIntegrationTest {
         values (?, ?, ?, current_timestamp, current_timestamp)
         """, session.guestId(), SEOUL_TODAY, persistedFocusMs);
 
-    TimerDurations durations = new TimerDurations(25, 5, 15);
+    TimerDurations durations = new TimerDurations(1500, 300, 900);
     long durationMs = durations.durationMs(TimerState.Phase.FOCUS);
     Instant startedAt = NOW.minusMillis(visitFocusMs);
     TimerState running = new TimerState(UUID.randomUUID(), TimerState.Phase.FOCUS,

@@ -148,7 +148,7 @@ class AdminInquiryPostgresIntegrationTest {
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZfkAAAAASUVORK5CYII=");
   private static final String INQUIRY_BODY = "타이머가 멈췄어요.\n재접속해도 잔여시간이 돌아오지 않아요.";
   private static final String INTERNAL_MEMO = "재접속 직전 상태 확인 중";
-  private static final TimerDurations TIMER_DURATIONS = new TimerDurations(25, 5, 15);
+  private static final TimerDurations TIMER_DURATIONS = new TimerDurations(1500, 300, 900);
   private static final OffsetDateTime CREATED_AT = OffsetDateTime.parse("2026-12-15T08:30:00+09:00");
 
   @Autowired

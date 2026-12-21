@@ -1,13 +1,13 @@
 package kkagong.be.domain.timer.entity;
 
 public record TimerSettings(
-    int focusMinutes,
-    int shortBreakMinutes,
-    int longBreakMinutes,
+    int focusSeconds,
+    int shortBreakSeconds,
+    int longBreakSeconds,
     boolean autoTransition
 ) {
 
   public TimerDurations durations() {
-    return new TimerDurations(focusMinutes, shortBreakMinutes, longBreakMinutes);
+    return new TimerDurations(focusSeconds, shortBreakSeconds, longBreakSeconds);
   }
 }

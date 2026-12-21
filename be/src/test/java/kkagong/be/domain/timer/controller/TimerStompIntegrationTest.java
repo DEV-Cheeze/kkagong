@@ -208,7 +208,7 @@ class TimerStompIntegrationTest {
 
       // 휴식 중 길이를 바꾸면 실행 중인 휴식을 유지하면서 다음 집중의 예고만 바뀐다.
       assertThat(send("PATCH", "/api/v1/guests/me/timer-settings",
-          "{\"focusMinutes\":40}", cookie).statusCode()).isEqualTo(200);
+          "{\"focusSeconds\":2400}", cookie).statusCode()).isEqualTo(200);
       JsonNode refreshed = firstTab.nextState();
       assertThat(secondTab.nextState()).isEqualTo(refreshed);
       assertThat(refreshed.path("intervalId")).isEqualTo(next.path("intervalId"));

@@ -51,19 +51,19 @@ public class GuestSettingService {
   }
 
   @Transactional
-  public GuestSetting updateTimerSettings(Long guestId, Integer focusMinutes,
-      Integer shortBreakMinutes, Integer longBreakMinutes, Boolean autoTransition) {
+  public GuestSetting updateTimerSettings(Long guestId, Integer focusSeconds,
+      Integer shortBreakSeconds, Integer longBreakSeconds, Boolean autoTransition) {
     // 여러 탭에서 수정해도 같은 설정 행을 순서대로 읽고 변경한다.
     GuestSetting setting = guestSettingRepository.findByGuestId(guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
 
     // 검증에 성공한 변경은 트랜잭션이 끝날 때 JPA 더티 체킹으로 저장된다.
-    TimerSettings previous = new TimerSettings(setting.getFocusMinutes(),
-        setting.getShortBreakMinutes(), setting.getLongBreakMinutes(), setting.isAutoTransition());
-    setting.changeTimerSettings(focusMinutes, shortBreakMinutes, longBreakMinutes, autoTransition);
+    TimerSettings previous = new TimerSettings(setting.getFocusSeconds(),
+        setting.getShortBreakSeconds(), setting.getLongBreakSeconds(), setting.isAutoTransition());
+    setting.changeTimerSettings(focusSeconds, shortBreakSeconds, longBreakSeconds, autoTransition);
     // 현재 구간의 예고에 영향을 주는 변경은 커밋 성공 후 타이머 서비스에서 알린다.
     if (previous.autoTransition() != setting.isAutoTransition()
-        || previous.focusMinutes() != setting.getFocusMinutes()) {
+        || previous.focusSeconds() != setting.getFocusSeconds()) {
       events.publishEvent(new TimerSettingsChanged(guestId, previous));
     }
     return setting;

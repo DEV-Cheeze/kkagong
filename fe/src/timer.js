@@ -509,22 +509,15 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       sync();
       if (busy) throw new Error('타이머 변경을 처리하고 있어요.');
       const body = timerSettingsRequest(durations, autoStart);
-      let continued;
+      if (!body) {
+        throw new Error('타이머 시간은 1분 이상 180분 이하이며 일반 휴식 ≤ 긴 휴식 ≤ 집중 순이어야 해요.');
+      }
       const wasLocal = !usesServer();
       if (enabled) {
         busy = true;
         paint();
         try {
-          if (body) await server.settings(body);
-          else if (usesServer() && remote?.status !== 'READY') {
-            if (!remote) throw new Error('타이머 상태를 확인하지 못했어요.');
-            const running = remote.status === 'RUNNING';
-            if (running) await server.action('PAUSE');
-            if (remote.status === 'PAUSED') {
-              continued = { ...remote, running };
-              await server.action('STOP');
-            }
-          }
+          durations = timerDurations(await server.settings(body));
         } finally {
           busy = false;
           paint();
@@ -533,14 +526,8 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       const waiting = !state.end && state.remaining === state.total;
       state.durations = durations;
       state.autoStart = autoStart;
-      state.customSettings = !body;
-      if (continued) {
-        state.phase = continued.phase;
-        state.total = continued.total;
-        state.remaining = continued.remaining;
-        state.end = continued.running ? Date.now() + continued.remaining : 0;
-        state.browserPhase = true;
-      } else if (enabled && wasLocal && !waiting) state.browserPhase = true;
+      state.customSettings = false;
+      if (enabled && wasLocal && !waiting) state.browserPhase = true;
       else if (waiting && !usesServer()) select(state.phase);
       else if (usesServer() && remote) applyServerState(remote);
       rejoinServer();

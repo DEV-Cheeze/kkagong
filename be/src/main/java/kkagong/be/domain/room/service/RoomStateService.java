@@ -70,7 +70,7 @@ public class RoomStateService {
       }
     }
     return new RoomParticipantProfileResponse(participationId, toGuestProfile(profile),
-        PublicTimer.from(visit.timerState(), profile.getFocusMinutes(), visit.serverNow()),
+        PublicTimer.from(visit.timerState(), profile.getFocusSeconds(), visit.serverNow()),
         visit.visitStartedAt(), visit.visitFocusMs(), profile.getShareCurrentTask(),
         profile.getCurrentTaskTitle(), profile.getShareTodayTasks(), todayTasks, dailyFocus);
   }
@@ -121,7 +121,7 @@ public class RoomStateService {
     // 한 시점에 읽은 타이머와 방문 집중값을 좌석 및 공개 프로필에 결합한다.
     VisitFocusSnapshot visit = focusSummaryService.getVisitFocusSnapshot(participant.guestId());
     GuestProfile guestProfile = toGuestProfile(profile);
-    PublicTimer timer = PublicTimer.from(visit.timerState(), profile.getFocusMinutes(),
+    PublicTimer timer = PublicTimer.from(visit.timerState(), profile.getFocusSeconds(),
         visit.serverNow());
     return new Participant(participant.guestId(), participant.participationId(),
         participant.seatIndex(), guestProfile, timer, visit.visitStartedAt(), visit.visitFocusMs(),
