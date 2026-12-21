@@ -53,7 +53,6 @@ import org.springframework.web.bind.annotation.RestController;
 public class GuestController {
 
   private static final String GUEST_TOKEN_COOKIE_NAME = "guestId";
-  private static final int GUEST_TOKEN_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
   private final GuestService guestService;
   private final FocusSummaryService focusSummaryService;
@@ -65,8 +64,8 @@ public class GuestController {
       HttpServletResponse response,
       @RequestBody @Valid GuestSignUpRequest request) {
 
-    String token = guestService.guestSignUp(request);
-    addGuestCookie(response, token, GUEST_TOKEN_COOKIE_MAX_AGE_SECONDS);
+    var session = guestService.guestSignUpWithSession(request);
+    refreshGuestCookie(response, session.token(), session.expiresAt());
   }
 
   @PostMapping("/me")
@@ -76,11 +75,8 @@ public class GuestController {
       HttpServletResponse response) {
 
     // 방문 갱신 트랜잭션이 커밋된 뒤 최종 만료 시각까지 남은 초를 계산한다.
-    var renewal = guestService.getMeAndRenewVisit(guestId);
-    long remainingSeconds = Duration.between(Instant.now(), renewal.expiresAt()).getSeconds();
-    // 서블릿 쿠키가 표현할 수 있는 Max-Age 범위에서 기존 토큰을 다시 발급한다.
-    int maxAgeSeconds = Math.clamp(remainingSeconds, 0, Integer.MAX_VALUE);
-    addGuestCookie(response, token, maxAgeSeconds);
+    var renewal = guestService.getMeAndRenewVisit(guestId, token);
+    refreshGuestCookie(response, token, renewal.expiresAt());
     return ApiResponse.ok(renewal.response());
   }
 
@@ -186,6 +182,11 @@ public class GuestController {
   }
 
 
+
+  private void refreshGuestCookie(HttpServletResponse response, String token, Instant expiresAt) {
+    long remainingSeconds = Duration.between(Instant.now(), expiresAt).getSeconds();
+    addGuestCookie(response, token, Math.clamp(remainingSeconds, 0, Integer.MAX_VALUE));
+  }
 
   private void addGuestCookie(HttpServletResponse response, String token, int maxAgeSeconds) {
     Cookie cookie = new Cookie(GUEST_TOKEN_COOKIE_NAME, token);

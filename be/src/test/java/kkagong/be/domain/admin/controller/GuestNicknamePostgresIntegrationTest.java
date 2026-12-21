@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -26,6 +27,7 @@ import kkagong.be.domain.admin.repository.GuestNicknameAuditRepository;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
 import kkagong.be.domain.room.service.RoomService;
 import org.flywaydb.core.Flyway;
@@ -98,6 +100,9 @@ class GuestNicknamePostgresIntegrationTest {
 
   @Autowired
   private GuestRepository guests;
+
+  @Autowired
+  private GuestSessionRepository guestSessions;
 
   @Autowired
   private GuestNicknameAuditRepository nicknameAudits;
@@ -282,9 +287,13 @@ class GuestNicknamePostgresIntegrationTest {
   private GuestSession createGuest(String nickname) {
     String token = guestTokens.generate();
     Guest guest = Guest.create(null, nickname, null);
-    guest.assignToken(guestTokens.hashForLookup(token));
-    long guestId = guests.saveAndFlush(guest).getGuestId();
-    return new GuestSession(guestId, "guestId=" + token);
+    String tokenHash = guestTokens.hashForLookup(token);
+    guest.assignToken(tokenHash);
+    Guest saved = guests.saveAndFlush(guest);
+    Instant now = Instant.now();
+    guestSessions.saveAndFlush(new kkagong.be.domain.guest.entity.GuestSession(
+        saved, tokenHash, now, now.plus(Duration.ofDays(30))));
+    return new GuestSession(saved.getGuestId(), "guestId=" + token);
   }
 
   private List<GuestNicknameAudit> auditsFor(long guestId) {

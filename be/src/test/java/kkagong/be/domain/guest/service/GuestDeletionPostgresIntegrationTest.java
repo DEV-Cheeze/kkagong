@@ -48,6 +48,7 @@ import kkagong.be.domain.admin.service.CaseEvidencePurgeCandidates.Material;
 import kkagong.be.domain.guest.dto.DailyFocusSaveSnapshot;
 import kkagong.be.domain.guest.dto.FocusQueryJson;
 import kkagong.be.domain.guest.entity.id.DailyFocusId;
+import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
 import kkagong.be.domain.inquiry.service.S3InquiryAttachmentStorage;
 import kkagong.be.domain.room.service.RoomService;
@@ -196,6 +197,9 @@ class GuestDeletionPostgresIntegrationTest {
 
   @Autowired
   private GuestRepository guestRepository;
+
+  @Autowired
+  private GuestIdentityRepository guestIdentities;
 
   @Autowired
   private JdbcTemplate jdbcTemplate;
@@ -420,9 +424,18 @@ class GuestDeletionPostgresIntegrationTest {
 
   private Cookie issueGuestCookie(long guestId) {
     String token = sessionTokens.generate();
-    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> jdbcTemplate.update(
-        "UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", sessionTokens.hashForLookup(token), guestId));
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> saveGuestCookie(guestId, token));
     return new Cookie("guestId", token);
+  }
+
+  private void saveGuestCookie(long guestId, String token) {
+    // 테스트에서 직접 만든 게스트에 레거시 핸드셰이크와 HTTP 인증에 사용할 세션을 발급한다.
+    jdbcTemplate.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?",
+        sessionTokens.hashForLookup(token), guestId);
+    jdbcTemplate.update("""
+        INSERT INTO guest_session (guest_id, token_hash, expires_at)
+        SELECT guest_id, auth_token_hash, expires_at FROM guest WHERE guest_id = ?
+        """, guestId);
   }
 
   private DeletionCases prepareDeletionCases(long guestId, long reporterId, long operatorId) {
@@ -508,8 +521,7 @@ class GuestDeletionPostgresIntegrationTest {
     var cookie = new Cookie("guestId", sessionTokens.generate());
     var transaction = new TransactionTemplate(transactionManager);
     transaction.executeWithoutResult(ignored -> {
-      jdbcTemplate.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?",
-          sessionTokens.hashForLookup(cookie.getValue()), guestId);
+      saveGuestCookie(guestId, cookie.getValue());
       jdbcTemplate.update("UPDATE daily_focus SET focus_date = ? WHERE guest_id = ?",
           focusId.getFocusDate(), guestId);
     });
@@ -827,6 +839,36 @@ class GuestDeletionPostgresIntegrationTest {
 
     assertGuestRows(expiredGuestId, 0);
     assertGuestRows(activeGuestId, 1);
+  }
+
+  @Test
+  @DisplayName("자동 삭제가 잠금을 기다리는 동안 소셜 연동이 커밋되면 자료를 보존한다")
+  void schedulerRechecksSocialLinkAfterLockWait() throws Exception {
+    long guestId = createGuestWithOwnedRows(LocalDateTime.now().minusDays(1));
+    var transaction = new TransactionTemplate(transactionManager);
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      Future<?> deletion = transaction.execute(ignored -> {
+        int linkingPid = backendPid();
+        // 실제 연동과 같은 게스트 행 잠금 안에서 아직 커밋되지 않은 소셜 연결을 만든다.
+        assertThat(guestRepository.lockGuestForUpdate(guestId)).contains(guestId);
+        assertThat(guestIdentities.insertIfAbsent(guestId, "KAKAO", "https://kauth.kakao.com", "linked-during-expiry"))
+            .isTrue();
+        Future<?> pending = executor.submit(expirationScheduler::deleteExpiredGuests);
+        awaitBlockedTransaction("연동 중인 게스트의 삭제 행 잠금 대기", linkingPid);
+        return pending;
+      });
+      deletion.get(8, SECONDS);
+    }
+
+    assertGuestRows(guestId, 1);
+    assertThat(deletionService.deleteExpiredGuest(guestId)).isFalse();
+    assertThat(guestIdentities.findGuestId("KAKAO", "https://kauth.kakao.com", "linked-during-expiry"))
+        .contains(guestId);
+
+    // 명시적 삭제 요청에서는 보관 예외를 적용하지 않고 소셜 연결도 함께 정리한다.
+    assertThat(deletionService.deleteGuest(guestId)).isTrue();
+    assertGuestRows(guestId, 0);
+    assertThat(guestIdentities.findGuestId("KAKAO", "https://kauth.kakao.com", "linked-during-expiry")).isEmpty();
   }
 
   @Test

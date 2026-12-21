@@ -5,7 +5,6 @@ import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -18,9 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import kkagong.be.domain.admin.event.IpAddressBlocked;
 import kkagong.be.domain.admin.repository.IpBlockRepository;
-import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.domain.sanction.service.GuestRestrictionService;
 import kkagong.be.global.exception.ErrorCode;
+import kkagong.be.global.security.GuestAuthenticationFilter;
 import kkagong.be.global.security.GuestIpBlockFilter;
 import kkagong.be.global.security.GuestIpBlockFilter.StompClientIp;
 import kkagong.be.global.stomp.event.FirstGuestSessionConnected;
@@ -63,10 +63,12 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
   private static final CloseStatus IP_BLOCK_CLOSE_STATUS = CloseStatus.POLICY_VIOLATION.withReason("IP_BLOCKED");
   private static final CloseStatus RESTRICTION_CLOSE_STATUS =
       CloseStatus.POLICY_VIOLATION.withReason("FULL_SERVICE_RESTRICTED");
+  private static final CloseStatus SESSION_INVALID_CLOSE_STATUS =
+      CloseStatus.POLICY_VIOLATION.withReason("SESSION_INVALID");
 
   private final ApplicationEventPublisher events;
   private final Clock clock;
-  private final GuestRepository guestRepository;
+  private final GuestSessionRepository guestSessionRepository;
   private final RoomSubscriptionInterceptor roomSubscriptions;
   private final Optional<IpBlockRepository> ipBlocks;
   private final GuestRestrictionService restrictions;
@@ -117,16 +119,21 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       return;
     }
 
-    // 만료 시각을 저장하면서 HTTP 인증 이후 삭제가 커밋됐는지도 확인한다.
-    Optional<Instant> expiresAt = findAuthenticationExpiration(guestId);
+    // 핸드셰이크 뒤 세션이 삭제·폐기됐을 수 있으므로 이번 탭의 로그인 세션만 다시 확인한다.
+    Long loginSessionId = (Long) socket.getAttributes().get(GuestAuthenticationFilter.GUEST_SESSION_ID_ATTRIBUTE);
+    Optional<Instant> expiresAt = loginSessionId != null
+        ? findSocketExpiration(loginSessionId).filter(expires -> clock.instant().isBefore(expires))
+        : Optional.empty();
     if (expiresAt.isEmpty()) {
-      revokeGuest(guestId);
+      List<WebSocketSession> revokedSockets = new ArrayList<>();
+      markRevokedSockets(guestId, candidate -> candidate == socket, SocketRevocation.SESSION_INVALID, revokedSockets);
+      closeRevokedSockets(revokedSockets, SESSION_INVALID_CLOSE_STATUS);
       return;
     }
     socketsByGuestId.computeIfPresent(guestId, (id, sockets) -> {
       if (sockets.get(socket.getId()) == socket && socket.isOpen()) {
         authenticationBySessionId.put(socket.getId(),
-            new SocketAuthentication(guestId, expiresAt.get()));
+            new SocketAuthentication(guestId, loginSessionId, expiresAt.get()));
       }
       return sockets;
     });
@@ -234,26 +241,32 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
       return true;
     }
 
-    return authenticationBySessionId.computeIfPresent(sessionId, (id, current) -> {
-      if (now.isBefore(current.expiresAt())) {
-        return current;
+    // 인증이 필요한 활동에서 마감에 도달한 경우에만 같은 로그인 세션의 재방문 갱신을 조회한다.
+    try {
+      Optional<Instant> renewedExpiration = findSocketExpiration(authentication.loginSessionId())
+          .filter(expiresAt -> clock.instant().isBefore(expiresAt));
+      if (renewedExpiration.isPresent()) {
+        authenticationBySessionId.replace(sessionId, authentication, new SocketAuthentication(
+            authentication.guestId(), authentication.loginSessionId(), renewedExpiration.get()));
+      } else {
+        // 조회 도중 갱신된 인증이나 같은 게스트의 다른 탭은 종료하지 않는다.
+        List<WebSocketSession> revokedSockets = new ArrayList<>();
+        markRevokedSockets(authentication.guestId(),
+            socket -> sessionId.equals(socket.getId()) && authenticationBySessionId.remove(sessionId, authentication),
+            SocketRevocation.SESSION_INVALID, revokedSockets);
+        closeRevokedSockets(revokedSockets, SESSION_INVALID_CLOSE_STATUS);
       }
-      // 이전 마감에 도달했을 때만 재방문 갱신을 읽는다. 여전히 만료된 인증은 제거한다.
-      try {
-        return findAuthenticationExpiration(current.guestId())
-            .filter(now::isBefore)
-            .map(expiresAt -> new SocketAuthentication(current.guestId(), expiresAt))
-            .orElse(null);
-      } catch (DataAccessException exception) {
-        log.warn("STOMP 인증 만료 시각 확인 실패. guestId={}", current.guestId(), exception);
-        return null;
-      }
-    }) != null;
+    } catch (DataAccessException exception) {
+      log.warn("STOMP 인증 만료 시각 확인 실패. guestId={}", authentication.guestId(), exception);
+    }
+    SocketAuthentication current = authenticationBySessionId.get(sessionId);
+    return current != null && clock.instant().isBefore(current.expiresAt());
   }
 
-  private Optional<Instant> findAuthenticationExpiration(long guestId) {
-    return guestRepository.findExpiresAtByGuestId(guestId)
-        .map(expiresAt -> expiresAt.atZone(ZoneId.systemDefault()).toInstant());
+  private Optional<Instant> findSocketExpiration(long loginSessionId) {
+    return guestSessionRepository.findSocketExpirations(List.of(loginSessionId)).stream()
+        .map(GuestSessionRepository.SocketExpiration::getExpiresAt)
+        .findFirst();
   }
 
   public boolean isCurrentSessionRevoked() {
@@ -502,12 +515,13 @@ public class GuestStompSessionRegistry implements ExecutorChannelInterceptor {
     }
   }
 
-  private record SocketAuthentication(long guestId, Instant expiresAt) {
+  private record SocketAuthentication(long guestId, long loginSessionId, Instant expiresAt) {
   }
 
   private enum SocketRevocation {
     GUEST_DELETED,
     FULL_SERVICE_RESTRICTED,
-    IP_BLOCKED
+    IP_BLOCKED,
+    SESSION_INVALID
   }
 }

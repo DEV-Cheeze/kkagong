@@ -25,13 +25,16 @@ import kkagong.be.domain.guest.dto.response.SoundInfoResponse;
 import kkagong.be.domain.guest.dto.response.SoundSettingsResponse;
 import kkagong.be.domain.guest.dto.response.TimerSettingsResponse;
 import kkagong.be.domain.guest.entity.Guest;
+import kkagong.be.domain.guest.entity.GuestSession;
 import kkagong.be.domain.guest.entity.GuestSetting;
 import kkagong.be.domain.guest.entity.GuestSoundSetting;
 import kkagong.be.domain.guest.entity.id.GuestSoundSettingId;
 import kkagong.be.domain.guest.enums.SoundCodes;
 import kkagong.be.domain.guest.event.GuestAccessRecorded;
 import kkagong.be.domain.guest.event.GuestVisitRecorded;
+import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
+import kkagong.be.domain.guest.repository.GuestSessionRepository;
 import kkagong.be.domain.guest.repository.GuestSoundSettingRepository;
 import kkagong.be.domain.room.event.GuestProfileChanged;
 import kkagong.be.global.exception.ErrorCode;
@@ -48,38 +51,70 @@ public class GuestService {
 
   private final SessionTokenGenerator sessionTokenGenerator;
   private final GuestRepository guestRepository;
+  private final GuestIdentityRepository guestIdentityRepository;
+  private final GuestSessionRepository guestSessionRepository;
   private final GuestSettingService guestSettingService;
   private final GuestSoundSettingRepository guestSoundSettingRepository;
   private final ApplicationEventPublisher events;
 
   @Transactional
   public String guestSignUp(GuestSignUpRequest request){
-    //닉네임, 커피, 캐릭터를 종합한 기본 객체 생성
+    return guestSignUpWithSession(request).token();
+  }
+
+  @Transactional
+  public IssuedSession guestSignUpWithSession(GuestSignUpRequest request) {
+    return registerGuest(request).session();
+  }
+
+  @Transactional
+  public RegisteredGuest registerGuest(GuestSignUpRequest request) {
     Guest guest = Guest.create(request.characterType(), request.nickname(), request.drinkType());
 
-    //해시 값 계산 후 객체에 지정
+    // 쿠키에 발급할 원본 토큰을 만들고 조회용 해시는 첫 세션에만 저장한다.
     String token = sessionTokenGenerator.generate();
     String hash = sessionTokenGenerator.hashForLookup(token);
 
-    guest.assignToken(hash);
-
-    //Sha-256값 리턴
+    // 게스트와 초기 설정, 첫 세션을 같은 트랜잭션에 저장한다.
     guestRepository.save(guest);
     guestSettingService.initialize(guest);
+    IssuedSession issued = saveIssuedSession(guest, token, hash);
 
     // 가입 발급일은 커밋이 성공한 뒤 집계 단계에서 정한다.
     events.publishEvent(new GuestAccessRecorded.Issuance());
 
     // 신규 게스트의 첫 정상 접속도 IP 저장 대상으로 등록한다.
     publishGuestVisit(guest);
-    return token;
+    return new RegisteredGuest(guest.getGuestId(), issued);
   }
 
   @Transactional
-  public VisitRenewal getMeAndRenewVisit(Long guestId) {
+  public IssuedSession issueSessionForLogin(long guestId) {
+    // 소셜 재인증에 성공했으면 이전 기한이 지난 계정도 갱신한다. 기존 기기의 세션은 건드리지 않는다.
+    LocalDateTime previousVisit = lockPreviousVisit(guestId);
+    LocalDateTime now = LocalDateTime.now();
+    if (guestRepository.renewLinkedGuestExpiration(guestId, now, now.plusDays(30)) == 0) {
+      throw new ErrorException(ErrorCode.UNAUTHORIZED);
+    }
+    Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(ErrorCode.UNAUTHORIZED));
+    String token = sessionTokenGenerator.generate();
+    IssuedSession issued = saveIssuedSession(guest, token, sessionTokenGenerator.hashForLookup(token));
+    publishRevisit(guest, previousVisit, now);
+    return issued;
+  }
+
+  private IssuedSession saveIssuedSession(Guest guest, String token, String hash) {
+    ZoneId serverZone = ZoneId.systemDefault();
+    Instant expiresAt = guest.getExpiresAt().atZone(serverZone).toInstant();
+    guestSessionRepository.save(new GuestSession(guest, hash,
+        guest.getLastSeenAt().atZone(serverZone).toInstant(), expiresAt));
+    return new IssuedSession(token, expiresAt);
+  }
+
+  @Transactional
+  public VisitRenewal getMeAndRenewVisit(Long guestId, String token) {
     // 잠금 안에서 직전 접속을 읽고 현재 시각으로 정상 접속을 갱신한다.
-    LocalDateTime previousVisit = guestRepository.findLastSeenAtForUpdate(guestId)
-        .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
+    LocalDateTime previousVisit = lockPreviousVisit(guestId);
     LocalDateTime now = LocalDateTime.now();
     renewGuestExpiration(guestId, now);
 
@@ -87,11 +122,35 @@ public class GuestService {
     Guest guest = guestRepository.findById(guestId).orElseThrow(() -> new ErrorException(
         ErrorCode.GUEST_NOT_FOUND));
 
+    ZoneId serverZone = ZoneId.systemDefault();
+    Instant expiresAt = guest.getExpiresAt().atZone(serverZone).toInstant();
+
+    // 필터 이후 세션이 만료·폐기됐을 수 있으므로 유효한 요청 세션만 갱신한다.
+    String tokenHash = sessionTokenGenerator.hashForLookup(token);
+    if (guestSessionRepository.renewActiveExpiration(guestId, tokenHash, Instant.now(), expiresAt) == 0) {
+      // 세션을 다시 만들지 않고 방문 갱신도 함께 롤백한다.
+      throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
+    }
+
     GuestSetting guestSetting = guest.getGuestSetting();
 
     GuestSettings guestSettings = GuestSettings.from(guestSetting);
     GuestProfile guestProfile = GuestProfile.from(guest);
 
+    // 방문 갱신에 성공한 본인의 연결 정보를 응답에 포함한다.
+    List<String> linkedProviders = guestIdentityRepository.findProvidersByGuestId(guestId);
+    publishRevisit(guest, previousVisit, now);
+    GuestMeResponse response = new GuestMeResponse(guestProfile, guestSettings,
+        guestId.toString(), guestProfile.drinkType().displayName(), linkedProviders);
+    return new VisitRenewal(response, expiresAt);
+  }
+
+  private LocalDateTime lockPreviousVisit(long guestId) {
+    return guestRepository.findLastSeenAtForUpdate(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.EXPIRED_TOKEN));
+  }
+
+  private void publishRevisit(Guest guest, LocalDateTime previousVisit, LocalDateTime now) {
     // 서울 날짜가 바뀐 첫 요청만 실제 재방문일에 집계한다.
     LocalDate visitDate = toSeoulDate(now);
     if (visitDate.isAfter(toSeoulDate(previousVisit))) {
@@ -99,12 +158,6 @@ public class GuestService {
     }
     // 같은 날 다시 방문해도 정상 접속 IP는 새로 수집한다.
     publishGuestVisit(guest);
-
-    // 쿠키의 남은 시간을 계산할 수 있도록 서버 로컬 시각을 절대 시각으로 바꾼다.
-    Instant expiresAt = guest.getExpiresAt().atZone(ZoneId.systemDefault()).toInstant();
-    GuestMeResponse response = new GuestMeResponse(guestProfile, guestSettings,
-        guestId.toString(), guestProfile.drinkType().displayName());
-    return new VisitRenewal(response, expiresAt);
   }
 
   private void publishGuestVisit(Guest guest) {
@@ -228,6 +281,12 @@ public class GuestService {
       events.publishEvent(new GuestProfileChanged(guestId));
     }
     return profile;
+  }
+
+  public record IssuedSession(String token, Instant expiresAt) {
+  }
+
+  public record RegisteredGuest(long guestId, IssuedSession session) {
   }
 
   public record VisitRenewal(GuestMeResponse response, Instant expiresAt) {

@@ -37,7 +37,7 @@ public class GuestDeletionService {
     int deleted;
     // 두 경로 모두 부모 행을 삭제하고, 네 소유 테이블은 같은 트랜잭션의 CASCADE로 정리한다.
     if (expiredOnly) {
-      // 잠금 대기 중 재방문이 만료 시각을 갱신했을 수 있어 삭제문에서 현재 값을 다시 검사한다.
+      // 후보 조회 뒤 재방문이나 소셜 연동이 커밋될 수 있어 행 잠금 뒤 두 조건을 다시 확인한다.
       deleted = guestRepository.deleteExpiredGuestRow(guestId, LocalDateTime.now());
     } else {
       deleted = guestRepository.deleteGuestRow(guestId);

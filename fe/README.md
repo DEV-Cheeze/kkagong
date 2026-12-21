@@ -49,12 +49,27 @@ API의 CORS에 실제 프런트 오리진과 자격 증명 전송을 허용하�
 
 | 기존 화면 | 연결된 기능 |
 | --- | --- |
-| 입장·내 정보 | 게스트 가입과 재방문, 공개 ID, 닉네임·캐릭터·지원 음료, 방문 시각과 일별 집중 기록 |
+| 입장·내 정보 | 게스트 가입, 구글·카카오 가입과 로그인, 기존 게스트의 소셜 계정 연동, 공개 ID, 닉네임·캐릭터·지원 음료, 방문 시각과 일별 집중 기록 |
 | 타이머·오디오 | 타이머 조회와 시작·일시정지·재개·정지, STOMP 상태 동기화, 서버가 지원하는 시간 설정, 종료음·환경음·카페 음악 설정 |
 | 공동 카페 | 방 배정, 좌석 확인과 이동, 개인 모드 전환, 손님 공책과 공개 할 일 조회, 신고 접수 |
 | 할 일 | 계획일별 조회, 추가·수정·이동·삭제, 현재 슬롯, 완료·취소, 서울 날짜 기준 완료 달력과 공개 설정 |
 | 공지·문의·알림 | 공지 목록과 상세, 좋아요, 기존 문의 양식의 접수, 알림함과 읽음 처리 |
 | 운영 콘솔 | 운영자 세션과 CSRF, 실시간·기간 통계, 게스트 상세·조치, 문의 배정·답변·첨부, 신고 검토·결과, 제재와 IP 차단 이력 |
+
+### 소셜 로그인과 계정 연동
+
+정적 호스트에서 `/auth/social/google`과 `/auth/social/kakao` 요청을 각각 같은 경로 아래의 `index.html`로 연결하고 쿼리를 보존하세요. 백엔드의 구글·카카오 `LOGINRESULTURI`는 아래 프런트 URL을 사용합니다.
+
+| 제공자 | `LOGINRESULTURI` 및 연동용 `REDIRECTURI` | 로그인용 `LOGINREDIRECTURI` |
+| --- | --- | --- |
+| Google | `https://kkagong.kro.kr/auth/social/google` | `https://api.kkagong.kro.kr/api/v1/guests/oauth/google/login/callback` |
+| Kakao | `https://kkagong.kro.kr/auth/social/kakao` | `https://api.kkagong.kro.kr/api/v1/guests/oauth/kakao/login/callback` |
+
+`KKAGONG_OAUTH_GOOGLE_REDIRECTURI`와 `KKAGONG_OAUTH_KAKAO_REDIRECTURI`를 표의 연동용 주소로 설정하고, 각 제공자에 연동 콜백과 로그인 콜백을 등록하세요. 로그인은 API에서 콜백을 처리한 뒤 `LOGINRESULTURI`로 이동합니다. 연동은 프런트에서 게스트 세션으로 연동 콜백 API를 호출하고, 성공하면 카페 `/`로 이동합니다.
+
+로컬에서 `http://localhost:4173/`으로 프런트를 열었다면 구글 연동용 `KKAGONG_OAUTH_GOOGLE_REDIRECTURI`를 `http://localhost:4173/auth/social/google`로 설정하고 Google Cloud의 승인된 리디렉션 URI에 같은 주소를 등록하세요. 기존 로그인 콜백과 결과 페이지도 로컬에서 사용한다면 `KKAGONG_OAUTH_GOOGLE_LOGINREDIRECTURI`는 `http://localhost:8080/api/v1/guests/oauth/google/login/callback`, `KKAGONG_OAUTH_GOOGLE_LOGINRESULTURI`는 `http://localhost:4173/auth/social/google`로 설정합니다. `127.0.0.1`이나 다른 포트로 프런트를 열었다면 해당 프런트 주소에 맞춰 설정하세요.
+
+`POST /api/v1/guests/me` 응답에 `linkedProviders` 배열이 있으면 그 값으로 **연동하기** 버튼을 표시합니다. 현재 응답에서는 이 필드를 제공하지 않아 프런트가 이 브라우저에서 성공을 확인한 계정을 기준으로 버튼을 숨깁니다.
 
 ### 기존 동작을 모두 서버에서 지원하는 데 필요한 변경
 

@@ -49,7 +49,8 @@ public class Guest extends BaseEntity {
   @OneToMany(fetch = FetchType.LAZY, mappedBy = "guest")
   private List<GuestSoundSetting> guestSoundSettings = new ArrayList<>();
 
-  @Column(name = "auth_token_hash", unique = true, nullable = false)
+  // V40 이전에 발급된 토큰의 해시만 기존 게스트 행에 남는다.
+  @Column(name = "auth_token_hash", unique = true)
   private String authTokenHash;
 
   @Column(name = "nickname", nullable = false)

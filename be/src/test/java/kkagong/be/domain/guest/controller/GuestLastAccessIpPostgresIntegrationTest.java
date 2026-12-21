@@ -62,8 +62,10 @@ import kkagong.be.domain.guest.event.GuestVisitRecorded;
 import kkagong.be.domain.guest.repository.GuestLastAccessIpRepository;
 import kkagong.be.domain.guest.service.GuestAccessIpCleanupScheduler;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.guest.service.SessionTokenGenerator;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -140,6 +142,8 @@ class GuestLastAccessIpPostgresIntegrationTest {
       {"reason":"  %s  "}
       """.formatted(REVEAL_REASON);
   private static final String COOKIE_NAME = "guestId";
+  private static final String LEGACY_NICKNAME = "V40 이전 게스트";
+  private static final String LEGACY_TOKEN = "a".repeat(64);
   private static final String IPV4 = "192.0.2.17";
   private static final String IPV6 = "2001:db8::17";
   private static final String TRUSTED_IPV4_PROXY = "198.51.100.10";
@@ -155,6 +159,9 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @Autowired
   private GuestService guestService;
+
+  @Autowired
+  private SessionTokenGenerator guestTokens;
 
   @Autowired
   private GuestRetentionService retentionService;
@@ -201,6 +208,8 @@ class GuestLastAccessIpPostgresIntegrationTest {
 
   @DynamicPropertySource
   static void postgresProperties(DynamicPropertyRegistry registry) {
+    // 기존 가입 데이터를 V38·V39로 이관한 상태에서 앱을 시작해 V40으로 업그레이드한다.
+    prepareLegacyGuestBeforeV40();
     registry.add("spring.datasource.url", GuestLastAccessIpPostgresIntegrationTest::jdbcUrl);
     registry.add("spring.datasource.username", () -> POSTGRES_USER);
     registry.add("spring.datasource.password", () -> POSTGRES_PASSWORD);
@@ -209,6 +218,21 @@ class GuestLastAccessIpPostgresIntegrationTest {
     registry.add("kkagong.admin.bootstrap.password", () -> ADMIN_PASSWORD);
     // 실제 WebSocket 테스트에서는 루프백 접속을 프록시로 두고 탭마다 다른 IP를 전달한다.
     registry.add("kkagong.network.trusted-proxies", () -> TRUSTED_IPV4_PROXY + ", 2001:db8:1::/48, 127.0.0.1");
+  }
+
+  private static void prepareLegacyGuestBeforeV40() {
+    var dataSource = new DriverManagerDataSource(jdbcUrl(), POSTGRES_USER, POSTGRES_PASSWORD);
+    var migration = Flyway.configure().dataSource(dataSource).schemas(SCHEMA);
+    migration.target("37").load().migrate();
+    var beforeUpgrade = new JdbcTemplate(dataSource);
+    String hash = new SessionTokenGenerator().hashForLookup(LEGACY_TOKEN);
+    long guestId = beforeUpgrade.queryForObject("""
+        INSERT INTO guest (auth_token_hash, nickname, character_type, drink_type, last_seen_at, expires_at)
+        VALUES (?, ?, 'Default_Male', 'Americano_ICE', CURRENT_TIMESTAMP - INTERVAL '1 day',
+            CURRENT_TIMESTAMP + INTERVAL '29 days') RETURNING guest_id
+        """, Long.class, hash, LEGACY_NICKNAME);
+    beforeUpgrade.update("INSERT INTO guest_setting (guest_id) VALUES (?)", guestId);
+    migration.target("39").load().migrate();
   }
 
   @BeforeEach
@@ -232,6 +256,130 @@ class GuestLastAccessIpPostgresIntegrationTest {
     STOMP_HTTP.close();
     var cleanup = new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), POSTGRES_USER, POSTGRES_PASSWORD));
     cleanup.execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
+  }
+
+  @Test
+  @DisplayName("V40 적용 후 이관된 기존 쿠키로 같은 게스트의 HTTP와 STOMP에 인증된다")
+  void existingCookieAuthenticatesHttpAndStompAfterV40() throws Exception {
+    long guestId = guestIdOf(LEGACY_NICKNAME);
+    var legacy = new GuestSession(guestId, LEGACY_NICKNAME, new Cookie(COOKIE_NAME, LEGACY_TOKEN));
+    String hash = tokenHash(legacy);
+    assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '40'", Boolean.class))
+        .isTrue();
+    assertThat(legacyTokenHash(guestId)).isEqualTo(hash);
+    var before = storedSession(hash);
+    assertThat(before).containsEntry("guest_id", guestId);
+
+    revisit(legacy, IPV4);
+    // 재방문은 이관한 기존 세션을 연장한다. 같은 쿠키로 STOMP 구독과 전송까지 확인한다.
+    assertThat(storedSession(hash)).containsEntry("id", before.get("id"));
+    try (var tab = openStompTab(legacy, IPV4)) {
+      assertStompResponds(tab);
+    }
+  }
+
+  @Test
+  @DisplayName("가입 세션을 저장하고 재방문에서 같은 토큰의 만료만 연장한다")
+  void signupAndRevisitPersistOnlyTheMatchingSession() throws Exception {
+    GuestSession guest = signUp("세션 갱신", IPV4);
+    String tokenHash = tokenHash(guest);
+    assertThat(legacyTokenHash(guest.guestId())).isNull();
+    var issued = storedSession(tokenHash);
+    assertThat(tokenHash).isNotEqualTo(guest.cookie().getValue());
+    assertThat(issued).containsEntry("guest_id", guest.guestId())
+        .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
+
+    // 레거시 게스트 행에 없는 별도 기기의 토큰을 세션에만 발급한다.
+    String otherToken = guestTokens.generate();
+    String otherHash = guestTokens.hashForLookup(otherToken);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("""
+          INSERT INTO guest_session (guest_id, token_hash, expires_at)
+          VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL '1 day')
+          """, guest.guestId(), otherHash);
+      // 관리자 연장을 포함한 게스트의 최종 만료 시각을 세션과 쿠키에 반영한다.
+      jdbc.update("UPDATE guest SET expires_at = expires_at + INTERVAL '7 days' WHERE guest_id = ?",
+          guest.guestId());
+    });
+    var other = storedSession(otherHash);
+
+    var otherDevice = new GuestSession(guest.guestId(), guest.nickname(), new Cookie(COOKIE_NAME, otherToken));
+    revisit(otherDevice, IPV4);
+    revisit(otherDevice, IPV4);
+
+    assertThat(storedSession(otherHash)).containsEntry("id", other.get("id"))
+        .containsEntry("created_at", other.get("created_at"))
+        .containsEntry("expires_at", Timestamp.from(expiresAt(guest.guestId())));
+    assertThat(expiresAt(guest.guestId())).isAfter(((Timestamp) issued.get("expires_at")).toInstant());
+    assertThat(storedSession(tokenHash)).isEqualTo(issued);
+  }
+
+  @Test
+  @DisplayName("기존 게스트 해시가 유효해도 세션 행이 없으면 HTTP 재방문을 거부한다")
+  void rejectsMissingSessionWithoutFallingBackToLegacyHash() throws Exception {
+    GuestSession guest = signUp("구버전 세션", IPV4);
+    String tokenHash = tokenHash(guest);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", tokenHash, guest.guestId());
+      assertThat(jdbc.update("DELETE FROM guest_session WHERE token_hash = ?", tokenHash)).isEqualTo(1);
+    });
+    assertThat(jdbc.queryForList("SELECT id FROM guest_session WHERE token_hash = ?", Long.class, tokenHash))
+        .isEmpty();
+
+    mvc.perform(revisitRequest(guest, IPV4))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    assertThat(jdbc.queryForList("SELECT id FROM guest_session WHERE token_hash = ?", Long.class, tokenHash))
+        .isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @DisplayName("만료·폐기된 세션은 401을 반환하며 세션 기한을 갱신하지 않는다")
+  void rejectsExpiredOrRevokedSession(boolean revoked) throws Exception {
+    GuestSession guest = signUp(revoked ? "폐기 세션" : "만료 세션", IPV4);
+    String tokenHash = tokenHash(guest);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      if (revoked) {
+        jdbc.update("UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?", tokenHash);
+      } else {
+        jdbc.update("""
+            UPDATE guest_session
+            SET created_at = CURRENT_TIMESTAMP - INTERVAL '1 day', expires_at = CURRENT_TIMESTAMP
+            WHERE token_hash = ?
+            """, tokenHash);
+      }
+    });
+    var before = storedSession(tokenHash);
+    Instant guestExpiry = expiresAt(guest.guestId());
+
+    mvc.perform(revisitRequest(guest, IPV4))
+        .andExpect(status().isUnauthorized())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+
+    assertThat(storedSession(tokenHash)).isEqualTo(before);
+    assertThat(expiresAt(guest.guestId())).isEqualTo(guestExpiry);
+  }
+
+  @Test
+  @DisplayName("가입 세션 저장에 실패하면 게스트와 초기 설정을 롤백하고 쿠키를 발급하지 않는다")
+  void signupRollsBackWhenSessionInsertFails() throws Exception {
+    String nickname = "세션 저장 실패";
+    Long settingsBefore = jdbc.queryForObject("SELECT count(*) FROM guest_setting", Long.class);
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.executeWithoutResult(ignored ->
+        jdbc.execute("ALTER TABLE guest_session ADD CONSTRAINT reject_test_session CHECK (false) NOT VALID"));
+    try {
+      mvc.perform(signupRequest(nickname, IPV4))
+          .andExpect(status().isInternalServerError())
+          .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    } finally {
+      transaction.executeWithoutResult(ignored ->
+          jdbc.execute("ALTER TABLE guest_session DROP CONSTRAINT reject_test_session"));
+    }
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest WHERE nickname = ?", Long.class, nickname))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_setting", Long.class)).isEqualTo(settingsBefore);
   }
 
   @Test
@@ -376,7 +524,7 @@ class GuestLastAccessIpPostgresIntegrationTest {
     try (var paused = pauseIpWriter()) {
       withRequestAddress(IPV6, () -> new TransactionTemplate(transactionManager)
           .executeWithoutResult(ignored -> {
-            guestService.getMeAndRenewVisit(guest.guestId());
+            guestService.getMeAndRenewVisit(guest.guestId(), guest.cookie().getValue());
             assertThat(ipExecutor.getQueueSize()).isZero();
           }));
       assertThat(ipExecutor.getQueueSize()).isEqualTo(1);
@@ -1023,6 +1171,77 @@ class GuestLastAccessIpPostgresIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"missing", "expired", "revoked"})
+  @DisplayName("게스트 행이 유효해도 세션이 없거나 만료·폐기되면 STOMP 핸드셰이크는 401이다")
+  void rejectsStompHandshakeWithInvalidLoginSession(String state) throws Exception {
+    var guest = signUp("연결 " + state, IPV4);
+    String hash = tokenHash(guest);
+    String invalidation = switch (state) {
+      case "missing" -> "DELETE FROM guest_session WHERE token_hash = ?";
+      case "expired" -> """
+          UPDATE guest_session SET created_at = CURRENT_TIMESTAMP - INTERVAL '2 days',
+              expires_at = CURRENT_TIMESTAMP - INTERVAL '1 day' WHERE token_hash = ?
+          """;
+      case "revoked" -> "UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?";
+      default -> throw new IllegalArgumentException(state);
+    };
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("UPDATE guest SET auth_token_hash = ? WHERE guest_id = ?", hash, guest.guestId());
+      assertThat(jdbc.update(invalidation, hash)).isEqualTo(1);
+    });
+
+    assertThat(expiresAt(guest.guestId())).isAfter(Instant.now());
+    assertStompHandshakeStatus(guest, IPV4, 401);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @DisplayName("STOMP 활동 중 만료·폐기가 확인된 세션의 탭만 종료하고 다른 기기는 유지한다")
+  void closesOnlyTabsUsingTheInvalidLoginSession(boolean revoked) throws Exception {
+    var guest = signUp(revoked ? "기기별 폐기" : "기기별 만료", IPV4);
+    String primaryHash = tokenHash(guest);
+    String otherToken = guestTokens.generate();
+    String otherHash = guestTokens.hashForLookup(otherToken);
+    Instant expiresAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(300);
+    new TransactionTemplate(transactionManager).executeWithoutResult(ignored -> {
+      jdbc.update("UPDATE guest_session SET expires_at = ? WHERE token_hash = ?",
+          expiresAt.atOffset(ZoneOffset.UTC), primaryHash);
+      jdbc.update("""
+          INSERT INTO guest_session (guest_id, token_hash, expires_at)
+          VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL '1 day')
+          """, guest.guestId(), otherHash);
+    });
+    var otherDevice = new GuestSession(guest.guestId(), guest.nickname(), new Cookie(COOKIE_NAME, otherToken));
+    doReturn(expiresAt.minusMillis(1)).when(clock).instant();
+
+    // 같은 세션은 IP가 다른 두 탭에서 쓰고, 다른 기기는 차단 대상 탭과 같은 IP에서 연결한다.
+    try (var firstTab = openStompTab(guest, IPV4);
+         var secondTab = openStompTab(guest, IPV6);
+         var otherTab = openStompTab(otherDevice, IPV4)) {
+      assertStompResponds(firstTab);
+      assertStompResponds(secondTab);
+      assertStompResponds(otherTab);
+
+      if (revoked) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
+            assertThat(jdbc.update("UPDATE guest_session SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = ?",
+                primaryHash)).isEqualTo(1));
+        // DB에서 폐기한 세션의 새 연결은 즉시 거부된다. 기존 연결은 캐시 마감에 확인한다.
+        assertStompHandshakeStatus(guest, IPV4, 401);
+      }
+
+      doReturn(expiresAt).when(clock).instant();
+      String probe = "SEND\ndestination:/app/timer/test\ncontent-length:0\n\n\0";
+      firstTab.send(probe);
+      assertStompClosed(firstTab, "SESSION_INVALID");
+      secondTab.send(probe);
+      assertStompClosed(secondTab, "SESSION_INVALID");
+      assertStompResponds(otherTab);
+      assertThat(otherTab.closed).isNotDone();
+    }
+  }
+
   @Test
   @DisplayName("IP 차단을 롤백하면 기존 STOMP 연결이 유지되고 새 핸드셰이크도 허용된다")
   void keepsStompConnectedWhenIpBlockRollsBack() throws Exception {
@@ -1152,17 +1371,25 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   private void assertStompHandshakeForbidden(GuestSession guest, String ipAddress) {
+    assertStompHandshakeStatus(guest, ipAddress, 403);
+  }
+
+  private void assertStompHandshakeStatus(GuestSession guest, String ipAddress, int status) {
     var handshake = openWebSocket(guest, ipAddress, new WebSocket.Listener() {}).thenAccept(WebSocket::abort);
     assertThatThrownBy(() -> handshake.get(5, SECONDS))
         .hasCauseInstanceOf(WebSocketHandshakeException.class)
         .extracting(failure -> ((WebSocketHandshakeException) failure.getCause()).getResponse().statusCode())
-        .isEqualTo(403);
+        .isEqualTo(status);
   }
 
   private void assertStompClosedByIpBlock(StompTab tab) {
+    assertStompClosed(tab, "IP_BLOCKED");
+  }
+
+  private void assertStompClosed(StompTab tab, String reason) {
     assertThat(tab.closed).succeedsWithin(Duration.ofSeconds(5)).satisfies(closeStatus -> {
       assertThat(closeStatus.getCode()).isEqualTo(1008);
-      assertThat(closeStatus.getReason()).isEqualTo("IP_BLOCKED");
+      assertThat(closeStatus.getReason()).isEqualTo(reason);
     });
   }
 
@@ -1345,12 +1572,30 @@ class GuestLastAccessIpPostgresIntegrationTest {
   }
 
   private GuestSession signUp(String nickname, String address, String... forwardedFor) throws Exception {
+    Instant startedAt = Instant.now();
     var response = mvc.perform(signupRequest(nickname, address, forwardedFor))
         .andExpect(status().isNoContent())
         .andExpect(content().string(""))
-        .andExpect(cookie().maxAge(COOKIE_NAME, (int) Duration.ofDays(30).getSeconds()))
         .andReturn().getResponse();
-    return new GuestSession(guestIdOf(nickname), nickname, response.getCookie(COOKIE_NAME));
+    long guestId = guestIdOf(nickname);
+    Cookie cookie = response.getCookie(COOKIE_NAME);
+    assertThat((long) cookie.getMaxAge()).isBetween(
+        Duration.between(Instant.now(), expiresAt(guestId)).getSeconds(),
+        Duration.between(startedAt, expiresAt(guestId)).getSeconds());
+    return new GuestSession(guestId, nickname, cookie);
+  }
+
+  private String legacyTokenHash(long guestId) {
+    return jdbc.queryForObject("SELECT auth_token_hash FROM guest WHERE guest_id = ?", String.class, guestId);
+  }
+
+  private String tokenHash(GuestSession guest) {
+    return guestTokens.hashForLookup(guest.cookie().getValue());
+  }
+
+  private Map<String, Object> storedSession(String tokenHash) {
+    return jdbc.queryForMap("SELECT id, guest_id, created_at, expires_at FROM guest_session WHERE token_hash = ?",
+        tokenHash);
   }
 
   private MockHttpServletRequestBuilder signupRequest(String nickname, String address, String... forwardedFor) {

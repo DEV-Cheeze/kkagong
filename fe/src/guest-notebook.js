@@ -1,5 +1,6 @@
 import { localizedDate, onLanguageChange, setAttribute, setText, t } from './localization.js';
 import { formatClock, seoulClock } from './atmosphere.js';
+import { coffeeMenu } from './coffee-menu.js';
 import { focusDay } from './focus-history.js';
 import { attachFocusHeatmap, focusDateLabel, focusLabel, focusMonth } from './profile-focus-calendar.js';
 import { createTaskRow } from './task-row.js';
@@ -45,6 +46,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
   const status = get('guest-loading');
   const details = get('guest-details');
   const time = get('guest-joined');
+  const coffee = get('guest-coffee');
   const taskLists = get('guest-task-lists');
   const privateLists = get('guest-lists-private');
   const rowTemplate = get('task-row-template');
@@ -163,6 +165,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
       time.textContent = '–';
     }
     get('guest-focus').textContent = focusLabel(guest.focusMs, { showSeconds: false });
+    setText(coffee, coffeeMenu[guest.drink] ?? '–');
     showFocusHistory(guest.dailyFocus);
     const tasks = guest.tasks ?? {};
     const task = get('guest-current-task');
