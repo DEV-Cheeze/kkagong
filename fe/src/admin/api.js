@@ -18,7 +18,9 @@ const timerStates = { READY: '대기', RUNNING: '진행 중', PAUSED: '일시 �
 const read = (path, options) => api('/admin' + path, options);
 const id = value => value == null ? '' : String(value);
 const time = value => value ? Date.parse(value) : null;
-const seoulTime = value => value ? Date.parse(value + '+09:00') : null;
+const seoulTime = value => value
+  ? Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : value + '+09:00')
+  : null;
 const who = value => ({ id: id(value?.guestId), nickname: value?.nickname ?? '' });
 const savedFocus = item => ({ date: item.focusDate, duration: item.totalFocusMs,
   status: item.saveStatus === 'SAVED' ? '저장 완료' : item.saveStatus === 'RETRY_PENDING' ? '재시도 대기' : '저장 대기' });
@@ -41,7 +43,7 @@ function guestRow(data, scope) {
   const seat = data.membership?.assignment;
   return {
     ...who({ guestId: data.guestId, nickname: data.profile?.nickname ?? data.nickname }),
-    role: data.role === 'MANAGER' ? 'manager' : 'guest', online: null,
+    role: data.role === 'MANAGER' ? 'manager' : 'guest', online: data.online ?? null,
     first: seoulTime(data.createdAt), last: seoulTime(data.lastSeenAt), expires: seoulTime(data.expiresAt),
     maskedIp: data.lastAccessIp?.maskedIp, mode: data.membership ? (seat ? '공동' : '개인') : '',
     room: id(seat?.roomId), seat: seat ? String(seat.seatIndex + 1) : '',

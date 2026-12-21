@@ -105,6 +105,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.MessageDeliveryException;
 import org.springframework.messaging.simp.SimpAttributesContextHolder;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
@@ -270,9 +271,13 @@ class RoomStompIntegrationTest {
   @AfterEach
   void disconnectSessionsAndRemoveFixtures() {
     try {
-      sessions.stream().filter(StompSession::isConnected).forEach(StompSession::disconnect);
-      stomp.stop();
-      http.close();
+      try {
+        sessions.stream().filter(StompSession::isConnected)
+            .forEach(RoomStompIntegrationTest::disconnectIfOpen);
+      } finally {
+        stomp.stop();
+        http.close();
+      }
     } finally {
       guestIdsWithFixtures.forEach(roomManager::removeParticipation);
       focusIdsWithFixtures.forEach(id -> {
@@ -283,6 +288,18 @@ class RoomStompIntegrationTest {
       // 서버 전체의 실행 수를 집계하므로 다음 테스트 전에 해당 타이머를 정리한다.
       focusIdsWithFixtures.stream().map(DailyFocusId::getGuestId).distinct()
           .forEach(guestId -> timerStore.clearGuest(guestId, () -> {}));
+    }
+  }
+
+  private static void disconnectIfOpen(StompSession session) {
+    try {
+      session.disconnect();
+    } catch (MessageDeliveryException exception) {
+      // isConnected() 검사 뒤 Tomcat이 소켓을 닫았으면 추가 종료가 필요 없다.
+      if (!(exception.getCause() instanceof IllegalStateException cause)
+          || !"Message will not be sent because the WebSocket session has been closed".equals(cause.getMessage())) {
+        throw exception;
+      }
     }
   }
 
