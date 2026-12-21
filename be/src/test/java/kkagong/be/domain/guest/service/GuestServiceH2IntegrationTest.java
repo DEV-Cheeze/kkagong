@@ -508,7 +508,7 @@ class GuestServiceH2IntegrationTest {
     assertThat(settings.focusMinutes()).isEqualTo(25);
     assertThat(settings.shortBreakMinutes()).isEqualTo(5);
     assertThat(settings.longBreakMinutes()).isEqualTo(15);
-    assertThat(settings.autoTransition()).isFalse();
+    assertThat(settings.autoTransition()).isTrue();
     assertThat(settings.shareCurrentTask()).isTrue();
     assertThat(settings.preferredWorkPose()).isEqualTo("TYPING");
     assertThat(settings.endSoundEnabled()).isTrue();

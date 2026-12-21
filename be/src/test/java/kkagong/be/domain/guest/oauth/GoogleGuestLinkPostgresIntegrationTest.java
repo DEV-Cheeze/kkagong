@@ -371,7 +371,8 @@ class GoogleGuestLinkPostgresIntegrationTest {
 
     mvc.perform(post("/api/v1/guests/me").cookie(session)).andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("까공이"))
-        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25));
+        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25))
+        .andExpect(jsonPath("$.data.guestSettings.autoTransition").value(true));
     // 이미 소비된 증표는 새 쿠키 없이 다시 보내도 가입을 만들 수 없다.
     mvc.perform(signupRequest().cookie(ticket)).andExpect(status().isBadRequest());
     var login = startLogin();
@@ -533,7 +534,8 @@ class GoogleGuestLinkPostgresIntegrationTest {
     assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_session WHERE guest_id = ?", Long.class, guestId))
         .isEqualTo(1L);
     mvc.perform(post("/api/v1/guests/me").cookie(signedUp.getCookie("guestId"))).andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25));
+        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25))
+        .andExpect(jsonPath("$.data.guestSettings.autoTransition").value(true));
     mvc.perform(post(KAKAO_SIGNUP).contentType(MediaType.APPLICATION_JSON).content("{}").cookie(ticket))
         .andExpect(status().isBadRequest());
   }
