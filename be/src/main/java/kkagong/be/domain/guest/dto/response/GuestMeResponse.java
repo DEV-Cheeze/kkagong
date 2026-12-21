@@ -1,5 +1,6 @@
 package kkagong.be.domain.guest.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.GuestSettings;
@@ -14,4 +15,8 @@ public record GuestMeResponse(
 
 ) {
 
+  @JsonProperty("socialLinked")
+  public boolean socialLinked() {
+    return !linkedProviders.isEmpty();
+  }
 }

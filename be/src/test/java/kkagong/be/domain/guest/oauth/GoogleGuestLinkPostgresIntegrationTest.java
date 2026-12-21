@@ -538,6 +538,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
     var google = start(owner.cookie());
     callback(owner.cookie(), google.state(), issueCode(google, "same-subject")).andExpect(status().isOk());
     mvc.perform(post("/api/v1/guests/me").cookie(owner.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.socialLinked").value(true))
         .andExpect(jsonPath("$.data.linkedProviders.length()").value(1))
         .andExpect(jsonPath("$.data.linkedProviders[0]").value("GOOGLE"));
     mvc.perform(post(KAKAO_LINK).contentType(MediaType.APPLICATION_JSON).content("{}"))
@@ -552,6 +553,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
         .cookie(other.cookie())).andExpect(status().isConflict());
     assertNoIdentity(other.id());
     mvc.perform(post("/api/v1/guests/me").cookie(other.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.socialLinked").value(false))
         .andExpect(jsonPath("$.data.linkedProviders").isArray())
         .andExpect(jsonPath("$.data.linkedProviders.length()").value(0));
     assertThat(jdbc.queryForList("""
@@ -572,6 +574,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
         .hasSize(2).containsAll(before);
     mvc.perform(post("/api/v1/guests/me").cookie(issued)).andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("카카오 연동 주인"))
+        .andExpect(jsonPath("$.data.socialLinked").value(true))
         .andExpect(jsonPath("$.data.linkedProviders.length()").value(2))
         .andExpect(jsonPath("$.data.linkedProviders[0]").value("GOOGLE"))
         .andExpect(jsonPath("$.data.linkedProviders[1]").value("KAKAO"));
