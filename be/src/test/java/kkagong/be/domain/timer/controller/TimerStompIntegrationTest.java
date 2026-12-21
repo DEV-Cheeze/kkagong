@@ -161,10 +161,8 @@ class TimerStompIntegrationTest {
   void scheduledNaturalEndPublishesTheNextStateOncePerTab(boolean autoTransition) throws Exception {
     String nickname = autoTransition ? "자동전환게스트" : "자연종료게스트";
     String cookie = signUp(nickname);
-    if (autoTransition) {
-      assertThat(send("PATCH", "/api/v1/guests/me/timer-settings",
-          "{\"autoTransition\":true}", cookie).statusCode()).isEqualTo(200);
-    }
+    assertThat(send("PATCH", "/api/v1/guests/me/timer-settings",
+        "{\"autoTransition\":%s}".formatted(autoTransition), cookie).statusCode()).isEqualTo(200);
     TimerEvents firstTab = subscribeToTimer(cookie);
     TimerEvents secondTab = subscribeToTimer(cookie);
     TimerEvents otherGuest = subscribeToTimer(signUp("타이머관찰게스트"));

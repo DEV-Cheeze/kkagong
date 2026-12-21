@@ -45,7 +45,7 @@ class GuestSettingServiceTest {
     assertThat(setting.getFocusMinutes()).isEqualTo(25);
     assertThat(setting.getShortBreakMinutes()).isEqualTo(5);
     assertThat(setting.getLongBreakMinutes()).isEqualTo(15);
-    assertThat(setting.isAutoTransition()).isFalse();
+    assertThat(setting.isAutoTransition()).isTrue();
     assertThat(setting.isShareCurrentTask()).isTrue();
     assertThat(setting.getPreferredWorkPose()).isEqualTo(WorkPose.TYPING);
     assertThat(setting.isEndSoundEnabled()).isTrue();
