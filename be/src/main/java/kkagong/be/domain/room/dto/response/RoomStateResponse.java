@@ -30,12 +30,12 @@ public record RoomStateResponse(long roomId, long revision, List<Participant> pa
       Long remainingMs
   ) {
 
-    public static PublicTimer from(TimerState state, int focusMinutes, Instant serverNow) {
+    public static PublicTimer from(TimerState state, int focusSeconds, Instant serverNow) {
       // 집중 대기 화면에는 다음 시작에 적용될 현재 설정 시간을 표시한다.
       if (state == null || (state.phase() == TimerState.Phase.FOCUS
           && state.status() == TimerState.Status.READY)) {
         return new PublicTimer(TimerState.Phase.FOCUS, TimerState.Status.READY,
-            Duration.ofMinutes(focusMinutes).toMillis(), serverNow, null, null);
+            Duration.ofSeconds(focusSeconds).toMillis(), serverNow, null, null);
       }
 
       return from(state, serverNow);

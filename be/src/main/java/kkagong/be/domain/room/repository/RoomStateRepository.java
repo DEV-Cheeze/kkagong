@@ -17,7 +17,7 @@ public interface RoomStateRepository extends Repository<Guest, Long> {
   // 방 참여자의 공개 필드만 조회한다. 공개 ON인 게스트의 본인 미완료 항목만 제목을 조인한다.
   @Query("""
       SELECT g.guestId AS guestId, g.nickname AS nickname, g.characterType AS characterType,
-          g.drinkType AS drinkType, COALESCE(s.focusMinutes, 25) AS focusMinutes,
+          g.drinkType AS drinkType, COALESCE(s.focusSeconds, 1500) AS focusSeconds,
           t.title AS currentTaskTitle
       FROM Guest g
       LEFT JOIN g.guestSetting s
@@ -30,7 +30,7 @@ public interface RoomStateRepository extends Repository<Guest, Long> {
   // 같은 쿼리에서 공개 설정을 적용하고, 선택된 현재 할 일은 오늘 목록과 분리한다.
   @Query("""
       SELECT g.guestId AS guestId, g.nickname AS nickname, g.characterType AS characterType,
-          g.drinkType AS drinkType, COALESCE(s.focusMinutes, 25) AS focusMinutes,
+          g.drinkType AS drinkType, COALESCE(s.focusSeconds, 1500) AS focusSeconds,
           COALESCE(s.shareCurrentTask, false) AS shareCurrentTask, currentTask.title AS currentTaskTitle,
           COALESCE(s.shareTodayTasks, false) AS shareTodayTasks,
           item.todoId AS todoId, item.title AS todoTitle, item.completedAt AS completedAt

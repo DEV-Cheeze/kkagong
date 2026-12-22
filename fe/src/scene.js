@@ -290,6 +290,7 @@ class CafeScene {
     this.resize();
     this.resetFirst();
     this.renderingSuspended = false;
+    this.resizePending = false;
     this.raf = 0;
     this.roomAnimationTimer = 0;
     this.skyStart = this.lastTime = performance.now();
@@ -298,8 +299,7 @@ class CafeScene {
     this.invalidate();
     this.observer = new ResizeObserver(() => {
       // Keep the last frame available while the expanded timer covers the scene.
-      if (this.renderingSuspended) return;
-      this.resize();
+      this.resizePending = true;
       this.invalidate();
     });
     this.observer.observe(viewport);
@@ -960,6 +960,28 @@ class CafeScene {
     return { animated, draining };
   }
 
+  trackMenuBoard(listener) {
+    this.menuBoardGuide = listener;
+    if (listener) this.invalidate();
+  }
+
+  projectMenuBoardBounds() {
+    const { mesh } = this.map.menuBoard;
+    if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+    const { center, radius } = mesh.geometry.boundingSphere;
+    const camera = this.ortho;
+    const point = this.markerPoint.copy(center).applyMatrix4(mesh.matrixWorld).project(camera);
+    const { left, top, width, height } = this.canvas.getBoundingClientRect();
+    const worldRadius = radius * mesh.matrixWorld.getMaxScaleOnAxis();
+    const [scaleX, , , , , scaleY] = camera.projectionMatrix.elements;
+    const halfWidth = scaleX * worldRadius * width / 2;
+    const halfHeight = scaleY * worldRadius * height / 2;
+    const x = left + (1 + point.x) * width / 2;
+    const y = top + (1 - point.y) * height / 2;
+    return new DOMRect(Math.round(x - halfWidth), Math.round(y - halfHeight),
+      Math.ceil(halfWidth * 2), Math.ceil(halfHeight * 2));
+  }
+
   projectMarkers(camera) {
     const target = this.hoverPointer ? this.pick(this.hoverPointer) : null;
     const blind = target?.blindY != null;
@@ -1014,6 +1036,11 @@ class CafeScene {
 
   frame(now) {
     this.raf = 0;
+    if (this.resizePending) {
+      // Resizing clears the canvas, so draw the new frame before returning to the browser.
+      this.resizePending = false;
+      this.resize();
+    }
     const elapsed = (now - this.lastTime) / 1000;
     const dt = Math.max(.001, Math.min(elapsed, .075));
     this.lastTime = now;
@@ -1086,6 +1113,7 @@ class CafeScene {
       this.lensGlows.update(null);
       if (this.seated) this.drawCharacter(this.player, this.selection, this.avatar, this.activity);
       this.layoutIso();
+      if (cafe && this.menuBoardGuide) this.menuBoardGuide(this.projectMenuBoardBounds());
       if (!cafe) {
         const { active, doorMoved } = this.myRoom.animate(time, this.ortho, 0, skySeconds, transmission);
         if (doorMoved) this.renderer.shadowMap.needsUpdate = true;
@@ -1119,7 +1147,7 @@ class CafeScene {
       this.roomAnimationTimer = 0;
       return;
     }
-    this.resize();
+    this.resizePending = true;
     this.lastTime = performance.now();
     this.invalidate();
   }

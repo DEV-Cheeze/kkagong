@@ -30,7 +30,7 @@ const months = localizedDate({ timeZone: 'UTC', month: 'short' });
 const number = value => numbers.format(Number(value));
 const copy = (message, values) => e(adminText(message, values));
 const ref = (panel, id) => '#' + panel + (id ? '/' + encodeURIComponent(id) : '');
-const clock = time => Number.isFinite(time) ? `<time datetime="${new Date(time).toISOString()}">${dateTimeLabel(time)}</time>` : '—';
+const clock = (time, suffix = '') => Number.isFinite(time) ? `<time datetime="${new Date(time).toISOString()}">${dateTimeLabel(time)}${suffix}</time>` : '—';
 const badge = (label, style = 'neutral', symbol) => `<span class="badge badge-${style}">${symbol ? icon(symbol) : ''}${copy(label)}</span>`;
 const states = { open: ['amber', 'clock'], progress: ['blue', 'revisit'], done: ['green', 'mark'] };
 const state = (panel, key) => badge(caseStates[panel][key], ...states[key]);
@@ -450,7 +450,7 @@ export function listResults(key, entries, next, db, busy) {
       return `<tr><th scope="row">${identity(key, item.id, item.nickname)}</th>
         <td>${badge(roleName(item.role), item.role === 'manager' ? 'blue' : 'neutral')}</td>
         <td>${connection(item.online)}</td><td>${sanctionBadge(sanction)}</td>
-        <td>${clock(item.first)}</td><td>${clock(item.last)}</td></tr>`;
+        <td>${clock(item.first, ' KST')}</td><td>${clock(item.last, ' KST')}</td></tr>`;
     }
     const who = key === 'inquiries' ? item.author : item.target;
     return `<tr><th scope="row">${identity(key, item.id, item.title ?? item.category)}</th>
@@ -541,14 +541,18 @@ export function guestDetail(db, guest, revealed, opened = new Set(['limits'])) {
   const status = sanctionText(guest, db);
   const details = `<dl class="detail-grid">
     ${field('게스트 ID', shortId(guest.id))}${field('권한', copy(roleName(guest.role)))}
-    ${field('최초 접속 시각', clock(guest.first))}${field('마지막 정상 접속 시각', clock(guest.last))}
+    ${field('최초 접속 시각', clock(guest.first, ' KST'))}${field('마지막 정상 접속 시각', clock(guest.last, ' KST'))}
     ${field('마지막 접속 IP', `<span class="ip-field"><span class="entity-id">${ip}</span>${rawIP
       ? btn('가리기', 'data-action="mask-ip"')
       : btn('원문 열람', 'data-action="review-action" data-type="revealIP"')}</span>`)}
-    ${field('보관 만료일', guest.expires ? dateTimeLabel(guest.expires) + ' KST' : '—')}</dl>`;
-  const session = `<dl class="detail-grid">
-    ${field('접속 모드', copy(guest.mode))}${field('방', copy(guest.room))}${field('좌석', copy(guest.seat))}
-    ${field('타이머 상태', copy(guest.timer) + (guest.remaining ? ' · ' + copy('{duration} 남음', { duration: durationLabel(guest.remaining) }) : ''))}</dl>`;
+    ${field('보관 만료일', clock(guest.expires, ' KST'))}</dl>`;
+  const session = `<section class="panel session-panel" data-online="${guest.online === true}" aria-labelledby="guest-session-heading">
+    <div class="panel-heading"><h2 id="guest-session-heading">${copy('현재 세션')}</h2>
+      ${guest.online == null ? badge('확인 불가') : connection(guest.online)}</div>
+    <dl class="detail-grid">
+      ${field('접속 모드', copy(guest.mode))}${field('방', copy(guest.room))}${field('좌석', copy(guest.seat))}
+      ${field('타이머 상태', copy(guest.timer) + (guest.remaining ? ' · ' + copy('{duration} 남음', { duration: durationLabel(guest.remaining) }) : ''))}
+    </dl></section>`;
   const history = archive.length ? `<div class="table-scroll"><table><thead><tr>
     <th scope="col">${copy('날짜')}</th><th scope="col" class="numeric">${copy('누적 집중시간')}</th><th scope="col">${copy('저장 상태')}</th>
     </tr></thead><tbody>${archive.map(item => `<tr><th scope="row">${e(item.date)}</th>
@@ -571,7 +575,7 @@ export function guestDetail(db, guest, revealed, opened = new Set(['limits'])) {
       ${panel('게스트 정보', details + '<div class="jump-links">' +
         [['관련 문의·신고','guest-related'], ['적용 중인 제재','guest-sanctions'], ['조치 이력','guest-audit']].map(([label, id]) =>
           btn(label, `data-action="jump" data-section="${id}"`)).join('') + '</div>')}
-      ${panel('현재 세션', session, '', 'panel-info')}
+      ${session}
       ${panel('날짜별 집중 기록', history)}
       ${panel('관련 문의·신고', relatedCases(db, guest.id), 'guest-related')}
     </div><div class="detail-stack">
@@ -608,7 +612,7 @@ function contextCard(db, who, role, heading, kind = 'sender') {
     ${guest ? `<div class="context-status">
       ${connection(guest.online)}${sanctionBadge(sanctionText(guest, db))}</div>
       <dl class="detail-grid compact">${field('모드·방', [guest.mode, guest.room, guest.seat].filter(Boolean).map(value => copy(value)).join(' · '))}
-      ${field('마지막 정상 접속', clock(guest.last))}</dl>` : `<p class="muted inline-empty">${copy('게스트 자료 없음')}</p>`}
+      ${field('마지막 정상 접속', clock(guest.last, ' KST'))}</dl>` : `<p class="muted inline-empty">${copy('게스트 자료 없음')}</p>`}
     ${who.id && role === 'admin' ? `<a class="small-link" href="${ref('guests', who.id)}">${copy('게스트 상세 보기')}</a>` : ''}</div>`;
 }
 

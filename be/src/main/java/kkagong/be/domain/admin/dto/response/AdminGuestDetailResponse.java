@@ -14,6 +14,7 @@ public record AdminGuestDetailResponse(
     Long guestId,
     GuestProfile profile,
     GuestRole role,
+    boolean online,
     Instant createdAt,
     Instant lastSeenAt,
     @JsonInclude(JsonInclude.Include.ALWAYS) MaskedGuestAccessIp lastAccessIp,

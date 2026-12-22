@@ -18,6 +18,7 @@ import kkagong.be.domain.sanction.enums.GuestAccessScope;
 import kkagong.be.domain.timer.service.TimerService;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
+import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -34,6 +35,7 @@ public class AdminGuestService {
   private final AdminDailyFocusService dailyFocusService;
   private final RoomService roomService;
   private final TimerService timerService;
+  private final GuestStompSessionRegistry guestSessions;
   private final Clock clock;
   private final Optional<GuestLastAccessIpRepository> lastAccessIps;
 
@@ -49,10 +51,14 @@ public class AdminGuestService {
     String keyword = nickname == null ? "" : nickname.strip();
     // 목록과 전체 건수는 같은 조회 시각과 스냅샷으로 제한 상태를 판단한다.
     var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+    var serverZone = ZoneId.systemDefault();
     var result = guests.findGuests(keyword, guestId, hasInquiry, sanctionStatus == null ? null : sanctionStatus.name(),
         now, PageRequest.of(page, size))
         .map(row -> new GuestItem(row.getGuestId(), row.getNickname(), roleOf(row),
-            row.getCreatedAt(), row.getLastSeenAt(), row.getExpiresAt()));
+            guestSessions.isGuestConnected(row.getGuestId(), now),
+            row.getCreatedAt().atZone(serverZone).toInstant(),
+            row.getLastSeenAt().atZone(serverZone).toInstant(),
+            row.getExpiresAt().atZone(serverZone).toInstant()));
 
     return new AdminGuestListResponse(result.getContent(), result.getNumber(), result.getSize(),
         result.getTotalElements(), result.getTotalPages());
@@ -67,7 +73,7 @@ public class AdminGuestService {
 
     // 무응답과 자연 종료를 먼저 반영해 이번 조회에서 정산된 시간도 상세에 포함한다.
     var timerSnapshot = timerService.getCurrentTimer(guestId);
-    var timer = PublicTimer.from(timerSnapshot.state().orElse(null), guest.getFocusMinutes(),
+    var timer = PublicTimer.from(timerSnapshot.state().orElse(null), guest.getFocusSeconds(),
         timerSnapshot.serverNow());
     var dailyFocus = dailyFocusService.getDailyFocus(guestId);
 
@@ -82,6 +88,7 @@ public class AdminGuestService {
     // 서버 로컬 시각으로 읽은 값을 UTC 절대 시각으로 변환해 응답한다.
     var serverZone = ZoneId.systemDefault();
     return new AdminGuestDetailResponse(guest.getGuestId(), profile, roleOf(guest),
+        guestSessions.isGuestConnected(guestId, timerSnapshot.serverNow()),
         guest.getCreatedAt().atZone(serverZone).toInstant(),
         guest.getLastSeenAt().atZone(serverZone).toInstant(), lastAccessIp,
         guest.getExpiresAt().atZone(serverZone).toInstant(), membership, timer, dailyFocus);

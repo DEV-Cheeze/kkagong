@@ -3,6 +3,7 @@ package kkagong.be.domain.guest.oauth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -38,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import kkagong.be.domain.guest.service.GuestExpirationScheduler;
 import kkagong.be.domain.guest.service.SessionTokenGenerator;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -139,6 +141,69 @@ class GoogleGuestLinkPostgresIntegrationTest {
     Provider.KAKAO.server.stop(0);
     new JdbcTemplate(new DriverManagerDataSource(jdbcUrl(), username(), password()))
         .execute("DROP SCHEMA IF EXISTS " + SCHEMA + " CASCADE");
+  }
+
+  @Test
+  void upgradesLegacyTimerSettingsAndKeepsMinuteWritesCompatible() {
+    String schema = SCHEMA + "_v40";
+    var dataSource = new DriverManagerDataSource(jdbcUrl().replace(SCHEMA, schema), username(), password());
+    var legacyJdbc = new JdbcTemplate(dataSource);
+    try {
+      Flyway.configure().dataSource(dataSource).schemas(schema).target("40").load().migrate();
+      long guestId = legacyJdbc.queryForObject("""
+          INSERT INTO guest (nickname, character_type, drink_type, last_seen_at, expires_at)
+          VALUES ('V40 timer', 'Default_Male', 'Americano_ICE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + INTERVAL '30 days')
+          RETURNING guest_id
+          """, Long.class);
+      legacyJdbc.update("""
+          INSERT INTO guest_setting (guest_id, focus_minutes, short_break_minutes, long_break_minutes, auto_transition)
+          VALUES (?, 42, 7, 18, FALSE)
+          """, guestId);
+      Flyway.configure().dataSource(dataSource).schemas(schema).load().migrate();
+
+      assertThat(legacyJdbc.queryForMap("""
+          SELECT focus_seconds, short_break_seconds, long_break_seconds, auto_transition
+          FROM guest_setting WHERE guest_id = ?
+          """, guestId)).containsAllEntriesOf(Map.of(
+          "focus_seconds", 2520, "short_break_seconds", 420, "long_break_seconds", 1080, "auto_transition", false));
+
+      legacyJdbc.update("UPDATE guest_setting SET focus_seconds = 1530 WHERE guest_id = ?", guestId);
+      legacyJdbc.update("UPDATE guest_setting SET focus_minutes = 25, short_break_minutes = 8 WHERE guest_id = ?", guestId);
+      assertThat(legacyJdbc.queryForMap("""
+          SELECT focus_seconds, focus_minutes, short_break_seconds FROM guest_setting WHERE guest_id = ?
+          """, guestId)).containsAllEntriesOf(Map.of(
+          "focus_seconds", 1530, "focus_minutes", 25, "short_break_seconds", 480));
+    } finally {
+      legacyJdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+    }
+  }
+
+  @Test
+  void storesAndReadsTimerSettingsWithSecondPrecision() throws Exception {
+    var guest = signUp("초 단위 타이머");
+    mvc.perform(patch("/api/v1/guests/me/timer-settings").cookie(guest.cookie())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"focusSeconds":1530,"shortBreakSeconds":330,"longBreakSeconds":930}
+                """))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.focusSeconds").value(1530))
+        .andExpect(jsonPath("$.data.shortBreakSeconds").value(330))
+        .andExpect(jsonPath("$.data.longBreakSeconds").value(930));
+
+    assertThat(jdbc.queryForMap("""
+        SELECT focus_seconds, short_break_seconds, long_break_seconds
+        FROM guest_setting WHERE guest_id = ?
+        """, guest.id())).containsAllEntriesOf(Map.of(
+        "focus_seconds", 1530, "short_break_seconds", 330, "long_break_seconds", 930));
+    mvc.perform(post("/api/v1/guests/me").cookie(guest.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.guestSettings.focusSeconds").value(1530))
+        .andExpect(jsonPath("$.data.guestSettings.shortBreakSeconds").value(330))
+        .andExpect(jsonPath("$.data.guestSettings.longBreakSeconds").value(930));
+    mvc.perform(get("/api/v1/timer").cookie(guest.cookie()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.durationMs").value(1_530_000));
   }
 
   @Test
@@ -371,7 +436,8 @@ class GoogleGuestLinkPostgresIntegrationTest {
 
     mvc.perform(post("/api/v1/guests/me").cookie(session)).andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("까공이"))
-        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25));
+        .andExpect(jsonPath("$.data.guestSettings.focusSeconds").value(1500))
+        .andExpect(jsonPath("$.data.guestSettings.autoTransition").value(true));
     // 이미 소비된 증표는 새 쿠키 없이 다시 보내도 가입을 만들 수 없다.
     mvc.perform(signupRequest().cookie(ticket)).andExpect(status().isBadRequest());
     var login = startLogin();
@@ -472,6 +538,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
     var google = start(owner.cookie());
     callback(owner.cookie(), google.state(), issueCode(google, "same-subject")).andExpect(status().isOk());
     mvc.perform(post("/api/v1/guests/me").cookie(owner.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.socialLinked").value(true))
         .andExpect(jsonPath("$.data.linkedProviders.length()").value(1))
         .andExpect(jsonPath("$.data.linkedProviders[0]").value("GOOGLE"));
     mvc.perform(post(KAKAO_LINK).contentType(MediaType.APPLICATION_JSON).content("{}"))
@@ -486,6 +553,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
         .cookie(other.cookie())).andExpect(status().isConflict());
     assertNoIdentity(other.id());
     mvc.perform(post("/api/v1/guests/me").cookie(other.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.socialLinked").value(false))
         .andExpect(jsonPath("$.data.linkedProviders").isArray())
         .andExpect(jsonPath("$.data.linkedProviders.length()").value(0));
     assertThat(jdbc.queryForList("""
@@ -506,6 +574,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
         .hasSize(2).containsAll(before);
     mvc.perform(post("/api/v1/guests/me").cookie(issued)).andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("카카오 연동 주인"))
+        .andExpect(jsonPath("$.data.socialLinked").value(true))
         .andExpect(jsonPath("$.data.linkedProviders.length()").value(2))
         .andExpect(jsonPath("$.data.linkedProviders[0]").value("GOOGLE"))
         .andExpect(jsonPath("$.data.linkedProviders[1]").value("KAKAO"));
@@ -533,7 +602,8 @@ class GoogleGuestLinkPostgresIntegrationTest {
     assertThat(jdbc.queryForObject("SELECT count(*) FROM guest_session WHERE guest_id = ?", Long.class, guestId))
         .isEqualTo(1L);
     mvc.perform(post("/api/v1/guests/me").cookie(signedUp.getCookie("guestId"))).andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(25));
+        .andExpect(jsonPath("$.data.guestSettings.focusSeconds").value(1500))
+        .andExpect(jsonPath("$.data.guestSettings.autoTransition").value(true));
     mvc.perform(post(KAKAO_SIGNUP).contentType(MediaType.APPLICATION_JSON).content("{}").cookie(ticket))
         .andExpect(status().isBadRequest());
   }
@@ -629,7 +699,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
     // 새 쿠키로 원래 설정과 30일보다 오래된 할 일·집중 기록을 API에서 읽는다.
     mvc.perform(post("/api/v1/guests/me").cookie(recovered)).andExpect(status().isOk())
         .andExpect(jsonPath("$.data.userId").value(Long.toString(linked.id())))
-        .andExpect(jsonPath("$.data.guestSettings.focusMinutes").value(50));
+        .andExpect(jsonPath("$.data.guestSettings.focusSeconds").value(3000));
     mvc.perform(get("/api/v1/todos").param("date", recordedDate.toString()).cookie(recovered))
         .andExpect(status().isOk()).andExpect(jsonPath("$.data.todos[0].title").value("전에 기록한 할 일"));
     mvc.perform(get("/api/v1/guests/me/focus-history").param("from", recordedDate.toString())

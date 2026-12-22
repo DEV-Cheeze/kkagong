@@ -347,7 +347,7 @@ class GuestServiceH2IntegrationTest {
         previousVisit, previousVisit.plusDays(30), guestId);
     jdbcTemplate.update("""
         update guest_setting
-        set focus_minutes = 45, short_break_minutes = 8, long_break_minutes = 20,
+        set focus_seconds = 2700, short_break_seconds = 480, long_break_seconds = 1200,
             auto_transition = true, share_current_task = false, preferred_work_pose = 'READING',
             end_sound_enabled = false, master_muted = true
         where guest_id = ?
@@ -360,7 +360,7 @@ class GuestServiceH2IntegrationTest {
 
     assertThat(renewal.response()).isEqualTo(new GuestMeResponse(
         new GuestProfile("재방문게스트", CharacterType.Default_Female, DrinkType.CafeLatte_ICE),
-        new GuestSettings(45, 8, 20, true, false, WorkPose.READING, false, true, true),
+        new GuestSettings(2700, 480, 1200, true, false, WorkPose.READING, false, true, true),
         Long.toString(guestId), "아이스 카페라떼", List.of()));
     StoredGuest renewed = findGuestBySessionHash(tokenHash);
     assertThat(renewed.guestId()).isEqualTo(guestId);
@@ -416,7 +416,7 @@ class GuestServiceH2IntegrationTest {
     guestSettingService.initialize(guestRepository.findById(original.guestId()).orElseThrow());
     jdbcTemplate.update("""
         update guest_setting
-        set focus_minutes = 50, auto_transition = true, share_current_task = false,
+        set focus_seconds = 3000, auto_transition = true, share_current_task = false,
             end_sound_enabled = false, master_muted = true
         where guest_id = ?
         """, original.guestId());
@@ -483,16 +483,16 @@ class GuestServiceH2IntegrationTest {
 
   private StoredSettings findSettings(long guestId) {
     return jdbcTemplate.queryForObject("""
-        select guest_id, focus_minutes, short_break_minutes, long_break_minutes,
+        select guest_id, focus_seconds, short_break_seconds, long_break_seconds,
                auto_transition, share_current_task, preferred_work_pose,
                end_sound_enabled, master_muted, created_at, last_modified_at
         from guest_setting
         where guest_id = ?
         """, (resultSet, rowNumber) -> new StoredSettings(
         resultSet.getLong("guest_id"),
-        resultSet.getInt("focus_minutes"),
-        resultSet.getInt("short_break_minutes"),
-        resultSet.getInt("long_break_minutes"),
+        resultSet.getInt("focus_seconds"),
+        resultSet.getInt("short_break_seconds"),
+        resultSet.getInt("long_break_seconds"),
         resultSet.getBoolean("auto_transition"),
         resultSet.getBoolean("share_current_task"),
         resultSet.getString("preferred_work_pose"),
@@ -505,10 +505,10 @@ class GuestServiceH2IntegrationTest {
 
   private void assertDefaultSettings(StoredSettings settings, long guestId) {
     assertThat(settings.guestId()).isEqualTo(guestId);
-    assertThat(settings.focusMinutes()).isEqualTo(25);
-    assertThat(settings.shortBreakMinutes()).isEqualTo(5);
-    assertThat(settings.longBreakMinutes()).isEqualTo(15);
-    assertThat(settings.autoTransition()).isFalse();
+    assertThat(settings.focusSeconds()).isEqualTo(1500);
+    assertThat(settings.shortBreakSeconds()).isEqualTo(300);
+    assertThat(settings.longBreakSeconds()).isEqualTo(900);
+    assertThat(settings.autoTransition()).isTrue();
     assertThat(settings.shareCurrentTask()).isTrue();
     assertThat(settings.preferredWorkPose()).isEqualTo("TYPING");
     assertThat(settings.endSoundEnabled()).isTrue();
@@ -562,9 +562,9 @@ class GuestServiceH2IntegrationTest {
 
   private record StoredSettings(
       long guestId,
-      int focusMinutes,
-      int shortBreakMinutes,
-      int longBreakMinutes,
+      int focusSeconds,
+      int shortBreakSeconds,
+      int longBreakSeconds,
       boolean autoTransition,
       boolean shareCurrentTask,
       String preferredWorkPose,

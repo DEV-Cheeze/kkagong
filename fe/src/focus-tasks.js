@@ -1,5 +1,7 @@
 import { cloneLocalized, setAttribute } from './localization.js';
-export function attachFocusTasks({ addTask, finishTask, chooseTask, removeTask }) {
+import { attachTaskDrag } from './task-drag.js';
+
+export function attachFocusTasks({ addTask, finishTask, chooseTask, removeTask, moveTask, canDrag }) {
   const list = document.getElementById('focus-task-list');
   const empty = document.getElementById('focus-task-empty');
   const template = document.getElementById('focus-task-row-template');
@@ -7,6 +9,7 @@ export function attachFocusTasks({ addTask, finishTask, chooseTask, removeTask }
   const input = document.getElementById('focus-task-input');
   const panelToggle = document.getElementById('focus-tasks-toggle');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const taskDrag = attachTaskDrag(list, { moveTask, canStart: canDrag });
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -23,7 +26,7 @@ export function attachFocusTasks({ addTask, finishTask, chooseTask, removeTask }
     input.focus();
   });
 
-  function makeRow(task, activeId) {
+  function makeRow(task, activeId, canReorder) {
     const row = cloneLocalized(template);
     const checkbox = row.querySelector('input');
     const pick = row.querySelector('.focus-task-pick');
@@ -34,6 +37,7 @@ export function attachFocusTasks({ addTask, finishTask, chooseTask, removeTask }
     row.dataset.taskId = task.id;
     row.dataset.done = String(task.done);
     row.querySelector('.focus-task-title-text').textContent = task.title;
+    if (canReorder && !task.done && !active) taskDrag.bind(row, row.querySelector('.focus-task-title'));
     checkbox.checked = task.done;
     setAttribute(checkbox, 'aria-label', task.done ? '{task} 완료 취소' : '{task} 완료', { task: task.title });
     checkbox.addEventListener('change', () => finishTask(task.id, checkbox.checked));
@@ -55,9 +59,11 @@ export function attachFocusTasks({ addTask, finishTask, chooseTask, removeTask }
   list.addEventListener('animationcancel', clearCompletion);
 
   return function render(tasks, activeId) {
+    taskDrag.cancel();
     const focused = document.activeElement;
     const focusedRow = list.contains(focused) ? focused.closest('.focus-task-row') : null;
     const ordered = [...tasks].sort((a, b) => Number(a.done) - Number(b.done));
+    const canReorder = ordered.filter(task => !task.done && task.id !== activeId).length > 1;
     const previousRows = [...list.children];
     const currentRows = new Map(previousRows.map(row => [row.dataset.taskId, row]));
     const animate = !reducedMotion.matches && list.closest('dialog').open && !list.closest('[inert]');
@@ -66,7 +72,7 @@ export function attachFocusTasks({ addTask, finishTask, chooseTask, removeTask }
     const previousTops = completedIds.size
       ? new Map([...currentRows].map(([id, row]) => [id, row.getBoundingClientRect().top])) : null;
     const rows = ordered.map(task => {
-      const row = makeRow(task, activeId);
+      const row = makeRow(task, activeId, canReorder);
       row.classList.toggle('focus-task-completing', completedIds.has(task.id));
       return row;
     });

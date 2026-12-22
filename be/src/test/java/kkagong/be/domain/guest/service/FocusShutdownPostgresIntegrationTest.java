@@ -68,7 +68,7 @@ class FocusShutdownPostgresIntegrationTest {
   private static final Instant STARTED_AT = Instant.parse("2026-12-02T00:00:00Z");
   private static final Instant SHUTDOWN_AT = STARTED_AT.plusSeconds(80);
   private static final LocalDate FOCUS_DATE = LocalDate.of(2026, 12, 2);
-  private static final TimerSettings SAVED_SETTINGS = new TimerSettings(40, 7, 20, true);
+  private static final TimerSettings SAVED_SETTINGS = new TimerSettings(2400, 420, 1200, true);
   private static final String SAVED_TODO_TITLE = "재시작 뒤 복원할 할 일";
   private static final String POSTGRES_URL = System.getenv("FOCUS_SHUTDOWN_POSTGRES_URL");
   private static final String POSTGRES_USER = System.getenv("FOCUS_SHUTDOWN_POSTGRES_USER");
@@ -158,7 +158,7 @@ class FocusShutdownPostgresIntegrationTest {
       String token = context.getBean(GuestService.class)
           .guestSignUp(new GuestSignUpRequest("DB 복구 테스트", null, null));
       Long guestId = context.getBean(AuthService.class).validateHttpSession(token);
-      context.getBean(GuestSettingService.class).updateTimerSettings(guestId, 25, 5, 15, true);
+      context.getBean(GuestSettingService.class).updateTimerSettings(guestId, 1500, 300, 900, true);
       int port = context.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
       var json = context.getBean(ObjectMapper.class);
 
@@ -257,7 +257,7 @@ class FocusShutdownPostgresIntegrationTest {
         var timer = restarted.getBean(TimerService.class).getTimerInfo(guestId);
         assertThat(timer.status()).isEqualTo(Status.READY);
         assertThat(timer.phase()).isEqualTo(Phase.FOCUS);
-        assertThat(timer.durationMs()).isEqualTo(Duration.ofMinutes(SAVED_SETTINGS.focusMinutes()).toMillis());
+        assertThat(timer.durationMs()).isEqualTo(Duration.ofSeconds(SAVED_SETTINGS.focusSeconds()).toMillis());
         assertThat(timer.intervalId()).isNull();
 
         var todos = restarted.getBean(TodoQueryService.class).getTodos(guestId, FOCUS_DATE);
@@ -293,7 +293,7 @@ class FocusShutdownPostgresIntegrationTest {
 
   private static void startFocusAndSettleFirstMinute(
       ConfigurableApplicationContext context, Long guestId) {
-    TimerDurations durations = new TimerDurations(25, 5, 15);
+    TimerDurations durations = new TimerDurations(1500, 300, 900);
     TimerState ready = new TimerState(null, Phase.FOCUS, Status.READY,
         durations.durationMs(Phase.FOCUS), null, null, null, durations, 0);
     context.getBean(InMemoryTimerStore.class)
@@ -311,8 +311,8 @@ class FocusShutdownPostgresIntegrationTest {
           .guestSignUp(new GuestSignUpRequest("재시작 테스트", null, null));
       Long guestId = context.getBean(AuthService.class).validateHttpSession(token);
       context.getBean(GuestSettingService.class).updateTimerSettings(guestId,
-          SAVED_SETTINGS.focusMinutes(), SAVED_SETTINGS.shortBreakMinutes(),
-          SAVED_SETTINGS.longBreakMinutes(), SAVED_SETTINGS.autoTransition());
+          SAVED_SETTINGS.focusSeconds(), SAVED_SETTINGS.shortBreakSeconds(),
+          SAVED_SETTINGS.longBreakSeconds(), SAVED_SETTINGS.autoTransition());
 
       var todoCommands = context.getBean(TodoCommandService.class);
       var todo = todoCommands.createTodo(guestId,

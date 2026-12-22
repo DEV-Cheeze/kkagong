@@ -42,10 +42,10 @@ class GuestSettingServiceTest {
     verify(guestSettingRepository).save(settingCaptor.capture());
     GuestSetting setting = settingCaptor.getValue();
     assertThat(setting.getGuest()).isSameAs(guest);
-    assertThat(setting.getFocusMinutes()).isEqualTo(25);
-    assertThat(setting.getShortBreakMinutes()).isEqualTo(5);
-    assertThat(setting.getLongBreakMinutes()).isEqualTo(15);
-    assertThat(setting.isAutoTransition()).isFalse();
+    assertThat(setting.getFocusSeconds()).isEqualTo(1500);
+    assertThat(setting.getShortBreakSeconds()).isEqualTo(300);
+    assertThat(setting.getLongBreakSeconds()).isEqualTo(900);
+    assertThat(setting.isAutoTransition()).isTrue();
     assertThat(setting.isShareCurrentTask()).isTrue();
     assertThat(setting.getPreferredWorkPose()).isEqualTo(WorkPose.TYPING);
     assertThat(setting.isEndSoundEnabled()).isTrue();

@@ -2,7 +2,7 @@ import { onLanguageChange, setAttribute, setText, t } from './localization.js';
 import { attachTimerSettings, validDuration } from './timer-settings.js';
 import { createFocusHistory, focusDay } from './focus-history.js';
 import { guestSettings } from './guest-api.js';
-import { connectTimer, timerDurations, timerSettingsRequest } from './timer-api.js';
+import { connectTimer, timerDurations, timerSettingsRequest, validTimerDurations } from './timer-api.js';
 
 const PHASES = {
   focus: { duration: 25 * 60_000, label: '집중' },
@@ -88,9 +88,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     cycleMarks: [[...get('focus-cycle-marks').children], dockCycleMarks],
     summaryCount: get('today-sessions').querySelector('strong'),
     startLabels: ['timer-start-label', 'focus-screen-start-label'].map(get),
-    audioButtons: ['sound-toggle', 'focus-timer-sound'].map(get),
-    audioIcon: get('sound-icon'),
-    audioState: get('sound-state'),
+    focusSound: get('focus-timer-sound'),
     audioPreviews: ['sound-preview', 'focus-timer-sound-preview'].map(id => ({
       button: get(id), phase: get(id + '-phase')
     })),
@@ -327,9 +325,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       setAttribute(button, 'data-tooltip', skipUnavailable ? '집중을 시작하면 스킵할 수 있어요.'
         : serverManaged ? '다음 구간 바로 시작' : '다음 모드로 넘기기');
     }
-    nodes.audioIcon.setAttribute('href', state.sound ? '#volume' : '#mute');
-    for (const button of nodes.audioButtons) button.setAttribute('aria-pressed', String(state.sound));
-    setText(nodes.audioState, state.sound ? '켜짐' : '꺼짐');
+    nodes.focusSound.setAttribute('aria-pressed', String(state.sound));
     setText(nodes.summaryCount, '{count}회', { count: state.count });
     nodes.focusScreen.dataset.timerPhase = shownPhase;
     nodes.focusScreen.dataset.timerRunning = String(running);
@@ -442,19 +438,20 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   for (const [name, handler] of Object.entries({ start, pause, stop, skip })) {
     for (const button of actions[name]) button.addEventListener('click', handler);
   }
-  function toggleSound() {
+  async function saveSound(sound) {
+    if (sound === state.sound) return;
     if (enabled) {
-      if (!state.sound) prepareAudio().catch(() => {});
-      withServer(async () => {
-        const data = await guestSettings('audio-settings', { endSoundEnabled: !state.sound });
-        state.sound = data.endSoundEnabled;
-        save();
-      });
-      return;
-    }
-    state.sound = !state.sound;
-    if (state.sound) prepareAudio().catch(() => {});
+      const data = await guestSettings('audio-settings', { endSoundEnabled: sound });
+      state.sound = data.endSoundEnabled;
+    } else state.sound = sound;
     save();
+  }
+
+  async function toggleSound() {
+    const sound = !state.sound;
+    if (sound) prepareAudio().catch(() => {});
+    if (enabled) return withServer(() => saveSound(sound));
+    await saveSound(sound);
     paint();
   }
 
@@ -475,7 +472,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     }
   }
 
-  for (const button of nodes.audioButtons) button.addEventListener('click', toggleSound);
+  nodes.focusSound.addEventListener('click', toggleSound);
   for (const { button, phase } of nodes.audioPreviews) {
     button.addEventListener('click', () => previewSound(phase.value));
   }
@@ -500,52 +497,59 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   }
   for (const mode of nodes.modes) mode.addEventListener('click', () => changeMode(mode.dataset.phase));
 
-  const closeSettings = attachTimerSettings({
-    readSettings() {
-      const { phase, durations, autoStart } = state;
-      return { phase, durations, autoStart };
-    },
-    async onSave({ durations, autoStart }) {
-      sync();
-      if (busy) throw new Error('타이머 변경을 처리하고 있어요.');
-      const body = timerSettingsRequest(durations, autoStart);
-      let continued;
-      const wasLocal = !usesServer();
-      if (enabled) {
-        busy = true;
-        paint();
-        try {
-          if (body) await server.settings(body);
-          else if (usesServer() && remote?.status !== 'READY') {
-            if (!remote) throw new Error('타이머 상태를 확인하지 못했어요.');
-            const running = remote.status === 'RUNNING';
-            if (running) await server.action('PAUSE');
-            if (remote.status === 'PAUSED') {
-              continued = { ...remote, running };
-              await server.action('STOP');
-            }
-          }
-        } finally {
-          busy = false;
-          paint();
-        }
-      }
-      const waiting = !state.end && state.remaining === state.total;
-      state.durations = durations;
+  async function saveTiming({ durations, autoStart }) {
+    sync();
+    let nextDurations = durations && { ...state.durations, ...durations };
+    if (nextDurations && !validTimerDurations(nextDurations)) {
+      throw new Error('타이머 시간은 1분 이상 180분 이하이며 짧은 휴식 ≤ 긴 휴식 ≤ 집중 순이어야 해요.');
+    }
+    if (enabled) {
+      // A duration edit can move a legacy browser-only configuration to the server.
+      const updatedDurations = state.customSettings ? nextDurations : durations;
+      const saved = await server.settings(timerSettingsRequest({ durations: updatedDurations, autoStart }));
+      if (durations || !state.customSettings) nextDurations = timerDurations(saved);
+      state.autoStart = saved.autoTransition;
+    } else if (autoStart !== undefined) {
       state.autoStart = autoStart;
-      state.customSettings = !body;
-      if (continued) {
-        state.phase = continued.phase;
-        state.total = continued.total;
-        state.remaining = continued.remaining;
-        state.end = continued.running ? Date.now() + continued.remaining : 0;
-        state.browserPhase = true;
-      } else if (enabled && wasLocal && !waiting) state.browserPhase = true;
-      else if (waiting && !usesServer()) select(state.phase);
-      else if (usesServer() && remote) applyServerState(remote);
-      rejoinServer();
+    }
+    if (!nextDurations) {
       save();
+      return;
+    }
+
+    const wasLocal = !usesServer();
+    const waiting = !state.end && state.remaining === state.total;
+    state.durations = nextDurations;
+    state.customSettings = false;
+    if (enabled && wasLocal && !waiting) state.browserPhase = true;
+    else if (waiting && !usesServer()) select(state.phase);
+    else if (usesServer() && remote) applyServerState(remote);
+    rejoinServer();
+    save();
+  }
+
+  const { open: openSettings, close: closeSettings } = attachTimerSettings({
+    readSettings() {
+      const { phase, durations, autoStart, sound } = state;
+      return { phase, durations, autoStart, sound };
+    },
+    async onSave({ durations, autoStart, sound }) {
+      if (busy) throw new Error('타이머 변경을 처리하고 있어요.');
+      if (sound && !state.sound) prepareAudio().catch(() => {});
+      busy = true;
       paint();
+      try {
+        // Both endpoints update guest settings, so finish one PATCH before sending the next.
+        const failures = [];
+        if (durations || autoStart !== undefined) {
+          await saveTiming({ durations, autoStart }).catch(error => failures.push(error));
+        }
+        if (sound !== undefined) await saveSound(sound).catch(error => failures.push(error));
+        if (failures.length) throw failures[0];
+      } finally {
+        busy = false;
+        paint();
+      }
     }
   });
 
@@ -569,11 +573,12 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   setInterval(refresh, 250);
   refresh();
   return {
+    openSettings,
     closeSettings,
     connect(settings) {
       if (enabled) return;
       state.browserPhase ||= Boolean(state.end || state.remaining < state.total);
-      state.customSettings ||= !timerSettingsRequest(state.durations, state.autoStart);
+      state.customSettings ||= !validTimerDurations(state.durations);
       if (!state.customSettings) {
         state.durations = timerDurations(settings);
         state.autoStart = settings.autoTransition;

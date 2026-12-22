@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { guestSettings } from './guest-api.js';
+import { applyTaskOrder } from './task-store.js';
 import { createUuid } from './uuid.js';
 
 const path = '/todos';
@@ -43,6 +44,14 @@ export function createTodoApi() {
       selected = current ? task(current, planned.get(String(current.todoId)) ?? '') : null;
     },
     async share(patch) { sharing = await guestSettings('display-settings', patch); },
+    async reorder(plannedDate, ids) {
+      await api(path + '/order', { method: 'PATCH', body: { plannedDate, todoIds: ids.map(Number) } });
+      // Keep the accepted order available if the following list refresh fails.
+      revision++;
+      const entries = lists.get(plannedDate) ?? [];
+      const byId = new Map(entries.map(item => [item.id, item]));
+      if (ids.every(id => byId.has(id))) lists.set(plannedDate, applyTaskOrder(entries, ids.map(id => byId.get(id))));
+    },
     async select(item) {
       const previous = selected;
       // Local selection always resets visibility. Hide the previous title before replacing it.

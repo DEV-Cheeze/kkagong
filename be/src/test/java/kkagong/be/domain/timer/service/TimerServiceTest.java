@@ -40,7 +40,7 @@ class TimerServiceTest {
 
   private static final long GUEST_ID = 1L;
   private static final long FOCUS_DURATION_MS = 25 * 60_000L;
-  private static final TimerDurations DEFAULT_DURATIONS = new TimerDurations(25, 5, 15);
+  private static final TimerDurations DEFAULT_DURATIONS = new TimerDurations(1500, 300, 900);
   private static final Instant NOW = Instant.parse("2026-11-25T01:25:00Z");
 
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
@@ -59,13 +59,13 @@ class TimerServiceTest {
   @BeforeEach
   void useDefaultTimerSettings() {
     when(guestSettingRepository.findTimerSettings(GUEST_ID))
-        .thenReturn(Optional.of(new TimerSettings(25, 5, 15, false)));
+        .thenReturn(Optional.of(new TimerSettings(1500, 300, 900, false)));
   }
 
   @Test
   void firstStartStoresAndSchedulesTheSameInterval() {
     when(guestSettingRepository.findTimerSettings(GUEST_ID))
-        .thenReturn(Optional.of(new TimerSettings(40, 5, 15, false)));
+        .thenReturn(Optional.of(new TimerSettings(2400, 300, 900, false)));
     service.start(GUEST_ID, null);
     TimerState running = store.find(GUEST_ID).orElseThrow();
 
@@ -253,7 +253,7 @@ class TimerServiceTest {
   void stopAtDeadlineAndOverlappingCallbackAdvanceOnlyOnce(boolean autoTransition) throws Exception {
     TimerState running = storeRunningInterval(NOW);
     when(guestSettingRepository.findTimerSettings(GUEST_ID))
-        .thenReturn(Optional.of(new TimerSettings(25, 5, 15, autoTransition)));
+        .thenReturn(Optional.of(new TimerSettings(1500, 300, 900, autoTransition)));
     CountDownLatch stopReachedReservation = new CountDownLatch(1);
     CountDownLatch allowStopToFinish = new CountDownLatch(1);
     CountDownLatch callbackStarted = new CountDownLatch(1);

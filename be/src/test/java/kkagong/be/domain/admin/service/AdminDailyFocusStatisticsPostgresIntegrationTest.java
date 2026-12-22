@@ -105,7 +105,7 @@ class AdminDailyFocusStatisticsPostgresIntegrationTest {
   private static final LocalDate YESTERDAY = TODAY.minusDays(1);
   private static final Instant MIDNIGHT = TODAY.atStartOfDay(SEOUL).toInstant();
   private static final Instant NOW = MIDNIGHT.plusSeconds(120);
-  private static final TimerDurations DURATIONS = new TimerDurations(25, 5, 15);
+  private static final TimerDurations DURATIONS = new TimerDurations(1500, 300, 900);
 
   private final List<Long> testGuestIds = new ArrayList<>();
   private MockHttpSession adminSession;
