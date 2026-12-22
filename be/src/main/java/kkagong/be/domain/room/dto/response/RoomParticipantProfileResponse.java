@@ -19,7 +19,8 @@ public record RoomParticipantProfileResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) String currentTaskTitle,
     boolean shareTodayTasks,
     @JsonInclude(JsonInclude.Include.NON_NULL) TodayTasks todayTasks,
-    List<DailyFocus> dailyFocus
+    List<DailyFocus> dailyFocus,
+    boolean socialVerified
 ) {
 
   public record TodayTasks(LocalDate date, List<Task> incomplete, List<Task> completed,

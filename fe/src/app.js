@@ -15,6 +15,7 @@ import { attachReports } from './reports.js';
 import { attachGuestNotebook } from './guest-notebook.js';
 import { attachProfileNotebook } from './profile-notebook.js';
 import { attachButtonTooltips } from './button-tooltips.js';
+import { attachCafeTutorial } from './cafe-tutorial.js';
 import { attachSpaceSwitcher } from './space-switcher.js';
 import { attachInquiry } from './inquiry.js';
 import { coffeeMenu, validCoffee } from './coffee-menu.js';
@@ -155,6 +156,16 @@ if (order && session.orderPlacedAt !== preferences?.orderPlacedAt) persist();
 attachButtonTooltips();
 const spaceSwitcher = attachSpaceSwitcher({ onSwitch: moveSpace, canvas });
 spaceSwitcher.setSpace(session.space);
+const tutorial = attachCafeTutorial({
+  inMyRoom,
+  trackMenuBoard(listener) {
+    if (listener) {
+      selectView('iso');
+      scene.restoreView();
+    }
+    scene?.trackMenuBoard(listener);
+  }
+});
 
 function inMyRoom() {
   return session.space === 'my-room';
@@ -162,6 +173,10 @@ function inMyRoom() {
 
 function hasSeat() {
   return inMyRoom() || session.seated;
+}
+
+function startTutorialWhenReady() {
+  if (scene && session.nickname && hasSeat() && tutorial.start()) scene.clearKeys();
 }
 
 const outdoorClock = attachOutdoorClock({
@@ -265,6 +280,7 @@ attachProfileNotebook({
     const today = focusDay();
     return {
       nickname: session.nickname, avatar: session.avatar, activity, drink: session.order,
+      socialVerified: Array.isArray(guest?.linkedProviders) && guest.linkedProviders.length > 0,
       joinedAt: Date.parse(summary?.visitStartedAt) || joinedAt, focusIncomplete: summary?.todayFocusMayBeIncomplete,
       todayFocus: summary?.focusDate === taskDateFromStamp(today)
         ? summary.todayFocusMs + timer.serverFocusSince(summary.receivedAt) + timer.focusDays(today, 1).rows[0].elapsed : undefined,
@@ -367,6 +383,7 @@ function updateRoomControls() {
   get('task-anchor').hidden = !seated;
   cameraControls.hidden = !seated;
   if (!seated) {
+    tutorial.pause();
     showOutdoorSettings(false);
     roomAudio.close();
   }
@@ -459,7 +476,7 @@ async function saveProfile(changes) {
 }
 
 function showSettings(open) {
-  settingsPanel.hidden = !open;
+  settingsPanel.inert = !open;
   settingsToggle.setAttribute('aria-expanded', String(open));
   if (!open) return;
   showOutdoorSettings(false);
@@ -471,7 +488,7 @@ function showSettings(open) {
 }
 
 function showOutdoorSettings(open) {
-  outsidePanel.hidden = !open;
+  outsidePanel.inert = !open;
   outsideToggle.setAttribute('aria-expanded', String(open));
   if (!open) {
     weatherMenu.close();
@@ -549,8 +566,8 @@ socialLinkForm.addEventListener('submit', async event => {
   if (!socialLinkError.hidden) event.submitter.focus({ preventScroll: true });
 });
 
-settingsToggle.addEventListener('click', () => showSettings(settingsPanel.hidden));
-outsideToggle.addEventListener('click', () => showOutdoorSettings(outsidePanel.hidden));
+settingsToggle.addEventListener('click', () => showSettings(settingsPanel.inert));
+outsideToggle.addEventListener('click', () => showOutdoorSettings(outsidePanel.inert));
 for (const [index, tab] of settingsTabs.entries()) {
   tab.addEventListener('click', () => showSettingsTab(tab));
   tab.addEventListener('keydown', event => {
@@ -564,9 +581,9 @@ for (const [index, tab] of settingsTabs.entries()) {
   });
 }
 document.addEventListener('pointerdown', event => {
-  if (!settingsPanel.hidden && !get('room-settings').contains(event.target)
+  if (!settingsPanel.inert && !get('room-settings').contains(event.target)
     && !socialLinkDialog.contains(event.target)) showSettings(false);
-  if (!outsidePanel.hidden && !cameraControls.contains(event.target)) showOutdoorSettings(false);
+  if (!outsidePanel.inert && !cameraControls.contains(event.target)) showOutdoorSettings(false);
   if (roomAudio.isOpen() && !cameraControls.contains(event.target)) roomAudio.close();
 });
 
@@ -578,6 +595,7 @@ async function toggleFullscreen(event) {
   const button = event.currentTarget;
   const dialog = button.closest('dialog');
   const notice = get(dialog ? 'focus-fullscreen-notice' : 'fullscreen-notice');
+  const scrollTop = dialog?.scrollTop;
   notice.hidden = true;
   changingFullscreen = true;
   try {
@@ -585,11 +603,13 @@ async function toggleFullscreen(event) {
       await document.exitFullscreen();
     } else {
       await document.documentElement.requestFullscreen();
-      if (dialog?.open && !dialog.hasAttribute('data-closing')) {
-        // Put the timer dialog above the newly fullscreen document in the top layer.
+      if (dialog?.open && !dialog.hasAttribute('data-closing')
+        && !dialog.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2))) {
+        // Some browsers place the fullscreen document above an existing modal.
         dialog.dataset.fullscreenReopen = '';
         dialog.close();
         dialog.showModal();
+        dialog.scrollTop = scrollTop;
         button.focus({ preventScroll: true });
       }
     }
@@ -656,6 +676,7 @@ const visit = attachVisit({
   },
   onSolo() { moveSpace('my-room'); }
 });
+get('visit-dialog').addEventListener('close', startTutorialWhenReady);
 get('open-profile').addEventListener('click', () => {
   canvas.focus({ preventScroll: true });
   visit.editProfile();
@@ -700,6 +721,7 @@ function moveSpace(next) {
   updateRoomControls();
   persist();
   if (!solo && !session.order) visit.begin('menu');
+  if (solo) startTutorialWhenReady();
 }
 
 function updateLightingLabels() {
@@ -836,6 +858,7 @@ function handleSeatResult({ seat: id, accepted, seated, error }) {
   updateRoomControls();
   persist();
   if (moved) announce(t('{name}에 앉았어요.', { name: seatLabel(seat.name) }));
+  startTutorialWhenReady();
 }
 
 function showMarker(point) {
@@ -957,6 +980,7 @@ zoom.in.addEventListener('click', () => scene?.zoomBy(1.22));
 zoom.out.addEventListener('click', () => scene?.zoomBy(1 / 1.22));
 
 function revealNotebook(visible) {
+  if (!visible) timer.closeSettings(false);
   notebook.hidden = !visible;
   get('open-timer').setAttribute('aria-expanded', String(visible));
   updateRoomControls();
@@ -965,6 +989,11 @@ function revealNotebook(visible) {
 }
 get('open-timer').addEventListener('click', () => revealNotebook(true));
 get('minimize-timer').addEventListener('click', () => revealNotebook(false));
+get('open-timer-settings').addEventListener('click', () => {
+  showSettings(false);
+  revealNotebook(true);
+  timer.openSettings();
+});
 note.addEventListener('input', () => {
   try {
     localStorage.setItem(NOTE, note.value);
@@ -978,10 +1007,10 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (reports.cancelPicking()) return;
     if (clearSeatChoice(true)) return;
-    if (!settingsPanel.hidden) {
+    if (!settingsPanel.inert) {
       showSettings(false);
       settingsToggle.focus();
-    } else if (!outsidePanel.hidden) {
+    } else if (!outsidePanel.inert) {
       showOutdoorSettings(false);
       outsideToggle.focus({ preventScroll: true });
     } else if (roomAudio.isOpen()) {
@@ -1042,7 +1071,7 @@ refreshFocusAudio = attachFocusTimer({
     scene?.clearKeys();
     scene?.setRenderingSuspended(true);
   },
-  onClose() {
+  onClosing() {
     scene?.setRenderingSuspended(false);
   }
 });
@@ -1063,6 +1092,7 @@ function beginVisit() {
     visit.begin(socialSignup ? 'profile' : 'start', missingSession ? '로그인 세션을 확인하지 못했어요. 다시 시작해 주세요.' : undefined);
   } else if (!session.nickname) visit.begin();
   else if (!inMyRoom() && !session.order) visit.begin('menu');
+  else startTutorialWhenReady();
 }
 
 window.addEventListener('guest-access-changed', ({ detail }) => {

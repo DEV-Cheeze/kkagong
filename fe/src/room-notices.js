@@ -281,12 +281,17 @@ export function attachRoomNotices({ onOpen, isGuest }) {
     const dismiss = element('span', 'sr-only');
     setText(dismiss, '알림 닫기');
     notice.append(dismiss);
-    const expiry = setTimeout(() => notice.remove(), DISPLAY_MS);
-    notice.addEventListener('click', () => {
-      clearTimeout(expiry);
-      notice.remove();
-    });
+    const expiry = setTimeout(closeToast, DISPLAY_MS);
+    notice.addEventListener('click', closeToast);
     toasts.append(notice);
+
+    async function closeToast() {
+      if (notice.inert) return;
+      clearTimeout(expiry);
+      notice.inert = true;
+      await Promise.allSettled(notice.getAnimations().map(animation => animation.finished));
+      notice.remove();
+    }
   }
 
   function receive(type, details) {

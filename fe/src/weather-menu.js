@@ -33,14 +33,14 @@ export function attachWeatherMenu({ initialWeather, initialCloudAmount, onWeathe
   }
 
   function close(returnFocus = false) {
-    if (menu.hidden) return;
-    menu.hidden = true;
+    if (menu.inert) return;
+    menu.inert = true;
     trigger.setAttribute('aria-expanded', 'false');
     if (returnFocus) trigger.focus();
   }
 
   function positionMenu() {
-    if (menu.hidden) return;
+    if (menu.inert) return;
     const anchor = trigger.getBoundingClientRect();
     const { top, bottom } = panel.getBoundingClientRect();
     if (anchor.bottom <= top || anchor.top >= bottom) { close(); return; }
@@ -48,8 +48,9 @@ export function attachWeatherMenu({ initialWeather, initialCloudAmount, onWeathe
     const margin = 8;
     const gap = 4;
     const width = Math.min(Math.max(anchor.width, 152), clientWidth - margin * 2);
+    const openAnchorRight = anchor.right - parseFloat(getComputedStyle(panel).marginLeft);
     menu.style.width = `${width}px`;
-    menu.style.left = `${Math.max(margin, Math.min(anchor.right - width, clientWidth - width - margin))}px`;
+    menu.style.left = `${Math.max(margin, Math.min(openAnchorRight - width, clientWidth - width - margin))}px`;
     const above = anchor.top - gap - margin;
     const below = clientHeight - anchor.bottom - gap - margin;
     const opensAbove = below < menu.scrollHeight && above > below;
@@ -58,13 +59,13 @@ export function attachWeatherMenu({ initialWeather, initialCloudAmount, onWeathe
   }
 
   function open() {
-    menu.hidden = false;
+    menu.inert = false;
     trigger.setAttribute('aria-expanded', 'true');
     positionMenu();
     selected.focus();
   }
 
-  trigger.addEventListener('click', () => menu.hidden ? open() : close(true));
+  trigger.addEventListener('click', () => menu.inert ? open() : close(true));
   trigger.addEventListener('keydown', event => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();

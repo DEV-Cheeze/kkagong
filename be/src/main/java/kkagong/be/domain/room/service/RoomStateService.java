@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.UUID;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.guest.dto.response.FocusHistoryResponse.DailyFocus;
+import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.service.FocusSummaryService;
 import kkagong.be.domain.guest.service.FocusSummaryService.VisitFocusSnapshot;
 import kkagong.be.domain.room.dto.ParticipantNotebookRow;
@@ -36,6 +37,7 @@ public class RoomStateService {
   private final RoomManager roomManager;
   private final RoomStateRepository roomStateRepository;
   private final FocusSummaryService focusSummaryService;
+  private final GuestIdentityRepository guestIdentityRepository;
 
   public RoomParticipantProfileResponse getParticipantProfile(long guestId, long roomId,
       UUID participationId) {
@@ -59,6 +61,7 @@ public class RoomStateService {
     }
     ParticipantNotebookRow profile = rows.getFirst();
     TodayTasks todayTasks = profile.getShareTodayTasks() ? toTodayTasks(today, rows) : null;
+    boolean socialVerified = !guestIdentityRepository.findProvidersByGuestId(target.guestId()).isEmpty();
     LocalDate first = today.withDayOfMonth(1).minusMonths(1);
     List<DailyFocus> dailyFocus = focusSummaryService.getHistory(target.guestId(), first, today)
         .dailyFocus();
@@ -72,7 +75,7 @@ public class RoomStateService {
     return new RoomParticipantProfileResponse(participationId, toGuestProfile(profile),
         PublicTimer.from(visit.timerState(), profile.getFocusSeconds(), visit.serverNow()),
         visit.visitStartedAt(), visit.visitFocusMs(), profile.getShareCurrentTask(),
-        profile.getCurrentTaskTitle(), profile.getShareTodayTasks(), todayTasks, dailyFocus);
+        profile.getCurrentTaskTitle(), profile.getShareTodayTasks(), todayTasks, dailyFocus, socialVerified);
   }
 
   private TodayTasks toTodayTasks(LocalDate today, List<ParticipantNotebookRow> rows) {

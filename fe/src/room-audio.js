@@ -183,8 +183,8 @@ export function attachRoomAudio({ onOpen, getDistance, onPlaybackChange }) {
   }
 
   function close(restoreFocus = false) {
-    if (panel.hidden) return;
-    panel.hidden = true;
+    if (panel.inert) return;
+    panel.inert = true;
     toggle.setAttribute('aria-expanded', 'false');
     if (restoreFocus) toggle.focus({ preventScroll: true });
   }
@@ -393,12 +393,12 @@ export function attachRoomAudio({ onOpen, getDistance, onPlaybackChange }) {
   }
   get('sound-close').addEventListener('click', () => close(true));
   toggle.addEventListener('click', () => {
-    if (!panel.hidden) {
+    if (!panel.inert) {
       close();
       return;
     }
     onOpen();
-    panel.hidden = false;
+    panel.inert = false;
     toggle.setAttribute('aria-expanded', 'true');
   });
 
@@ -412,7 +412,7 @@ export function attachRoomAudio({ onOpen, getDistance, onPlaybackChange }) {
   });
 
   return {
-    isOpen: () => !panel.hidden,
+    isOpen: () => !panel.inert,
     close,
     connect(settings) {
       connected = true;

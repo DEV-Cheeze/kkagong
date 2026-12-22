@@ -143,6 +143,7 @@ export const english = {
   "전체 제한": "Service restriction",
   "IP 차단": "IP block",
   "접속 상태": "Connection status",
+  "확인 불가": "Unavailable",
   "제재 상태": "Restriction status",
   "처리 상태": "Case status",
   "검색": "Search",

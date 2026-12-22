@@ -29,6 +29,29 @@ function timeOrEmpty(value) {
   return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : '';
 }
 
+export function applyTaskOrder(tasks, ordered) {
+  const ids = new Set(ordered.map(task => task.id));
+  let index = 0;
+  return tasks.map(task => ids.has(task.id) ? ordered[index++] : task);
+}
+
+export function mergeTaskOrder(tasks, dates, activeId) {
+  for (const date of new Set(dates)) {
+    const pending = tasks.filter(task => task.date === date && !task.done && task.id !== activeId);
+    const server = pending.filter(task => task.server);
+    const local = pending.filter(task => !task.server);
+    if (!server.length || !local.length) continue;
+
+    // Restore the local rows around the latest server order without changing that order.
+    const slots = Array.from({ length: server.length + 1 }, () => []);
+    for (const task of local) slots[Math.min(task.serverTasksBefore ?? 0, server.length)].push(task);
+    const ordered = [...slots[0]];
+    for (const [index, task] of server.entries()) ordered.push(task, ...slots[index + 1]);
+    tasks = applyTaskOrder(tasks, ordered);
+  }
+  return tasks;
+}
+
 function readTask(value, fallbackDate) {
   const date = offsetTaskDate(value?.date, 0) || fallbackDate;
   const title = typeof value?.title === 'string' ? value.title : value?.text;
@@ -36,7 +59,9 @@ function readTask(value, fallbackDate) {
   const done = value.done === true;
   const stamp = value.completedAt;
   const completedAt = done && Number.isSafeInteger(stamp) && stamp > 0 && stamp <= latestCompletion ? stamp : null;
-  return { id: value.id, title, date, start: timeOrEmpty(value.start), end: timeOrEmpty(value.end), done, completedAt };
+  const before = value.serverTasksBefore;
+  const serverTasksBefore = Number.isSafeInteger(before) && before > 0 ? before : undefined;
+  return { id: value.id, title, date, start: timeOrEmpty(value.start), end: timeOrEmpty(value.end), done, completedAt, serverTasksBefore };
 }
 
 function migrateTasks(today) {

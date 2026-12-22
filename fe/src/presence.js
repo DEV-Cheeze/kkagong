@@ -243,6 +243,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     const lists = details.todayTasks;
     onGuest(watched.id, {
       ...visitor({ ...member, ...details }, getSeats()),
+      socialVerified: details.socialVerified === true,
       dailyFocus: details.dailyFocus,
       tasks: {
         current: details.currentTaskTitle ?? '',

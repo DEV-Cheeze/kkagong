@@ -2,7 +2,7 @@ import { attachFocusVisualizer } from './focus-visualizer.js';
 
 const controlsIdleMs = 2800;
 
-export function attachFocusTimer({ roomAudio, onOpen, onClose }) {
+export function attachFocusTimer({ roomAudio, onOpen, onClosing }) {
   const screen = document.getElementById('timer-focus-screen');
   const layout = screen.querySelector('.focus-screen-layout');
   const main = screen.querySelector('.focus-screen-main');
@@ -80,6 +80,7 @@ export function attachFocusTimer({ roomAudio, onOpen, onClose }) {
     window.clearTimeout(idleTimer);
     idleTimer = 0;
     refreshAudio();
+    onClosing();
     await Promise.allSettled(layout.getAnimations().map(animation => animation.finished));
     screen.close();
     layout.inert = false;
@@ -105,7 +106,6 @@ export function attachFocusTimer({ roomAudio, onOpen, onClose }) {
     window.clearTimeout(idleTimer);
     idleTimer = 0;
     refreshAudio();
-    onClose();
   });
   screen.addEventListener('cancel', event => {
     event.preventDefault();
