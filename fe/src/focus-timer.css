@@ -260,6 +260,7 @@ body:has(.timer-focus-screen[open]) .stage-status { visibility: hidden; }
 .focus-task-add input {
   flex: 1; min-width: 0; padding: 6px 0; border: 0; background: transparent; font-size: .9rem;
 }
+.focus-task-add input:focus-visible { outline: none; }
 .focus-task-add input::placeholder { color: var(--screen-muted); }
 
 .focus-audio {

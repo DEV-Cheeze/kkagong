@@ -51,21 +51,38 @@ export function attachButtonTooltips() {
     }
     lastX = x;
     lastY = y;
+    const badge = control.hasAttribute('data-tooltip-badge');
     if (active !== control || tooltip.textContent !== name) {
       const parent = control.closest('dialog[open]') ?? document.body;
       if (tooltip.parentElement !== parent) parent.append(tooltip);
       active = control;
       tooltip.textContent = name;
+      tooltip.toggleAttribute('data-tooltip-badge', badge);
+      if (badge) tooltip.style.setProperty('--badge-position', control.style.backgroundPosition);
       tooltip.hidden = false;
       width = tooltip.offsetWidth;
       height = tooltip.offsetHeight;
     }
 
-    const left = x - width - gap;
+    let left = x - width - gap;
     let top = y - height / 2;
-    if (left < edge) top = y >= height + gap + edge ? y - height - gap : y + gap;
+    let badgeCenter;
+    if (badge) {
+      const anchor = control.getBoundingClientRect();
+      const below = anchor.top < height + gap + edge;
+      badgeCenter = anchor.left + anchor.width / 2;
+      left = badgeCenter - width / 2;
+      top = below ? anchor.bottom + gap : anchor.top - height - gap;
+      tooltip.toggleAttribute('data-badge-below', below);
+    } else if (left < edge) {
+      top = y >= height + gap + edge ? y - height - gap : y + gap;
+    }
     const clampedLeft = Math.max(edge, Math.min(left, window.innerWidth - width - edge));
     const clampedTop = Math.max(edge, Math.min(top, window.innerHeight - height - edge));
+    if (badge) {
+      const tail = Math.max(8, Math.min(width - 8, badgeCenter - clampedLeft));
+      tooltip.style.setProperty('--badge-tail-x', `${Math.round(tail)}px`);
+    }
     tooltip.style.transform = 'translate(' + Math.round(clampedLeft) + 'px,' + Math.round(clampedTop) + 'px)';
   }
 

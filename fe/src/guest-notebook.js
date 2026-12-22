@@ -3,6 +3,7 @@ import { formatClock, seoulClock } from './atmosphere.js';
 import { coffeeMenu } from './coffee-menu.js';
 import { focusDay } from './focus-history.js';
 import { attachFocusHeatmap, focusDateLabel, focusLabel, focusMonth } from './profile-focus-calendar.js';
+import { paintFocusBadge } from './profile-focus-badge.js';
 import { createTaskRow } from './task-row.js';
 
 export const statusLabels = {
@@ -40,6 +41,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
   const dialog = get('guest-notebook');
   const name = get('guest-name');
   const socialBadge = get('guest-social-badge');
+  const focusBadge = get('guest-focus-badge');
   const report = get('guest-report');
   const portrait = get('guest-portrait');
   const activity = get('guest-activity');
@@ -107,19 +109,24 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     monthTotal.hidden = !available;
     focusUnavailable.hidden = available;
     dayDetail.hidden = true;
-    if (!available) return;
+    if (!available) {
+      paintFocusBadge(focusBadge, 0);
+      return;
+    }
 
-    const today = Math.max(...focusByDay.keys());
+    const now = Date.now();
+    const today = focusDay(now);
     const getFocus = (first, count) => ({
       rows: Array.from({ length: count }, (_, index) => {
         const day = first + index;
         return { day, elapsed: focusByDay.get(day) ?? 0 };
       })
     });
-    const month = focusMonth(today, getFocus);
+    const month = focusMonth(today, getFocus, now);
     paintHeatmap(month, today);
-    paintPreviousHeatmap(focusMonth(month.first - 1, getFocus), today);
-    monthTotal.textContent = focusLabel(month.rows.reduce((sum, row) => sum + row.elapsed, 0));
+    paintPreviousHeatmap(focusMonth(month.first - 1, getFocus, now), today);
+    monthTotal.textContent = focusLabel(month.elapsed);
+    paintFocusBadge(focusBadge, month.elapsed);
     if (focusByDay.has(selectedFocusDay)) selectFocusDay(selectedFocusDay);
   }
 
@@ -130,6 +137,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     returnFocus = trigger;
     stamp = listsKey = '';
     showSummary(guest);
+    paintFocusBadge(focusBadge, 0);
     details.hidden = true;
     status.hidden = false;
     setText(status, '손님 공책을 불러오고 있어요.');
@@ -145,6 +153,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     currentGuest = guest;
     if (!guest) {
       socialBadge.hidden = true;
+      paintFocusBadge(focusBadge, 0);
       report.disabled = true;
       details.hidden = true;
       status.hidden = false;
@@ -200,6 +209,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
   });
   function reconnecting() {
     if (!dialog.open) return;
+    paintFocusBadge(focusBadge, 0);
     report.disabled = true;
     details.hidden = true;
     status.hidden = false;

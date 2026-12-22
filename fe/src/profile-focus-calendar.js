@@ -32,7 +32,9 @@ export function focusMonth(day, getFocus, now) {
   const firstDate = month + '-01';
   const first = focusDay(Date.parse(firstDate + 'T00:00:00Z'));
   const { rows } = getFocus(first, daysInMonth(month), now);
-  return { month, first, weekday: calendarWeekday(firstDate), rows };
+  const today = focusDay(now);
+  const elapsed = rows.reduce((sum, row) => row.day <= today ? sum + row.elapsed : sum, 0);
+  return { month, first, weekday: calendarWeekday(firstDate), rows, elapsed };
 }
 
 function createMonthCells(grid, { weekday, rows }, onSelect, calendar) {
