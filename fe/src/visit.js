@@ -104,7 +104,7 @@ export function attachVisit({ getProfile, canChooseEntry, onSocialLogin, onChoos
     const saved = getProfile();
     editing = edit;
     selectAvatar(saved.avatar);
-    nickname.value = saved.nickname;
+    nickname.value = saved.nickname || (editing ? '' : '까공이');
     nickname.setCustomValidity('');
     const ordered = coffeeDetails(saved.order);
     coffee = ordered?.coffee ?? 'americano';

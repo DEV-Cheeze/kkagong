@@ -39,6 +39,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
   const get = id => document.getElementById(id);
   const dialog = get('guest-notebook');
   const name = get('guest-name');
+  const socialBadge = get('guest-social-badge');
   const report = get('guest-report');
   const portrait = get('guest-portrait');
   const activity = get('guest-activity');
@@ -75,6 +76,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
 
   function showSummary(guest) {
     name.textContent = guest.nickname;
+    socialBadge.hidden = guest.socialVerified !== true;
     report.disabled = false;
     showActivity(guest.activity);
     const key = [guest.avatar, guest.activity, guest.drink].join(',');
@@ -142,6 +144,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     if (!dialog.open || id !== selected) return;
     currentGuest = guest;
     if (!guest) {
+      socialBadge.hidden = true;
       report.disabled = true;
       details.hidden = true;
       status.hidden = false;

@@ -152,6 +152,10 @@ body.ops {
   padding: 20px; box-shadow: 0 2px #d9cbb747;
 }
 .panel-info { border-top: 3px solid #8b9d80; background: #fbfcf7; }
+.session-panel { border-color: #c5cac7; border-top: 3px solid #8d9790; background: #eff1f0; }
+.session-panel[data-online="true"] { border-color: #a1b592; border-top-color: #6b8b57; background: #ebf4e5; }
+.session-panel .panel-heading { justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
+.session-panel .badge-neutral { border-color: #bbc1bf; background: #e1e5e3; color: #46514c; }
 .panel-operations { border-top: 3px solid #ad8662; }
 .panel-reply { border-top: 3px solid #788eb4; }
 .panel-warning { border-top: 3px solid #b57559; background: #fff9f3; }

@@ -26,16 +26,11 @@
   <link rel="stylesheet" href="./guest-notebook.css">
   <link rel="stylesheet" href="./profile-notebook.css">
   <link rel="stylesheet" href="./focus-timer.css">
+  <link rel="stylesheet" href="./cafe-tutorial.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
   <svg class="sprite-icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <clipPath id="clock-page-outline" clipPathUnits="objectBoundingBox">
-      <path d="M0 0H1V1C1 .973 .94 .95 .86 .95H0Z"/>
-    </clipPath>
-    <clipPath id="notes-page-outline" clipPathUnits="objectBoundingBox">
-      <path d="M0 0H1V.95H.14C.06 .95 0 .973 0 1Z"/>
-    </clipPath>
     <symbol id="view-isometric-glyph" viewBox="0 0 28 28">
       <path fill="#6f4a2f" d="M13 8h2v1h2v1h2v1h2v1h1v8h-1v1h-2v1h-2v1h-2v1h-2v-1h-2v-1H9v-1H7v-1H6v-8h1v-1h2v-1h2V9h2z"/>
       <path fill="#ffe696" d="M13 9h2v1h2v1h2v1h2v1h-2v1h-2v1h-2v1h-2v-1h-2v-1H9v-1H7v-1h2v-1h2v-1h2z"/>
@@ -284,7 +279,7 @@
       <button type="button" class="pixel-button icon-button settings-toggle" id="settings-toggle" aria-label="설정" aria-expanded="false" aria-controls="settings-panel">
         <svg class="icon pixel-glyph" aria-hidden="true"><use href="#settings-glyph"/></svg>
       </button>
-      <section class="settings-panel paper-panel" id="settings-panel" aria-label="카페 설정" hidden>
+      <section class="settings-panel paper-panel room-flyout" id="settings-panel" aria-label="카페 설정" inert>
         <div class="settings-tablist" role="tablist" aria-label="설정 항목">
           <button type="button" role="tab" id="tab-mood" aria-controls="settings-mood" aria-selected="true" data-settings-tab>설정</button>
           <button type="button" role="tab" id="tab-profile" aria-controls="settings-profile" aria-selected="false" tabindex="-1" data-settings-tab>상세정보</button>
@@ -306,20 +301,9 @@
             <div class="control-label"><label for="camera-height">1인칭 시점 높이</label><output id="camera-height-value" for="camera-height">기본</output></div>
             <input type="range" id="camera-height" min="-30" max="30" step="5" value="0">
           </div>
-          <section class="settings-row settings-section" aria-labelledby="timer-sound-heading">
-            <h3 id="timer-sound-heading">타이머 소리</h3>
-            <div class="settings-sound-actions">
-              <button type="button" class="pixel-button" id="sound-toggle" aria-label="타이머 소리" aria-pressed="true"><svg class="icon" aria-hidden="true"><use id="sound-icon" href="#volume"/></svg><span id="sound-state">켜짐</span></button>
-              <div class="timer-sound-preview">
-                <select id="sound-preview-phase" aria-label="타이머 모드 선택">
-                  <option value="focus">집중</option>
-                  <option value="short">짧은 휴식</option>
-                  <option value="long">긴 휴식</option>
-                </select>
-                <button type="button" class="pixel-button" id="sound-preview"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>미리듣기</button>
-              </div>
-            </div>
-          </section>
+          <div class="settings-section">
+            <button type="button" class="pixel-button" id="open-timer-settings" aria-controls="timer-settings"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#settings-glyph"/></svg>타이머 설정</button>
+          </div>
           <div class="settings-row settings-section">
             <label for="system-language">시스템 언어</label>
             <select id="system-language">
@@ -533,7 +517,7 @@
         data-tooltip="음악·환경음 설정" aria-expanded="false" aria-controls="sound-panel">
         <svg class="icon pixel-glyph" aria-hidden="true"><use href="#sound-settings-glyph"/></svg>
       </button>
-      <section class="outside-panel paper-panel" id="outside-panel" aria-labelledby="outside-heading" hidden>
+      <section class="outside-panel paper-panel room-flyout" id="outside-panel" aria-labelledby="outside-heading" inert>
         <header class="outside-heading"><h2 id="outside-heading">시간·날씨 설정</h2></header>
         <div class="outside-body">
           <div class="outside-options">
@@ -545,7 +529,7 @@
                 <span id="weather-name">맑음</span>
                 <svg class="icon pixel-glyph chevron" aria-hidden="true"><use href="#chevron-glyph"/></svg>
               </button>
-              <div id="weather-options" class="weather-options paper-panel" role="listbox" aria-labelledby="weather-caption" hidden>
+              <div id="weather-options" class="weather-options paper-panel room-flyout" role="listbox" aria-labelledby="weather-caption" inert>
                 <button type="button" role="option" data-weather="clear" aria-selected="true" tabindex="-1"><svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use href="#sky-clear"/></svg>맑음</button>
                 <button type="button" role="option" data-weather="cloud" aria-selected="false" tabindex="-1"><svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use href="#sky-cloud"/></svg>흐림</button>
                 <button type="button" role="option" data-weather="rain" aria-selected="false" tabindex="-1"><svg class="icon pixel-glyph weather-glyph" aria-hidden="true"><use href="#sky-rain"/></svg>비</button>
@@ -573,7 +557,7 @@
           </div>
         </div>
       </section>
-      <section class="outside-panel sound-panel paper-panel" id="sound-panel" aria-labelledby="sound-heading" hidden>
+      <section class="outside-panel sound-panel paper-panel room-flyout" id="sound-panel" aria-labelledby="sound-heading" inert>
         <header class="outside-heading sound-heading">
           <h2 id="sound-heading">음악·환경음 설정</h2>
           <button class="pixel-button icon-button" type="button" id="sound-close" aria-label="음악·환경음 설정 닫기">
@@ -752,78 +736,98 @@
       </section>
 
       <section id="timer-notebook" class="timer-notebook" aria-labelledby="timer-heading" hidden>
+        <div class="timer-book-cover" aria-hidden="true"></div>
         <button type="button" class="pixel-button icon-button minimize-timer" id="minimize-timer" aria-label="타이머 최소화" data-tooltip="타이머 최소화">
           <svg class="icon pixel-glyph" aria-hidden="true"><use href="#minimize-glyph"/></svg>
         </button>
-        <div class="book-leaf clock-leaf">
-          <span class="book-paper" aria-hidden="true"></span>
-          <div class="book-heading">
-            <h2 id="timer-heading" class="pixel-type">집중 타이머</h2>
-            <button type="button" class="pixel-button edit-timer" id="edit-timer" aria-expanded="false" aria-controls="timer-settings"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pencil-glyph"/></svg>시간 편집</button>
-          </div>
-          <div class="timer-modes segmented" aria-label="타이머 모드 선택" role="group">
-            <button type="button" data-phase="focus" aria-pressed="true">집중</button>
-            <button type="button" data-phase="short" aria-pressed="false">짧은 휴식</button>
-            <button type="button" data-phase="long" aria-pressed="false">긴 휴식</button>
-          </div>
-          <div class="clock-block">
-            <p class="clock-label"><span id="timer-mode">집중</span><span id="timer-status" role="status">대기</span></p>
-            <button type="button" class="pixel-button icon-button clock-expand" data-open-focus-timer aria-label="타이머 크게 보기" aria-haspopup="dialog" aria-controls="timer-focus-screen" data-tooltip="타이머 크게 보기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg></button>
-            <output id="timer-display" class="clock-display pixel-type" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
-            <progress id="timer-progress" max="1500" value="1500" aria-label="남은 시간 비율"></progress>
-          </div>
-          <div class="timer-actions">
-            <button type="button" class="pixel-button pixel-primary" data-timer-action="start"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg><span id="timer-start-label">시작</span></button>
-            <button type="button" class="pixel-button" data-timer-action="pause"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg>멈춤</button>
-            <button type="button" class="pixel-button stop-button" data-timer-action="stop"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg>종료</button>
-            <button type="button" class="pixel-button" data-timer-action="skip" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg>스킵</button>
-          </div>
-        </div>
-        <div class="book-leaf notes-leaf">
-          <span class="book-paper" aria-hidden="true"></span>
-          <div class="book-memo" id="timer-memo">
-            <div class="book-heading"><label class="pixel-type" for="session-note">오늘의 메모</label></div>
-            <textarea id="session-note" maxlength="1200" rows="6" spellcheck="false"></textarea>
-            <p id="today-sessions">오늘 <strong>0회</strong> 집중 완료</p>
-          </div>
-          <form class="timer-settings-page" id="timer-settings" aria-labelledby="timer-settings-title" novalidate hidden>
-            <header class="book-heading">
-              <h2 id="timer-settings-title" class="pixel-type" tabindex="-1">타이머 시간 편집</h2>
-            </header>
-            <div class="segmented duration-modes" role="group" aria-label="편집할 모드">
-              <button type="button" data-duration-phase="focus" aria-pressed="true">집중</button>
-              <button type="button" data-duration-phase="short" aria-pressed="false">짧은 휴식</button>
-              <button type="button" data-duration-phase="long" aria-pressed="false">긴 휴식</button>
-            </div>
-            <div class="duration-face" role="group" aria-label="모드 시간">
-              <div class="wheel-column">
-                <label for="duration-minutes">분</label>
-                <div class="duration-wheel" data-unit="minutes">
-                  <div class="duration-reel" aria-hidden="true"></div>
-                  <input type="number" id="duration-minutes" min="0" max="999" step="1" inputmode="numeric" required>
-                </div>
+        <div class="timer-book-pages">
+          <div class="timer-book-spread" id="timer-overview">
+            <div class="book-leaf book-left">
+              <div class="book-heading">
+                <h2 id="timer-heading" class="pixel-type">집중 타이머</h2>
+                <button type="button" class="pixel-button edit-timer" id="edit-timer" aria-expanded="false" aria-controls="timer-settings"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pencil-glyph"/></svg>시간 편집</button>
               </div>
-              <span class="duration-colon" aria-hidden="true">:</span>
-              <div class="wheel-column">
-                <label for="duration-seconds">초</label>
-                <div class="duration-wheel" data-unit="seconds">
-                  <div class="duration-reel" aria-hidden="true"></div>
-                  <input type="number" id="duration-seconds" min="0" max="59" step="1" inputmode="numeric" required>
-                </div>
+              <div class="timer-modes" aria-label="타이머 모드 선택" role="group">
+                <button type="button" class="pixel-button" data-phase="focus" aria-pressed="true">집중</button>
+                <button type="button" class="pixel-button" data-phase="short" aria-pressed="false">짧은 휴식</button>
+                <button type="button" class="pixel-button" data-phase="long" aria-pressed="false">긴 휴식</button>
+              </div>
+              <div class="clock-block">
+                <p class="clock-label"><span id="timer-mode">집중</span><span id="timer-status" role="status">대기</span></p>
+                <output id="timer-display" class="clock-display pixel-type" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
+                <progress id="timer-progress" max="1500" value="1500" aria-label="남은 시간 비율"></progress>
+              </div>
+              <div class="timer-actions">
+                <button type="button" class="pixel-button pixel-primary" data-timer-action="start"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg><span id="timer-start-label">시작</span></button>
+                <button type="button" class="pixel-button" data-timer-action="pause"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg>멈춤</button>
+                <button type="button" class="pixel-button stop-button" data-timer-action="stop"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg>종료</button>
+                <button type="button" class="pixel-button" data-timer-action="skip" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg>스킵</button>
               </div>
             </div>
-            <p class="duration-hint">휠을 돌리거나 숫자를 눌러 입력하세요.</p>
-            <p class="duration-error" id="duration-error" role="alert" hidden></p>
-            <div class="auto-start-row">
-              <span id="auto-start-label">다음 구간 자동 시작</span>
-              <button type="button" id="timer-auto-start" class="timer-switch" role="switch" aria-checked="false" aria-labelledby="auto-start-label">
-                <span class="switch-state" aria-hidden="true">끔</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-              </button>
+            <div class="book-leaf book-right">
+              <div class="book-heading"><label class="pixel-type" for="session-note">오늘의 메모</label></div>
+              <textarea class="timer-note" id="session-note" maxlength="1200" rows="6" spellcheck="false"></textarea>
+              <p class="timer-session-count" id="today-sessions">오늘 <strong>0회</strong> 집중 완료</p>
             </div>
-            <div class="duration-actions">
-              <button type="button" class="pixel-button" id="timer-settings-cancel">취소</button>
-              <button type="submit" class="pixel-button pixel-primary">저장</button>
+          </div>
+          <form class="timer-book-spread timer-settings-page" id="timer-settings" aria-labelledby="timer-settings-title" novalidate inert>
+            <div class="book-leaf book-left">
+              <div class="book-heading"><h2 id="timer-settings-title" class="pixel-type" tabindex="-1">타이머 시간 편집</h2></div>
+              <div class="duration-modes" role="group" aria-label="편집할 모드">
+                <button type="button" class="pixel-button" data-duration-phase="focus" aria-pressed="true">집중</button>
+                <button type="button" class="pixel-button" data-duration-phase="short" aria-pressed="false">짧은 휴식</button>
+                <button type="button" class="pixel-button" data-duration-phase="long" aria-pressed="false">긴 휴식</button>
+              </div>
+              <div class="duration-face" role="group" aria-label="모드 시간">
+                <div class="wheel-column">
+                  <label for="duration-minutes">분</label>
+                  <div class="duration-wheel" data-unit="minutes">
+                    <div class="duration-reel" aria-hidden="true"></div>
+                    <input type="number" id="duration-minutes" min="0" max="999" step="1" inputmode="numeric" required>
+                  </div>
+                </div>
+                <span class="duration-colon" aria-hidden="true">:</span>
+                <div class="wheel-column">
+                  <label for="duration-seconds">초</label>
+                  <div class="duration-wheel" data-unit="seconds">
+                    <div class="duration-reel" aria-hidden="true"></div>
+                    <input type="number" id="duration-seconds" min="0" max="59" step="1" inputmode="numeric" required>
+                  </div>
+                </div>
+              </div>
+              <p class="duration-hint">휠을 돌리거나 숫자를 눌러 입력하세요.</p>
+              <p class="duration-error" id="duration-error" role="alert" hidden></p>
             </div>
+            <section class="book-leaf book-right timer-options" aria-labelledby="timer-options-heading">
+              <div class="book-heading"><h2 id="timer-options-heading" class="pixel-type">타이머 설정</h2></div>
+              <div class="timer-option-row">
+                <span id="auto-start-label">다음 구간 자동 시작</span>
+                <div class="cassette-bank sound-effects timer-option-key">
+                  <button type="button" id="timer-auto-start" class="cassette-key" aria-labelledby="auto-start-label" aria-pressed="false">꺼짐</button>
+                </div>
+              </div>
+              <div class="timer-option-row">
+                <span id="timer-sound-heading">타이머 소리</span>
+                <div class="cassette-bank sound-effects timer-option-key">
+                  <button type="button" id="sound-toggle" class="cassette-key" aria-labelledby="timer-sound-heading" aria-pressed="true">켜짐</button>
+                </div>
+              </div>
+              <div class="timer-sound-preview">
+                <select id="sound-preview-phase" aria-label="타이머 모드 선택">
+                  <option value="focus">집중</option>
+                  <option value="short">짧은 휴식</option>
+                  <option value="long">긴 휴식</option>
+                </select>
+                <button type="button" class="pixel-button" id="sound-preview"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>미리듣기</button>
+              </div>
+              <div class="timer-settings-footer">
+                <p class="timer-save-notice" id="timer-save-notice" role="status"></p>
+                <div class="duration-actions">
+                  <button type="button" class="pixel-button" id="timer-settings-cancel">취소</button>
+                  <button type="submit" class="pixel-button pixel-primary">저장</button>
+                </div>
+              </div>
+            </section>
           </form>
         </div>
       </section>
@@ -836,6 +840,24 @@
     <aside class="notice-toasts" id="notice-toasts" aria-label="실시간 알림" aria-live="polite" aria-relevant="additions"></aside>
   </main>
   <div class="sr-only" id="announcement" role="status" aria-live="polite"></div>
+
+  <dialog class="cafe-tutorial" id="cafe-tutorial" aria-labelledby="tutorial-title" aria-describedby="tutorial-message">
+    <div class="tutorial-highlight" aria-hidden="true" hidden></div>
+    <div class="tutorial-card paper-panel">
+      <div class="tutorial-copy" aria-live="polite" aria-atomic="true">
+        <header class="tutorial-heading">
+          <h2 id="tutorial-title"></h2>
+          <span id="tutorial-step" class="tutorial-step"></span>
+        </header>
+        <p id="tutorial-message"></p>
+      </div>
+      <div class="tutorial-actions">
+        <button type="button" class="text-button" id="tutorial-skip">건너뛰기</button>
+        <button type="button" class="pixel-button" id="tutorial-previous">이전</button>
+        <button type="button" class="pixel-button pixel-primary" id="tutorial-next" autofocus>다음</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="timer-focus-screen" class="timer-focus-screen" aria-labelledby="focus-timer-heading">
     <canvas class="focus-visualizer" id="focus-visualizer" width="1" height="1" aria-hidden="true"></canvas>
@@ -905,6 +927,7 @@
             <h3 id="focus-tasks-heading">오늘 할 일</h3>
             <ul class="focus-task-list" id="focus-task-list" aria-labelledby="focus-tasks-heading"></ul>
             <p class="focus-task-empty" id="focus-task-empty">아직 할 일이 없어요.</p>
+            <p class="focus-task-order-error" id="focus-task-order-error" role="alert" hidden></p>
             <div class="focus-task-entry" id="focus-task-entry">
               <div class="focus-task-entry-inner">
                 <form class="focus-task-add" id="focus-task-add">
@@ -991,6 +1014,7 @@
       <span class="focus-task-title"><span class="focus-task-title-text"></span></span>
       <button type="button" class="focus-task-pick"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg></button>
       <button type="button" class="focus-task-delete" data-tooltip="할 일 삭제"><svg class="icon" aria-hidden="true"><use href="#minus"/></svg></button>
+      <span class="task-reorder" aria-hidden="true" hidden></span>
     </li>
   </template>
 
@@ -1070,7 +1094,12 @@
         <header class="guest-header">
           <canvas id="guest-portrait" class="guest-portrait" width="48" height="48" aria-hidden="true"></canvas>
           <div class="guest-heading">
-            <h2 id="guest-name" tabindex="-1"></h2>
+            <div class="guest-name-row">
+              <h2 id="guest-name" tabindex="-1"></h2>
+              <span class="guest-social-badge" id="guest-social-badge" role="img" tabindex="0" aria-label="소셜 로그인 인증됨" data-tooltip="소셜 로그인 인증됨" hidden>
+                <img src="./assets/social-verified.png" alt="" width="20" height="20">
+              </span>
+            </div>
             <p id="guest-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="guest-activity-label"></span></p>
           </div>
           <div class="guest-header-actions">
@@ -1156,7 +1185,12 @@
           <header class="guest-header profile-heading">
             <canvas id="self-portrait" class="guest-portrait" width="48" height="48" aria-hidden="true"></canvas>
             <div class="guest-heading">
-              <h2 id="self-name" tabindex="-1"></h2>
+              <div class="guest-name-row">
+                <h2 id="self-name" tabindex="-1"></h2>
+                <span class="guest-social-badge" id="self-social-badge" role="img" tabindex="0" aria-label="소셜 로그인 인증됨" data-tooltip="소셜 로그인 인증됨" hidden>
+                  <img src="./assets/social-verified.png" alt="" width="20" height="20">
+                </span>
+              </div>
               <p id="self-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="self-activity-label"></span></p>
             </div>
           </header>
@@ -1378,6 +1412,7 @@
       </label>
       <time class="task-completed-time" hidden></time>
       <div class="task-row-actions">
+        <span class="task-reorder" aria-hidden="true" hidden></span>
         <button type="button" class="task-pick">지금 하기</button>
         <button type="button" class="task-edit"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pencil-glyph"/></svg></button>
         <button type="button" class="task-trash"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#trash-glyph"/></svg></button>

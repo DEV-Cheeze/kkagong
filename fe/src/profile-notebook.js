@@ -29,6 +29,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const narrow = window.matchMedia('(max-width: 620px)');
   const name = get('self-name');
+  const socialBadge = get('self-social-badge');
   const portrait = get('self-portrait');
   const activity = get('self-activity');
   const activityLabel = get('self-activity-label');
@@ -232,6 +233,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     const month = focusMonth(today, getFocus, now);
     const key = [profile.avatar, profile.activity, profile.drink].join(',');
     name.textContent = profile.nickname;
+    socialBadge.hidden = profile.socialVerified !== true;
     activity.dataset.activity = profile.activity;
     activityLabel.textContent = t(statusLabels[profile.activity] ?? statusLabels.idle);
     if (avatarKey !== key) {

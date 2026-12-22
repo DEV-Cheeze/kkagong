@@ -1,10 +1,11 @@
 import { localizedDate, onLanguageChange, setAttribute, setText, t } from './localization.js';
 import { seoulClock } from './atmosphere.js';
 import { attachFocusTasks } from './focus-tasks.js';
+import { attachTaskDrag } from './task-drag.js';
 import { attachTaskHistory, completionTime } from './task-history.js';
 import { peelTaskPage } from './task-page-turn.js';
 import { createTaskRow } from './task-row.js';
-import { createTaskStore, offsetTaskDate, taskDateFromStamp, taskNotebookKey } from './task-store.js';
+import { applyTaskOrder, createTaskStore, mergeTaskOrder, offsetTaskDate, taskDateFromStamp, taskNotebookKey } from './task-store.js';
 import { createTodoApi } from './todo-api.js';
 import { readGuest } from './guest-api.js';
 import { createUuid } from './uuid.js';
@@ -13,7 +14,6 @@ const dateLabel = localizedDate({ timeZone: 'UTC', month: 'long', day: 'numeric'
 const longDateLabel = localizedDate({ timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
 const shortDate = localizedDate({ timeZone: 'UTC', month: 'long', day: 'numeric' });
 const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-const taskDragType = 'application/x-sweetsants-task';
 
 function labelDate(value, format = dateLabel) {
   return format.format(new Date(value + 'T00:00:00Z'));
@@ -44,6 +44,7 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
   const focusTaskTitle = get('focus-screen-task-title');
   const focusTaskFeedback = get('focus-screen-task-feedback');
   const focusTaskFeedbackText = get('focus-screen-task-feedback-text');
+  const focusOrderError = get('focus-task-order-error');
   const add = get('task-add');
   const quickAdd = get('task-quick-add');
   const quickTitle = get('task-quick-title');
@@ -66,7 +67,6 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
   let pinned = false;
   let editId = '';
   let cancelPageTurn;
-  let draggedTask;
   let editorReturn;
   let selectedDate = false;
   let changing = false;
@@ -79,6 +79,8 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
     load: day => isGuest() ? Promise.all([remote.completionMonth(day.slice(0, 7)), remote.completions(day)]) : null,
     onError
   });
+  const canDrag = () => !changing;
+  const taskDrag = attachTaskDrag(items, { moveTask, canStart: canDrag, scroller: sheet, currentCard, chooseTask });
   const renderFocusTasks = attachFocusTasks({
     async addTask(title) {
       refreshToday();
@@ -87,6 +89,7 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
       announce('할 일을 추가했어요.');
       return true;
     },
+    moveTask, canDrag,
     finishTask,
     chooseTask: (id, release) => chooseTask(id, release, { focusNotebook: false }),
     removeTask: id => removeTask(id, { focusNotebook: false })
@@ -95,9 +98,11 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
   function readLatest() {
     const local = storage.read(today);
     if (!isGuest()) { state = local; return; }
+    const dates = [today, date];
+    const activeId = remote.current?.id ?? local.activeId;
     state = {
-      tasks: [...local.tasks, ...remote.tasks([today, date])],
-      activeId: remote.current?.id ?? local.activeId,
+      tasks: mergeTaskOrder([...local.tasks, ...remote.tasks(dates)], dates, activeId),
+      activeId,
       isPublic: Boolean(remote.current && remote.sharing.shareCurrentTask),
       shareLists: remote.sharing.shareTodayTasks
     };
@@ -112,9 +117,8 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
     storage.write();
   }
 
-  async function loadServer({ paint = true, settings = false } = {}) {
+  async function loadServer({ paint = true, settings = false, dates = [today, date] } = {}) {
     if (!isGuest()) return;
-    const dates = [today, date];
     try {
       await remote.load(dates);
       if (settings && !changing) {
@@ -187,33 +191,56 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
     get('task-share-icon').setAttribute('href', state.shareLists ? '#unlock-glyph' : '#lock-glyph');
   }
 
-  function clearDrag() {
-    draggedTask?.row.classList.remove('task-dragging');
-    draggedTask = null;
-    currentCard.classList.remove('task-drop-target');
+  function saveLocalTaskOrder(ordered, plannedDate) {
+    if (ordered.every(task => task.server)) return;
+    readLatest();
+    const local = new Map(state.tasks.filter(task => !task.server && task.date === plannedDate && !task.done
+      && task.id !== state.activeId).map(task => [task.id, task]));
+    const updated = [];
+    let serverTasksBefore = 0;
+    for (const task of ordered) {
+      if (task.server) serverTasksBefore++;
+      else if (local.has(task.id)) updated.push({ ...local.get(task.id), serverTasksBefore });
+    }
+    state.tasks = applyTaskOrder(state.tasks, updated);
+    writeLocal();
   }
 
-  function allowDrop(event) {
-    if (!draggedTask || !event.dataTransfer) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    currentCard.classList.add('task-drop-target');
+  async function moveTask(id, targetId, after) {
+    let moved = false;
+    if (changing) return;
+    focusOrderError.hidden = true;
+    const saved = await change(async () => {
+      const task = state.tasks.find(item => item.id === id && !item.done && item.id !== state.activeId);
+      if (!task) return;
+      const plannedDate = task.date;
+      const pending = state.tasks.filter(item => item.date === plannedDate && !item.done && item.id !== state.activeId);
+      const ordered = pending.filter(item => item.id !== id);
+      const target = ordered.findIndex(item => item.id === targetId);
+      if (target < 0) return;
+      ordered.splice(target + Number(after), 0, task);
+      if (ordered.every((item, index) => item.id === pending[index].id)) return;
+
+      const previousIds = pending.filter(item => item.server).map(item => item.id);
+      const serverIds = ordered.filter(item => item.server).map(item => item.id);
+      const serverChanged = serverIds.some((item, index) => item !== previousIds[index]);
+      if (serverChanged) await remote.reorder(plannedDate, serverIds);
+      saveLocalTaskOrder(ordered, plannedDate);
+      if (serverChanged) await loadServer({ paint: false, dates: [today, date, plannedDate] });
+      else readLatest();
+      moved = true;
+    }, error => {
+      if (focusScreen.open) {
+        setText(focusOrderError, error.message || '할 일 순서를 바꾸지 못했어요.');
+        focusOrderError.hidden = false;
+      } else onError(error.message);
+    });
+    if (!saved || !moved) return;
+    render();
+    announce('할 일 순서를 바꿨어요.');
   }
 
-  currentCard.addEventListener('dragenter', allowDrop);
-  currentCard.addEventListener('dragover', allowDrop);
-  currentCard.addEventListener('dragleave', event => {
-    if (event.relatedTarget && currentCard.contains(event.relatedTarget)) return;
-    currentCard.classList.remove('task-drop-target');
-  });
-  currentCard.addEventListener('drop', event => {
-    if (!draggedTask) return;
-    event.preventDefault();
-    const id = event.dataTransfer?.getData(taskDragType);
-    const accepted = id && id === draggedTask.id;
-    clearDrag();
-    if (accepted) chooseTask(id);
-  });
+  focusScreen.addEventListener('close', () => { focusOrderError.hidden = true; });
 
   async function chooseTask(id, release = false, { focusNotebook = true } = {}) {
     readLatest();
@@ -335,17 +362,7 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
     time.hidden = !time.textContent;
 
     if (!task.done && !selected) {
-      const source = row.querySelector('.task-summary');
-      source.draggable = true;
-      source.addEventListener('dragstart', event => {
-        if (!event.dataTransfer) return;
-        clearDrag();
-        draggedTask = { id: task.id, row };
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData(taskDragType, task.id);
-        row.classList.add('task-dragging');
-      });
-      source.addEventListener('dragend', clearDrag);
+      taskDrag.bind(row, row.querySelector('.task-summary'));
     }
     pick.hidden = task.done;
     setText(pick, selected ? '해제' : '지금 하기');
@@ -361,7 +378,7 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
   }
 
   function render() {
-    clearDrag();
+    taskDrag.cancel();
     const recording = page === 'record';
     const selectedTab = tabs.find(tab => tab.dataset.page === page);
     for (const tab of tabs) {
@@ -597,7 +614,7 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
 
   function close(returnFocus = false) {
     if (flyout.inert) return;
-    clearDrag();
+    taskDrag.cancel();
     cancelPageTurn?.();
     cancelPageTurn = null;
     pinned = false;
@@ -620,10 +637,10 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
     if (event.pointerType === 'mouse') open();
   });
   anchor.addEventListener('pointerleave', () => {
-    if (!draggedTask && !pinned && !flyout.contains(document.activeElement)) close();
+    if (!taskDrag.active && !pinned && !flyout.contains(document.activeElement)) close();
   });
   anchor.addEventListener('focusout', event => {
-    if (!draggedTask && !pinned && !anchor.contains(event.relatedTarget) && !anchor.matches(':hover')) close();
+    if (!taskDrag.active && !pinned && !anchor.contains(event.relatedTarget) && !anchor.matches(':hover')) close();
   });
   document.addEventListener('pointerdown', event => {
     if (editor.open) return;

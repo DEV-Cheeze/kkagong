@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { guestSettings } from './guest-api.js';
 
 const phases = { FOCUS: 'focus', SHORT_BREAK: 'short', LONG_BREAK: 'long' };
+const durationFields = { focus: 'focusSeconds', short: 'shortBreakSeconds', long: 'longBreakSeconds' };
 
 export function timerDurations(settings) {
   return {
@@ -11,12 +12,21 @@ export function timerDurations(settings) {
   };
 }
 
-export function timerSettingsRequest(durations, autoStart) {
-  const { focus, short, long } = durations;
-  if (![focus, short, long].every(ms => ms >= 60_000 && ms <= 180 * 60_000 && ms % 1_000 === 0)
-    || short > long || long > focus) return null;
-  return { focusSeconds: focus / 1_000, shortBreakSeconds: short / 1_000,
-    longBreakSeconds: long / 1_000, autoTransition: autoStart };
+function validServerDuration(ms) {
+  return ms >= 60_000 && ms <= 180 * 60_000 && ms % 1_000 === 0;
+}
+
+export function validTimerDurations({ focus, short, long }) {
+  return [focus, short, long].every(validServerDuration) && short <= long && long <= focus;
+}
+
+export function timerSettingsRequest({ durations = {}, autoStart }) {
+  const body = {};
+  for (const [phase, duration] of Object.entries(durations)) {
+    body[durationFields[phase]] = duration / 1_000;
+  }
+  if (autoStart !== undefined) body.autoTransition = autoStart;
+  return body;
 }
 
 export function connectTimer(stomp, receive, onError) {

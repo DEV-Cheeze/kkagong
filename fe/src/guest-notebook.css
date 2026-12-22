@@ -40,8 +40,31 @@
   background: #f4dfb8; border: 1px solid #bd9d71; box-shadow: inset 0 2px #fff0d4, 1px 2px #d1b58b;
 }
 .guest-heading { min-width: 0; }
-.guest-heading h2 { font: 1.23rem/1.3 var(--pixel); overflow-wrap: anywhere; }
+.guest-name-row { display: flex; align-items: center; gap: 6px; }
+.guest-heading h2 { min-width: 0; font: 1.1875rem/1.3 var(--pixel); overflow-wrap: anywhere; }
 .guest-heading h2:focus { outline: none; }
+.guest-social-badge {
+  position: relative;
+  display: grid; place-items: center; flex: none; width: 26px; height: 26px;
+}
+.guest-social-badge::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: rgb(116 84 57 / 16%);
+  clip-path: polygon(
+    3px 0, calc(100% - 3px) 0,
+    calc(100% - 3px) 1px, calc(100% - 2px) 1px,
+    calc(100% - 2px) 2px, calc(100% - 1px) 2px, calc(100% - 1px) 3px, 100% 3px,
+    100% calc(100% - 3px), calc(100% - 1px) calc(100% - 3px),
+    calc(100% - 1px) calc(100% - 2px), calc(100% - 2px) calc(100% - 2px),
+    calc(100% - 2px) calc(100% - 1px), calc(100% - 3px) calc(100% - 1px), calc(100% - 3px) 100%,
+    3px 100%, 3px calc(100% - 1px), 2px calc(100% - 1px), 2px calc(100% - 2px),
+    1px calc(100% - 2px), 1px calc(100% - 3px), 0 calc(100% - 3px),
+    0 3px, 1px 3px, 1px 2px, 2px 2px, 2px 1px, 3px 1px
+  );
+}
+.guest-social-badge img {
+  position: relative; display: block; image-rendering: pixelated;
+}
 .guest-activity {
   --presence-color: #858585;
   display: flex; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted); font-size: .86rem;

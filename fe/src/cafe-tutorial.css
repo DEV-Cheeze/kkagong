@@ -1,0 +1,29 @@
+.cafe-tutorial {
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; overflow: hidden; background: transparent; color: var(--ink);
+}
+.cafe-tutorial::backdrop { background: transparent; }
+.cafe-tutorial:has(.tutorial-highlight[hidden]) { background: #2b221b94; }
+.tutorial-highlight {
+  position: absolute; border: 2px solid #ffe0a1; border-radius: 4px;
+  box-shadow: 0 0 0 1px #72503a, 0 0 0 200vmax #2b221b94;
+  pointer-events: none;
+}
+.tutorial-card {
+  position: absolute; width: min(328px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto;
+  box-shadow: inset 0 1px #fff8ea, 0 3px #513b2b, 4px 5px #382a2459;
+}
+.tutorial-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 9px;
+  padding: 9px 12px; border-bottom: 1px solid var(--line); background: #ebdcc5;
+}
+.tutorial-heading h2 { font: 1rem/1.4 var(--pixel); }
+.tutorial-step { flex: none; color: var(--wood); font-size: .8rem; font-variant-numeric: tabular-nums; }
+#tutorial-message { padding: 12px; font-size: .875rem; line-height: 1.6; word-break: keep-all; }
+.tutorial-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; padding: 0 12px 13px; }
+.tutorial-actions .pixel-button { min-height: 35px; }
+#tutorial-skip { margin-inline-end: auto; color: var(--wood); }
+@media (prefers-reduced-motion: no-preference) {
+  .cafe-tutorial[open] .tutorial-card { animation: tutorial-in var(--menu-duration) ease-out; }
+  @keyframes tutorial-in { from { opacity: 0; transform: translateY(4px); } }
+}

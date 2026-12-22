@@ -546,9 +546,13 @@ export function guestDetail(db, guest, revealed, opened = new Set(['limits'])) {
       ? btn('가리기', 'data-action="mask-ip"')
       : btn('원문 열람', 'data-action="review-action" data-type="revealIP"')}</span>`)}
     ${field('보관 만료일', clock(guest.expires, ' KST'))}</dl>`;
-  const session = `<dl class="detail-grid">
-    ${field('접속 모드', copy(guest.mode))}${field('방', copy(guest.room))}${field('좌석', copy(guest.seat))}
-    ${field('타이머 상태', copy(guest.timer) + (guest.remaining ? ' · ' + copy('{duration} 남음', { duration: durationLabel(guest.remaining) }) : ''))}</dl>`;
+  const session = `<section class="panel session-panel" data-online="${guest.online === true}" aria-labelledby="guest-session-heading">
+    <div class="panel-heading"><h2 id="guest-session-heading">${copy('현재 세션')}</h2>
+      ${guest.online == null ? badge('확인 불가') : connection(guest.online)}</div>
+    <dl class="detail-grid">
+      ${field('접속 모드', copy(guest.mode))}${field('방', copy(guest.room))}${field('좌석', copy(guest.seat))}
+      ${field('타이머 상태', copy(guest.timer) + (guest.remaining ? ' · ' + copy('{duration} 남음', { duration: durationLabel(guest.remaining) }) : ''))}
+    </dl></section>`;
   const history = archive.length ? `<div class="table-scroll"><table><thead><tr>
     <th scope="col">${copy('날짜')}</th><th scope="col" class="numeric">${copy('누적 집중시간')}</th><th scope="col">${copy('저장 상태')}</th>
     </tr></thead><tbody>${archive.map(item => `<tr><th scope="row">${e(item.date)}</th>
@@ -571,7 +575,7 @@ export function guestDetail(db, guest, revealed, opened = new Set(['limits'])) {
       ${panel('게스트 정보', details + '<div class="jump-links">' +
         [['관련 문의·신고','guest-related'], ['적용 중인 제재','guest-sanctions'], ['조치 이력','guest-audit']].map(([label, id]) =>
           btn(label, `data-action="jump" data-section="${id}"`)).join('') + '</div>')}
-      ${panel('현재 세션', session, '', 'panel-info')}
+      ${session}
       ${panel('날짜별 집중 기록', history)}
       ${panel('관련 문의·신고', relatedCases(db, guest.id), 'guest-related')}
     </div><div class="detail-stack">
