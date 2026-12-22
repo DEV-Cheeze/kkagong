@@ -3,6 +3,7 @@ import { formatClock, seoulClock } from './atmosphere.js';
 import { focusDay } from './focus-history.js';
 import { statusLabels } from './guest-notebook.js';
 import { attachFocusCalendar, attachFocusHeatmap, focusDateLabel, focusLabel, focusMonth } from './profile-focus-calendar.js';
+import { paintFocusBadge } from './profile-focus-badge.js';
 import { copyProfilePage, curlProfilePage } from './profile-page-turn.js';
 import { taskDateFromStamp } from './task-store.js';
 
@@ -30,6 +31,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   const narrow = window.matchMedia('(max-width: 620px)');
   const name = get('self-name');
   const socialBadge = get('self-social-badge');
+  const focusBadge = get('self-focus-badge');
   const portrait = get('self-portrait');
   const activity = get('self-activity');
   const activityLabel = get('self-activity-label');
@@ -234,6 +236,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     const key = [profile.avatar, profile.activity, profile.drink].join(',');
     name.textContent = profile.nickname;
     socialBadge.hidden = profile.socialVerified !== true;
+    paintFocusBadge(focusBadge, month.elapsed);
     activity.dataset.activity = profile.activity;
     activityLabel.textContent = t(statusLabels[profile.activity] ?? statusLabels.idle);
     if (avatarKey !== key) {
@@ -251,7 +254,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     }
     paintHeatmap(month, today);
     paintPreviousHeatmap(focusMonth(month.first - 1, getFocus, now), today);
-    monthTotal.textContent = focusLabel(month.rows.reduce((sum, row) => sum + row.elapsed, 0));
+    monthTotal.textContent = focusLabel(month.elapsed);
     get('self-focus').textContent = focusLabel(profile.todayFocus ?? month.rows[today - month.first].elapsed, { showSeconds: false });
     get('self-focus-note').hidden = !profile.focusIncomplete;
     get('self-coffee').textContent = profile.coffeeName ? t(profile.coffeeName) : '–';
