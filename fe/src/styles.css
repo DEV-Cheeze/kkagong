@@ -426,6 +426,7 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 }
 .pixel-button.social-kakao:hover:not(:disabled) { --button-face: #eed28a; }
 .social-link-note, #social-result-status { color: var(--muted); font-size: .875rem; }
+.social-link-account-note { color: #9e352b; font-size: .8125rem; }
 .social-error { color: var(--clay); font-size: .85rem; }
 .social-result-page { display: grid; place-items: center; min-height: 100dvh; overflow: auto; }
 .social-result-page .pixel-button { text-decoration: none; }
