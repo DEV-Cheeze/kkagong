@@ -34,11 +34,4 @@ public class GuestIdentityRepository {
         """, guestId, provider, issuer, subject) == 1;
   }
 
-  public boolean isLinked(long guestId, String provider, String issuer, String subject) {
-    return Boolean.TRUE.equals(jdbc.queryForObject("""
-        SELECT EXISTS (
-          SELECT 1 FROM guest_identity WHERE guest_id = ? AND provider = ? AND issuer = ? AND subject = ?
-        )
-        """, Boolean.class, guestId, provider, issuer, subject));
-  }
 }

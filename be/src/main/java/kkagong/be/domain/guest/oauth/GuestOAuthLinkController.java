@@ -1,6 +1,7 @@
 package kkagong.be.domain.guest.oauth;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import kkagong.be.global.response.ApiResponse;
 import kkagong.be.global.security.GuestAuthenticationFilter;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,8 @@ public class GuestOAuthLinkController {
   public static final String CALLBACK_PATH = START_PATH + "/callback";
 
   private final GuestOAuthLinkFlow flow;
+  private final GuestOidcClient oidc;
+  private final GuestOAuthCookies cookies;
 
   @PostMapping(path = START_PATH, consumes = MediaType.APPLICATION_JSON_VALUE)
   public ApiResponse<AuthorizationUrl> start(@PathVariable String provider, @AuthenticationPrincipal Long guestId,
@@ -32,15 +35,28 @@ public class GuestOAuthLinkController {
   }
 
   @GetMapping(CALLBACK_PATH)
-  public ApiResponse<Void> complete(@PathVariable String provider, @AuthenticationPrincipal Long guestId,
+  public ApiResponse<LinkResult> complete(@PathVariable String provider, @AuthenticationPrincipal Long guestId,
       @RequestAttribute(GuestAuthenticationFilter.GUEST_SESSION_ID_ATTRIBUTE) Long sessionId,
       @RequestParam String state, @RequestParam(required = false) String code,
-      @RequestParam(required = false) String error) {
-    // 콜백도 쿠키로 인증한 세션을 사용한다. 소셜 토큰을 응답이나 서비스 쿠키에 담지 않는다.
-    flow.complete(GuestOAuthProvider.fromPath(provider), guestId, sessionId, state, code, error);
-    return ApiResponse.ok_noContent();
+      @RequestParam(required = false) String error, HttpServletResponse response) {
+    GuestOAuthProvider selected = GuestOAuthProvider.fromPath(provider);
+    var login = flow.complete(selected, guestId, sessionId, state, code, error);
+    if (login.isPresent()) {
+      // 기존 계정으로 전환할 때만 커밋된 새 세션의 쿠키를 내려준다.
+      cookies.issueGuest(response, oidc.configuration(selected), login.get().session());
+      return ApiResponse.ok(new LinkResult(LinkStatus.LOGGED_IN));
+    }
+    return ApiResponse.ok(new LinkResult(LinkStatus.LINKED));
   }
 
   public record AuthorizationUrl(String authorizationUrl) {
+  }
+
+  public record LinkResult(LinkStatus status) {
+  }
+
+  public enum LinkStatus {
+    LINKED,
+    LOGGED_IN
   }
 }
