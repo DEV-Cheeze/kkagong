@@ -52,7 +52,11 @@ export async function completeSocialAuth(url) {
   if (flow.link) {
     const query = Object.fromEntries(['state', 'code', 'error'].map(key => [key, url.searchParams.get(key)]));
     if (!query.state || (!query.code && !query.error)) throw new Error(returnError);
-    await api(`/guests/me/oauth/${provider}/link/callback`, { query });
+    const result = await api(`/guests/me/oauth/${provider}/link/callback`, { query });
+    if (result?.status === 'LOGGED_IN') {
+      sessionStorage.setItem(flowKey, JSON.stringify({ provider, status: result.status }));
+      return;
+    }
     rememberSocialAccount(flow.userId);
     clearSocialFlow();
     return;

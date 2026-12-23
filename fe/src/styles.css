@@ -374,15 +374,15 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
     from { opacity: .65; transform: translateY(4px); }
   }
   @supports (transition-behavior: allow-discrete) {
-    .dialog, .dialog::backdrop {
+    dialog.dialog, dialog.dialog::backdrop {
       opacity: 0;
       transition: opacity var(--menu-duration) ease-out, display var(--menu-duration) allow-discrete,
         overlay var(--menu-duration) allow-discrete;
     }
-    .dialog[open], .dialog[open]::backdrop { opacity: 1; }
-    .dialog:not([open]), .dialog:not([open])::backdrop { pointer-events: none; }
+    dialog.dialog[open], dialog.dialog[open]::backdrop { opacity: 1; }
+    dialog.dialog:not([open]), dialog.dialog:not([open])::backdrop { pointer-events: none; }
     @starting-style {
-      .dialog[open], .dialog[open]::backdrop { opacity: 0; }
+      dialog.dialog[open], dialog.dialog[open]::backdrop { opacity: 0; }
     }
   }
 }
@@ -426,6 +426,7 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 }
 .pixel-button.social-kakao:hover:not(:disabled) { --button-face: #eed28a; }
 .social-link-note, #social-result-status { color: var(--muted); font-size: .875rem; }
+.social-link-account-note { color: #9e352b; font-size: .8125rem; }
 .social-error { color: var(--clay); font-size: .85rem; }
 .social-result-page { display: grid; place-items: center; min-height: 100dvh; overflow: auto; }
 .social-result-page .pixel-button { text-decoration: none; }
