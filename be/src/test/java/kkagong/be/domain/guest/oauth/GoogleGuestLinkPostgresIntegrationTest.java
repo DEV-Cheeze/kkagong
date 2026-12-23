@@ -211,7 +211,9 @@ class GoogleGuestLinkPostgresIntegrationTest {
     var guest = signUp("구글 연동");
     var start = start(guest.cookie());
     String code = issueCode(start, "original-subject");
-    callback(guest.cookie(), start.state(), code).andExpect(status().isOk());
+    callback(guest.cookie(), start.state(), code).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("LINKED"))
+        .andExpect(result -> assertThat(result.getResponse().getCookie("guestId")).isNull());
 
     var identity = identityFor(guest.id());
     assertThat(identity).containsEntry("provider", "GOOGLE")
@@ -249,13 +251,21 @@ class GoogleGuestLinkPostgresIntegrationTest {
   }
 
   @Test
-  void rejectsAccountAlreadyLinkedToAnotherGuestWithConflict() throws Exception {
+  void logsInToTheGuestAlreadyLinkedToTheGoogleAccount() throws Exception {
     var owner = signUp("구글 최초 연결");
     var other = signUp("구글 중복 연결");
     var first = start(owner.cookie());
     callback(owner.cookie(), first.state(), issueCode(first, "shared-subject")).andExpect(status().isOk());
     var second = start(other.cookie());
-    callback(other.cookie(), second.state(), issueCode(second, "shared-subject")).andExpect(status().isConflict());
+    var switched = callback(other.cookie(), second.state(), issueCode(second, "shared-subject"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("LOGGED_IN")).andReturn().getResponse().getCookie("guestId");
+    assertThat(switched).isNotNull();
+    assertThat(switched.getValue()).isNotIn(owner.cookie().getValue(), other.cookie().getValue());
+    mvc.perform(post("/api/v1/guests/me").cookie(switched)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.userId").value(Long.toString(owner.id())));
+    mvc.perform(post("/api/v1/guests/me").cookie(other.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.userId").value(Long.toString(other.id())));
     var third = start(owner.cookie());
     callback(owner.cookie(), third.state(), issueCode(third, "different-subject")).andExpect(status().isConflict());
     assertThat(identityFor(owner.id())).containsEntry("subject", "shared-subject");
@@ -532,7 +542,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
   }
 
   @Test
-  void linksKakaoToTheSameGuestAsGoogleAndRejectsCrossGuestLink() throws Exception {
+  void linksKakaoToTheSameGuestAsGoogleAndLogsInFromAnotherGuest() throws Exception {
     var owner = signUp("카카오 연동 주인");
     var other = signUp("카카오 중복 연동");
     var google = start(owner.cookie());
@@ -546,11 +556,17 @@ class GoogleGuestLinkPostgresIntegrationTest {
     Link kakao = startKakaoLink(owner.cookie());
     String code = Provider.KAKAO.issue(kakao.nonce(), "same-subject", () -> {});
     mvc.perform(kakaoLinkCallback(kakao, code).cookie(other.cookie())).andExpect(status().isForbidden());
-    mvc.perform(kakaoLinkCallback(kakao, code).cookie(owner.cookie())).andExpect(status().isOk());
+    mvc.perform(kakaoLinkCallback(kakao, code).cookie(owner.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("LINKED"));
 
     Link duplicate = startKakaoLink(other.cookie());
-    mvc.perform(kakaoLinkCallback(duplicate, Provider.KAKAO.issue(duplicate.nonce(), "same-subject", () -> {}))
-        .cookie(other.cookie())).andExpect(status().isConflict());
+    var switched = mvc.perform(kakaoLinkCallback(duplicate,
+            Provider.KAKAO.issue(duplicate.nonce(), "same-subject", () -> {})).cookie(other.cookie()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("LOGGED_IN"))
+        .andReturn().getResponse().getCookie("guestId");
+    assertThat(switched).isNotNull();
+    mvc.perform(post("/api/v1/guests/me").cookie(switched)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.userId").value(Long.toString(owner.id())));
     assertNoIdentity(other.id());
     mvc.perform(post("/api/v1/guests/me").cookie(other.cookie())).andExpect(status().isOk())
         .andExpect(jsonPath("$.data.socialLinked").value(false))
@@ -571,7 +587,7 @@ class GoogleGuestLinkPostgresIntegrationTest {
     assertThat(issued).isNotNull();
     assertThat(issued.getValue()).isNotEqualTo(owner.cookie().getValue());
     assertThat(jdbc.queryForList("SELECT * FROM guest_session WHERE guest_id = ?", owner.id()))
-        .hasSize(2).containsAll(before);
+        .hasSize(before.size() + 1).containsAll(before);
     mvc.perform(post("/api/v1/guests/me").cookie(issued)).andExpect(status().isOk())
         .andExpect(jsonPath("$.data.guestProfile.nickname").value("카카오 연동 주인"))
         .andExpect(jsonPath("$.data.socialLinked").value(true))

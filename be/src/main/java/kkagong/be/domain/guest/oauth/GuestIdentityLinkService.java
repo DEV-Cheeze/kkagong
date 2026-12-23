@@ -2,6 +2,7 @@ package kkagong.be.domain.guest.oauth;
 
 import jakarta.transaction.Transactional;
 import java.time.Instant;
+import java.util.Optional;
 import kkagong.be.domain.guest.oauth.GuestOidcClient.VerifiedAccount;
 import kkagong.be.domain.guest.repository.GuestIdentityRepository;
 import kkagong.be.domain.guest.repository.GuestRepository;
@@ -20,7 +21,7 @@ class GuestIdentityLinkService {
   private final GuestIdentityRepository identities;
 
   @Transactional
-  public void link(long guestId, long sessionId, VerifiedAccount account) {
+  public Optional<Long> linkOrFindExistingGuest(long guestId, long sessionId, VerifiedAccount account) {
     // 게스트 삭제와 재방문에서 사용하는 순서대로 게스트 행을 먼저 잠근다.
     if (guests.lockGuestForUpdate(guestId).isEmpty()) {
       throw new ErrorException(ErrorCode.UNAUTHORIZED);
@@ -32,11 +33,13 @@ class GuestIdentityLinkService {
       throw new ErrorException(ErrorCode.EXPIRED_TOKEN);
     }
 
-    // 같은 연결의 재요청은 성공으로 응답하고, 다른 게스트나 같은 제공자의 다른 연결은 409로 처리한다.
+    // 미연동이면 현재 게스트에 저장한다. 충돌이 나면 검증된 계정의 실제 소유자를 확인한다.
     String provider = account.provider().name();
-    if (!identities.insertIfAbsent(guestId, provider, account.issuer(), account.subject())
-        && !identities.isLinked(guestId, provider, account.issuer(), account.subject())) {
-      throw new ErrorException(account.provider().linkConflict);
+    if (identities.insertIfAbsent(guestId, provider, account.issuer(), account.subject())) {
+      return Optional.empty();
     }
+    long ownerId = identities.findGuestId(provider, account.issuer(), account.subject())
+        .orElseThrow(() -> new ErrorException(account.provider().linkConflict));
+    return ownerId == guestId ? Optional.empty() : Optional.of(ownerId);
   }
 }
