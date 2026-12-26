@@ -1,6 +1,12 @@
 import * as THREE from './vendor/three.module.min.js';
-import { mergeGeometries } from './vendor/BufferGeometryUtils.js';
-import { cafeTableCenters, ceilingLamps, ceilingRise, counterRailZ, railsX, rearLampMount, room } from './cafe-lighting.js';
+import { addMesh, batch, box, canvasTexture, cylinder, groupAt, lathe, mapped, plane, randomFrom, rod, tagOutlineMeshes } from './scene-mesh.js';
+import { ink, leafTexture } from './cafe-materials.js';
+import { chair } from './furniture/cafe-chair.js';
+import { buildPlant } from './furniture/cafe-potted-plant.js';
+import { buildCounterShelf } from './furniture/cafe-counter-shelf.js';
+import { buildDisplayCase } from './furniture/cafe-display-case.js';
+import { buildCafeSeating } from './cafe-seating.js';
+import { ceilingLamps, ceilingRise, counterRailZ, railsX, rearLampMount, room } from './cafe-lighting.js';
 import { bakeCafeFloorShadow } from './cafe-floor-shadow.js';
 import { cafeRearInterior, cafeRoomInterior, shadeCafeBeam, shadeCafeCeilings, shadeCafeWall, shadeRoomTrim } from './cafe-room-shadows.js';
 import { bakeCounterShadows, counterTop, prepTop } from './counter-lighting.js';
@@ -34,33 +40,7 @@ const roomDepth = frontZ - backZ;
 const roomCenterZ = (frontZ + backZ) / 2;
 const soffitY = 3.455;
 const soffitTrim = .040;
-const unitBox = new THREE.BoxGeometry();
-const yAxis = new THREE.Vector3(0, 1, 0);
-const materials = new Map();
 const ceramicMaterials = new Map();
-const cylinderGeometries = new Map();
-
-function randomFrom(seed) {
-  return () => {
-    seed ^= seed << 13;
-    seed ^= seed >>> 17;
-    seed ^= seed << 5;
-    return (seed >>> 0) / 4294967296;
-  };
-}
-
-function canvasTexture(width, height, draw) {
-  const canvas = Object.assign(document.createElement('canvas'), { width, height });
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  draw(ctx);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.magFilter = THREE.NearestFilter;
-  texture.minFilter = THREE.NearestFilter;
-  texture.generateMipmaps = false;
-  return texture;
-}
 
 export function cafeWindowGlass() {
   const windowTexture = canvasTexture(52, 70, ctx => {
@@ -106,148 +86,10 @@ function counterOak(base, seed) {
   });
 }
 
-function leafTexture(palette) {
-  return canvasTexture(20, 12, ctx => {
-    const profile = [[0,1],[0,2],[1,3],[2,4],[2,4],[3,5],[3,5],[3,5],[4,5],[4,5],[4,4],[4,4],[4,3],[4,3],[4,2],[5,2],[5,1],[5,1],[6,0],[6,0]];
-    for (let x = 0; x < profile.length; x++) {
-      const [top, height] = profile[x];
-      ctx.fillStyle = palette[0];
-      ctx.fillRect(x, top, 1, height + 2);
-      if (height) {
-        ctx.fillStyle = palette[(x * 7 % 13) < 4 ? 2 : 1];
-        ctx.fillRect(x, top + 1, 1, height);
-      }
-      if (height > 2 && x % 3 !== 0) {
-        ctx.fillStyle = palette[2];
-        ctx.fillRect(x, top + 2, 1, 1);
-      }
-    }
-    ctx.fillStyle = palette[0];
-    ctx.fillRect(2, 6, 11, 1);
-    ctx.fillStyle = palette[2];
-    ctx.fillRect(5, 5, 5, 1);
-    ctx.fillRect(9, 6, 7, 1);
-  });
-}
-
-function material(color) {
-  if (typeof color !== 'string') return color;
-  if (!materials.has(color)) materials.set(color, new THREE.MeshLambertMaterial({ color, flatShading: true }));
-  return materials.get(color);
-}
-
 export function ceramicMaterial(color) {
   if (!ceramicMaterials.has(color)) ceramicMaterials.set(color, new THREE.MeshLambertMaterial({ color, flatShading: false }));
   return ceramicMaterials.get(color);
 }
-
-function mapped(map, color = '#ffffff', settings = {}) {
-  return new THREE.MeshLambertMaterial({ map, color, flatShading: true, ...settings });
-}
-
-function addMesh(parent, geometry, color, x, y, z, shadow = true) {
-  const mesh = new THREE.Mesh(geometry, material(color));
-  mesh.position.set(x, y, z);
-  mesh.castShadow = shadow;
-  mesh.receiveShadow = shadow;
-  parent.add(mesh);
-  return mesh;
-}
-
-function box(parent, color, x, y, z, w, h, d, shadow = true) {
-  const mesh = addMesh(parent, unitBox, color, x, y, z, shadow);
-  mesh.scale.set(w, h, d);
-  return mesh;
-}
-
-function cylinder(parent, color, x, y, z, radius, height, sides = 14, bottom = radius, shadow = true) {
-  const key = [radius, bottom, height, sides].join('/');
-  if (!cylinderGeometries.has(key)) {
-    cylinderGeometries.set(key, new THREE.CylinderGeometry(radius, bottom, height, sides, 1));
-  }
-  return addMesh(parent, cylinderGeometries.get(key), color, x, y, z, shadow);
-}
-
-function rod(parent, color, from, to, width, sides = 5, shadow = true) {
-  const a = new THREE.Vector3(...from);
-  const b = new THREE.Vector3(...to);
-  const span = b.clone().sub(a);
-  const center = a.addScaledVector(span, .5);
-  const mesh = cylinder(parent, color, center.x, center.y, center.z, width, 1, sides, width, shadow);
-  mesh.scale.y = span.length();
-  mesh.quaternion.setFromUnitVectors(yAxis, span.normalize());
-  return mesh;
-}
-
-function plane(parent, color, x, y, z, w, h, shadow = false) {
-  const mesh = addMesh(parent, new THREE.PlaneGeometry(w, h), color, x, y, z, shadow);
-  return mesh;
-}
-
-function groupAt(parent, x = 0, y = 0, z = 0, yaw = 0) {
-  const group = new THREE.Group();
-  group.position.set(x, y, z);
-  group.rotation.y = yaw;
-  parent.add(group);
-  return group;
-}
-
-export function tagOutlineMeshes(group, id) {
-  group.traverse(mesh => {
-    if (mesh.isMesh) mesh.userData.outlineId = id;
-  });
-}
-
-// Keep material groups independent so rotating the camera can reveal complete walls.
-function batch(group, outlineItems = []) {
-  const outlineSlots = new Map(outlineItems.map(({ id }, index) => [id, index + 1]));
-  group.updateWorldMatrix(true, true);
-  const parentInverse = group.matrixWorld.clone().invert();
-  const sets = new Map();
-  group.traverse(child => {
-    if (!child.isMesh) return;
-    const key = [child.material.id, child.castShadow, child.receiveShadow, child.renderOrder, child.layers.mask].join('/');
-    if (!sets.has(key)) sets.set(key, {
-      material: child.material, castShadow: child.castShadow, receiveShadow: child.receiveShadow,
-      renderOrder: child.renderOrder, layers: child.layers.mask, geometries: [], slots: []
-    });
-    const geometry = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
-    geometry.applyMatrix4(new THREE.Matrix4().multiplyMatrices(parentInverse, child.matrixWorld));
-    const entry = sets.get(key);
-    entry.geometries.push(geometry);
-    entry.slots.push(outlineSlots.get(child.userData.outlineId) ?? 0);
-  });
-  group.clear();
-  for (const data of sets.values()) {
-    let material = data.material;
-    if (data.slots.some(Boolean)) {
-      // Store the outline slot per vertex so a highlight adds no draw calls.
-      for (const [index, piece] of data.geometries.entries()) {
-        const ids = new Float32Array(piece.getAttribute('position').count).fill(data.slots[index]);
-        piece.setAttribute('outlineSlot', new THREE.BufferAttribute(ids, 1));
-      }
-      material = material.clone();
-      material.userData.outlineSlots = true;
-    }
-    const geometry = mergeGeometries(data.geometries);
-    for (const piece of data.geometries) piece.dispose();
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.castShadow = data.castShadow;
-    mesh.receiveShadow = data.receiveShadow;
-    mesh.renderOrder = data.renderOrder;
-    mesh.layers.mask = data.layers;
-    group.add(mesh);
-  }
-}
-
-const ink = {
-  base: '#8b6b54', lowerBase: '#b08c70', trim: '#b5a086',
-  cream: '#fff2d7', white: '#fff6e3', tableRim: '#a38c73', tableEdge: '#dfcdb1',
-  welt: '#9d866e', metal: '#6d5c4d', metalLight: '#b8a58c', dark: '#40362f',
-  lightWood: '#d7a074', wood: '#b98056', woodDark: '#80563e', woodLight: '#edbc89',
-  seat: '#e7d3b1', seatTan: '#ce9a70',
-  glassFrame: '#7f7968', glassLight: '#d5ccb5'
-};
 
 function buildEntryDoor(front, outer, frame, face) {
   const middle = (door.left + door.right) / 2;
@@ -591,36 +433,6 @@ function buildCeiling(scene) {
   };
 }
 
-function buildPlant(parent, leafMaterials, seed, x, z, size, potColor, heightOffset = 0) {
-  const g = groupAt(parent, x, heightOffset, z);
-  g.scale.setScalar(size);
-  const random = randomFrom(seed);
-  cylinder(g, '#6a5848', 0, .036, 0, .25, .071, 10, .23);
-  cylinder(g, potColor, 0, .201, 0, .272, .292, 10, .187);
-  cylinder(g, potColor, 0, .341, 0, .292, .073, 10, .281);
-  cylinder(g, '#4d3e2d', 0, .381, 0, .263, .017, 10);
-  rod(g, '#546149', [0, .35, 0], [.11, 1.54, .02], .035);
-
-  for (let i = 0; i < 10; i++) {
-    const azimuth = i * 2.399 + random() * .52;
-    const baseY = .51 + i * .103;
-    const reach = .33 + random() * .33 - i * .017;
-    const xTip = Math.cos(azimuth) * reach + .06;
-    const zTip = Math.sin(azimuth) * reach;
-    const yTip = baseY + .22 + random() * .15;
-    rod(g, '#657452', [.04, baseY, 0], [xTip, yTip, zTip], .019);
-    for (let j = 0; j < 3; j++) {
-      const s = .46 + j * .255;
-      const len = .30 + random() * .20;
-      const leafYaw = -azimuth + (j % 2 ? -.71 : .72);
-      const bud = groupAt(g, xTip * s, baseY + (yTip - baseY) * s, zTip * s, leafYaw);
-      bud.rotation.z = -.08 - random() * .28;
-      const leaf = plane(bud, leafMaterials[(i + j) % leafMaterials.length], len * .38, 0, 0, len, len * (.60 + random() * .22), true);
-      leaf.rotation.x = -Math.PI / 2 + (random() - .46) * .88;
-    }
-  }
-}
-
 function cup(parent, x, y, z, { color = '#fff0d4', scale = 1, handle = true, sides = cupSides } = {}) {
   const g = groupAt(parent, x, y, z);
   g.scale.setScalar(scale);
@@ -679,11 +491,6 @@ const glassShine = new THREE.MeshBasicMaterial({
   color: '#fff6e2', transparent: true, opacity: .59, depthWrite: false
 });
 
-function lathe(parent, color, profile, x, y, z, sides = 10, shadow = true) {
-  const points = profile[0]?.isVector2 ? profile : profile.map(([radius, height]) => new THREE.Vector2(radius, height));
-  return addMesh(parent, new THREE.LatheGeometry(points, sides), color, x, y, z, shadow);
-}
-
 function glassCup(parent, x, y, z, radius, height) {
   const glass = groupAt(parent, x, y, z);
   const base = radius * .78;
@@ -729,15 +536,7 @@ function counterShelf(parent) {
   const shelf = groupAt(parent, 0, 0, .22);
   const upper = 2.59;
   const lower = 1.971;
-  for (const y of [lower, upper]) {
-    box(shelf, '#755238', -.93, y - .05, .135, 3.89, .090, .468);
-    box(shelf, '#c7905c', -.93, y - .019, .175, 3.96, .067, .51);
-    box(shelf, '#eec087', -.93, y + .023, .173, 3.973, .032, .517);
-    for (const x of [-2.43, .58]) {
-      box(shelf, '#a17a55', x, y - .155, .022, .082, .225, .131);
-      box(shelf, '#775c43', x, y - .081, .178, .070, .089, .215);
-    }
-  }
+  buildCounterShelf(shelf, lower, upper);
 
   const upperSurface = upper + .040;
   cup(shelf, -2.57, upperSurface, .226, { color: '#f1e6cf', scale: 1.17, sides: displayCupSides });
@@ -1139,51 +938,15 @@ function displayCake(parent, x, y, z, variant) {
   box(slice, '#f3c29c', -.009, .164, .002, .024, .009, .024);
 }
 
-const displayGlass = new THREE.MeshBasicMaterial({
-  color: '#e2ebda', transparent: true, depthWrite: false, opacity: .10, side: THREE.DoubleSide
-});
-const displayGleam = new THREE.MeshBasicMaterial({
-  color: '#fff9dc', transparent: true, depthWrite: false, opacity: .47
-});
-
-function buildDisplayCase(parent, { x, y, z, width, depth, height, shelves }) {
-  const display = groupAt(parent, x, y, z);
-  const halfWidth = width / 2;
-  const halfDepth = depth / 2;
-  box(display, ink.glassFrame, 0, .028, 0, width, .055, depth);
-  box(display, '#eee6cf', 0, .059, 0, width - .037, .022, depth - .024);
-  for (const side of [-1, 1]) {
-    const edgeX = side * (halfWidth - .022);
-    const edgeZ = side * (halfDepth - .022);
-    box(display, ink.glassFrame, edgeX, height / 2, -edgeZ, .046, height, .048);
-    box(display, ink.glassFrame, edgeX, height / 2, edgeZ, .046, height, .048);
-    box(display, '#e0d9c4', edgeX, height / 2, halfDepth - .008, .020, height - .074, .024);
-    box(display, '#c7c5b3', edgeX, height - .020, 0, .046, .048, depth);
-    box(display, '#d9d3be', 0, height - .020, edgeZ, width, .049, .055);
-    plane(display, displayGlass, edgeX, height / 2, 0, depth - .039, height - .072).rotation.y = Math.PI / 2;
-    plane(display, displayGlass, 0, height / 2, edgeZ + side * .009, width - .049, height - .072);
-  }
-  plane(display, displayGlass, 0, height - .025, 0, width - .046, depth - .047).rotation.x = -Math.PI / 2;
-
-  for (const [level, stock] of shelves) {
-    box(display, '#b2ab97', 0, level, 0, width - .052, .025, depth - .062);
-    box(display, '#f0e8d0', 0, level + .004, halfDepth - .027, width - .052, .018, .022);
-    box(display, '#a08b74', 0, level + .019, .012, width - .17, .015, depth - .16);
-    for (const [i, item] of stock.entries()) {
-      const itemX = (i - (stock.length - 1) / 2) * (width - .22) / stock.length;
-      const itemZ = .082 + (i % 3 - 1) * .032;
-      const top = level + .027;
-      if (item === 'tart') displayTart(display, itemX, top, itemZ, i);
-      else if (item === 'cake') displayCake(display, itemX, top, itemZ, i);
-      else if (item === 'drink') displayDrink(display, itemX, top, itemZ, i);
-      else pastry(display, itemX, top, itemZ, item === 'bun' ? 2 : 0, (i % 3 - 1) * .16);
-    }
-  }
-
-  for (const [offset, thickness, length] of [[-.28, .028, .60], [-.21, .014, .52], [.26, .024, .44]]) {
-    const reflection = plane(display, displayGleam, width * offset, height * .53, halfDepth - .005, thickness, height * length);
-    reflection.rotation.z = -.73;
-    reflection.renderOrder = 1;
+function stockDisplayShelf(display, width, level, stock) {
+  for (const [i, item] of stock.entries()) {
+    const itemX = (i - (stock.length - 1) / 2) * (width - .22) / stock.length;
+    const itemZ = .082 + (i % 3 - 1) * .032;
+    const top = level + .027;
+    if (item === 'tart') displayTart(display, itemX, top, itemZ, i);
+    else if (item === 'cake') displayCake(display, itemX, top, itemZ, i);
+    else if (item === 'drink') displayDrink(display, itemX, top, itemZ, i);
+    else pastry(display, itemX, top, itemZ, item === 'bun' ? 2 : 0, (i % 3 - 1) * .16);
   }
 }
 
@@ -1216,14 +979,14 @@ function buildCounter(parent, backWall, leafMaterials) {
       [.394, ['tart', 'cake', 'tart', 'cake', 'cake', 'tart', 'cake']],
       [.714, ['drink', 'drink', 'drink', 'drink', 'drink', 'drink']]
     ]
-  });
+  }, stockDisplayShelf);
   buildDisplayCase(stack, {
     x: -.086, y: lowerHeight, z: -.065, width: 1.56, depth: .61, height: .60,
     shelves: [
       [.074, ['croissant', 'tart', 'bun', 'cake', 'tart']],
       [.309, ['croissant', 'cake', 'drink', 'tart', 'drink']]
     ]
-  });
+  }, stockDisplayShelf);
 
   const goods = groupAt(g);
   const espresso = groupAt(goods, 1.58, 1.19, -4.83);
@@ -1267,152 +1030,6 @@ function buildCounter(parent, backWall, leafMaterials) {
   return { speaker, menuBoard, shadows };
 }
 
-function bench(parent, id, name, x, z, length) {
-  const g = groupAt(parent, x, 0, z);
-  box(g, ink.woodDark, 0, .047, 0, .75, .092, length);
-  box(g, ink.wood, 0, .251, 0, .79, .414, length);
-  const cushions = Math.max(1, Math.round(length / .8));
-  const seats = [];
-  const facing = -Math.sign(x) * Math.PI / 2;
-  const inward = -Math.sign(x) * .045;
-  for (let i = 0; i < cushions; i++) {
-    const offset = (i + .5) * length / cushions - length / 2;
-    const section = groupAt(g, 0, 0, offset);
-    const seatId = id + '-' + (i + 1);
-    box(section, i % 2 ? '#cc986c' : '#d4a178', 0, .256, 0, .807, .395, length / cushions - .025);
-    box(section, '#aa805e', 0, .474, 0, .821, .080, length / cushions - .018);
-    box(section, '#eadcc4', 0, .524, 0, .830, .089, length / cushions - .027);
-    box(section, '#f5ead7', 0, .569, 0, .786, .027, length / cushions - .064);
-    tagOutlineMeshes(section, seatId);
-    seats.push({
-      id: seatId, name: cushions === 1 ? name : name + ' ' + (i + 1),
-      x: x + inward, z: z + offset, heading: facing,
-      height: .58, kind: 'bench'
-    });
-  }
-  return seats;
-}
-
-function table(parent, x, z, radius, depth) {
-  const g = groupAt(parent, x, 0, z);
-  const topY = .943;
-  const topThickness = depth ? .020 : .024;
-  if (!depth) {
-    cylinder(g, ink.metal, 0, .056, 0, .30, .070, 32);
-    cylinder(g, '#a99479', 0, .109, 0, .265, .044, 32, .299);
-    cylinder(g, ink.metal, 0, .474, 0, .053, .78, 16);
-    cylinder(g, ink.metalLight, -.026, .467, .026, .019, .72, 5);
-    const top = groupAt(g);
-    // Keep the tabletop circular after the cafe's interior is scaled along x.
-    top.scale.z = room.widthScale;
-    const sides = 72;
-    const lowerSeam = [radius + .006, .881];
-    const upperSeam = [radius - .007, .948];
-    const surfaceY = topY + topThickness / 2;
-    lathe(top, ink.tableRim, [
-      [0, .8395], [radius * .955, .8395], [radius - .016, .853], lowerSeam
-    ], 0, 0, 0, sides);
-    lathe(top, ink.tableEdge, [
-      lowerSeam, [radius + .013, .901], [radius + .011, .923], [radius + .004, .937], upperSeam
-    ], 0, 0, 0, sides);
-    lathe(top, ink.white, [
-      upperSeam, [radius - .023, surfaceY], [0, surfaceY]
-    ], 0, 0, 0, sides);
-  } else {
-    for (const signX of [-1, 1]) for (const signZ of [-1, 1]) {
-      const endX = signX * (radius / 2 - .109);
-      const endZ = signZ * (depth / 2 - .139);
-      rod(g, ink.metal, [endX * 1.09, .025, endZ * 1.06], [endX, .88, endZ], .038);
-      rod(g, ink.metalLight, [endX * 1.09 + .018, .045, endZ * 1.06], [endX + .017, .85, endZ], .014);
-    }
-    box(g, ink.tableRim, 0, .876, 0, radius, .063, depth);
-    box(g, ink.tableEdge, 0, .918, 0, radius + .026, .041, depth + .021);
-    box(g, ink.white, 0, topY, 0, radius - .012, topThickness, depth - .014);
-  }
-  const diameter = 2 * (radius - .023) * room.widthScale;
-  const surfaceSize = depth ? [(radius - .012) * room.widthScale, depth - .014] : [diameter, diameter];
-  return { x: x * room.widthScale, y: topY + topThickness / 2, z, radius: depth ? radius / 2 : radius * room.widthScale, depth, surfaceSize };
-}
-
-function chair(parent, seat, tan) {
-  const g = groupAt(parent, seat.x, 0, seat.z, seat.heading);
-  for (const x of [-1, 1]) {
-    rod(g, ink.metal, [x * .276, .016, .249], [x * .231, .56, .201], .030);
-    rod(g, ink.metalLight, [x * .276 + .014, .039, .256], [x * .231 + .013, .547, .208], .010);
-    rod(g, ink.metal, [x * .258, .023, -.264], [x * .246, 1.05, -.249], .030);
-    rod(g, ink.metalLight, [x * .258 + .014, .037, -.251], [x * .246 + .013, 1.05, -.239], .010);
-    rod(g, ink.metal, [x * .258, .296, -.263], [x * .258, .317, .227], .017);
-  }
-  const rim = cylinder(g, ink.welt, 0, .508, 0, .316, .055, 14);
-  rim.scale.z = .932;
-  const cushion = cylinder(g, tan ? ink.seatTan : ink.seat, 0, .550, 0, .314, .057, 14, .316);
-  cushion.scale.z = .932;
-  const face = cylinder(g, tan ? '#d8a478' : '#f2e2c4', 0, .582, 0, .297, .012, 14);
-  face.scale.z = .925;
-  // The bent oak back is traced as a continuous curved solid.
-  const shape = new THREE.Shape();
-  const points = [];
-  for (let i = 0; i <= 10; i++) {
-    const u = i / 5 - 1;
-    points.push([u * .36, .360 - u * u * .156]);
-  }
-  shape.moveTo(points[0][0], points[0][1] + .041);
-  for (const [x, z] of points.slice(1)) shape.lineTo(x, z + .041);
-  for (const [x, z] of [...points].reverse()) shape.lineTo(x, z - .038);
-  shape.closePath();
-  for (const [y, height, color] of [[.975, .040, ink.woodDark], [1.015, .095, ink.wood], [1.11, .030, ink.woodLight]]) {
-    const board = addMesh(g, new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false }), color, 0, y, 0);
-    board.rotation.x = -Math.PI / 2;
-  }
-  tagOutlineMeshes(g, seat.id);
-}
-
-function furniture(parent, leafMaterials) {
-  const seats = [];
-  const east = -Math.PI / 2;
-  const west = Math.PI / 2;
-
-  const benchEntries = [
-    ['window', 'window-bench', '창가 벤치', -4.20, 3.06, 2.57],
-    ['wall', 'lower-bench', '왼쪽 테이블 벤치', -4.20, -.60, .86],
-    ['long', 'counter-bench', '카운터 옆 벤치', 4.20, -2.35, 2.66],
-    ['right', 'right-bench', '오른쪽 벽 벤치', 4.20, 2.54, 1.96]
-  ];
-
-  const tabletops = new Map();
-  for (const conf of [
-    { id: 'window', radius: .73, chairs: [['window-a', '창가 A', -2.75, 1.86, -.19], ['window-b', '창가 B', -2.96, 4.02, Math.PI]] },
-    { id: 'wall', radius: .70, chairs: [['wall-a', '왼쪽 벽 A', -1.99, -.71, east]] },
-    { id: 'counter', radius: .58, chairs: [['counter-a', '카운터 앞 A', -3.42, -3.63, 0], ['counter-b', '카운터 앞 B', -3.42, -1.86, Math.PI]] },
-    { id: 'long', radius: 1.27, depth: 1.93, chairs: [['long-a', '긴 테이블 A', 2.03, -2.66, west], ['long-b', '긴 테이블 B', 2.03, -1.78, west]] },
-    { id: 'right', radius: .76, chairs: [['right-a', '오른쪽 벽 A', 2.01, 1.99, west], ['right-b', '오른쪽 벽 B', 3.05, 3.10, Math.PI]] },
-    { id: 'entry', radius: .55, chairs: [['entry-a', '입구 A', -1.00, 5.10, west], ['entry-b', '입구 B', .74, 5.10, east]] }
-  ]) {
-    const [x, z] = cafeTableCenters[conf.id];
-    const tabletop = table(parent, x, z, conf.radius, conf.depth);
-    tabletops.set(conf.id, tabletop);
-    for (const [id, name, x, z, heading] of conf.chairs) {
-      const seat = { id, name, x, z, heading, height: .58, kind: 'chair', tabletop };
-      seats.push(seat);
-      chair(parent, seat, (seats.length % 4) < 2);
-    }
-  }
-  for (const [tableId, ...entry] of benchEntries) {
-    for (const seat of bench(parent, ...entry)) seats.push({ ...seat, tabletop: tabletops.get(tableId) });
-  }
-
-  for (const [seed, x, z, size, pot] of [
-    [251, -4.10, 5.08, 1.14, '#a18973'],
-    [842, -4.10, 1.31, .85, '#99836e'],
-    [486, 4.06, .08, 1.21, '#9a8570'],
-    [951, 4.09, -3.94, .91, '#987b60'],
-    [246, 4.10, 4.89, .95, '#a18e77']
-  ]) {
-    buildPlant(parent, leafMaterials, seed, x, z, size, pot);
-  }
-  return seats;
-}
-
 export function createCafeMap(scene) {
   const interior = groupAt(scene);
   interior.scale.x = room.widthScale;
@@ -1426,7 +1043,7 @@ export function createCafeMap(scene) {
   ].map(colors => mapped(leafTexture(colors), '#ffffff', { alphaTest: .5, side: THREE.DoubleSide }));
   const { speaker, menuBoard, shadows } = buildCounter(furnishings, walls.back.full, leafMaterials);
   interior.cafeCounterShadows = shadows;
-  const seats = furniture(furnishings, leafMaterials).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
+  const seats = buildCafeSeating(furnishings, leafMaterials).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
   interior.roomFloorShadow = bakeCafeFloorShadow(furnishings, Object.values(walls).map(wall => wall.full));
   batch(furnishings, [...seats, menuBoard]);
   for (const { full, cut } of Object.values(walls)) {
@@ -1452,4 +1069,4 @@ export function createCafeMap(scene) {
   };
 }
 
-export { addMesh, batch, box, buildPlant, canvasTexture, chair, cup, cupHandle, cylinder, displayCake, groupAt, lathe, leafTexture, mapped, plane, randomFrom, rod };
+export { addMesh, batch, box, buildPlant, canvasTexture, chair, cup, cupHandle, cylinder, displayCake, groupAt, lathe, leafTexture, mapped, plane, randomFrom, rod, tagOutlineMeshes };
