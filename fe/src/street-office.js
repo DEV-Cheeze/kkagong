@@ -1,26 +1,8 @@
-import { box, cylinder, groupAt } from './cafe-map.js';
+import { box, groupAt } from './scene-mesh.js';
+import { chair } from './furniture/street-office-chair.js';
+import { desk } from './furniture/street-office-desk.js';
+import { fileCabinet } from './furniture/street-office-file-cabinet.js';
 import { surface } from './street-materials.js';
-
-function chair(parent, finish, x, z, yaw) {
-  const seat = groupAt(parent, x, 0, z, yaw);
-  box(seat, finish.hardware, 0, .079, 0, .44, .063, .082, false);
-  box(seat, finish.hardware, 0, .079, 0, .085, .063, .44, false);
-  cylinder(seat, finish.hardware, 0, .273, 0, .045, .32, 6, .045, false);
-  box(seat, finish.upholstery, 0, .445, 0, .44, .105, .418, false);
-  box(seat, finish.hardware, 0, .565, -.192, .071, .274, .081, false);
-  box(seat, finish.upholstery, 0, .758, -.219, .401, .335, .091, false);
-  box(seat, finish.trim, 0, .897, -.219, .354, .034, .085, false);
-}
-
-function desk(parent, finish, width, depth) {
-  box(parent, finish.wood, 0, .772, 0, width, .054, depth, false);
-  box(parent, finish.trim, 0, .740, 0, width - .033, .022, depth - .025, false);
-  for (const x of [-width / 2 + .115, width / 2 - .115]) {
-    for (const z of [-depth / 2 + .082, depth / 2 - .082]) {
-      box(parent, finish.hardware, x, .374, z, .067, .739, .063, false);
-    }
-  }
-}
 
 function workstation(parent, finish, x, z, yaw, offset) {
   const station = groupAt(parent, x, 0, z, yaw);
@@ -36,15 +18,6 @@ function workstation(parent, finish, x, z, yaw, offset) {
   box(station, finish.trim, offset + .245, .810, -.151, .066, .022, .082, false);
   box(station, finish.paper, -offset - .195, .808, .115, .185, .020, .239, false);
   chair(station, finish, offset + .105, -.57, 0);
-}
-
-function fileCabinet(parent, finish, x, z, yaw) {
-  const cabinet = groupAt(parent, x, 0, z, yaw);
-  box(cabinet, finish.hardware, 0, .609, 0, .64, 1.212, .395, false);
-  for (const y of [.232, .606, .981]) {
-    box(cabinet, finish.trim, 0, y, -.207, .585, .34, .034, false);
-    box(cabinet, finish.hardware, 0, y + .085, -.232, .170, .034, .034, false);
-  }
 }
 
 export function buildOfficeInterior(building, lights, depth) {

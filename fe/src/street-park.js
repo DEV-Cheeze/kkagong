@@ -1,6 +1,7 @@
 import { box, canvasTexture, groupAt, mapped, randomFrom, rod } from './cafe-map.js';
 import { floorPaving, paving, polygonOnFloor } from './street-materials.js';
-import { bicycle, entranceBench, parkingSite } from './street-parking.js';
+import { bicycle, parkingSite } from './street-parking.js';
+import { entranceBench } from './furniture/street-entrance-bench.js';
 
 const front = 18.88;
 const parkEntrance = parkingSite.canopyEnd + 1.92;

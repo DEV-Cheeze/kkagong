@@ -1,3 +1,4 @@
+import { entranceBench } from './furniture/street-entrance-bench.js';
 import * as THREE from './vendor/three.module.min.js';
 import { addMesh, box, canvasTexture, cylinder, groupAt, mapped, plane, rod } from './cafe-map.js';
 import { face, paving, reflectedGlass, surface, textPanel, tintGlass, translucentGlass } from './street-materials.js';
@@ -190,16 +191,6 @@ export function bicycle(parent, x, z, rotation, color) {
   rod(g, '#41392f', [.26,.71,-.13], [.26,.71,.13], .025, 5, false);
 }
 
-export function entranceBench(parent, x, z, yaw) {
-  const seat = groupAt(parent, x, .122, z, yaw);
-  for (const leg of [-.58,.58]) {
-    rod(seat,'#66584c',[leg,.015,-.16],[leg,.43,-.13],.033,5,false);
-    rod(seat,'#66584c',[leg,.015,.18],[leg,.83,.23],.035,5,false);
-  }
-  for (let board=0;board<4;board++) box(seat, board%2 ? '#be8857' : '#d2a26d', 0, .423, -.15+board*.094, 1.39, .060, .086, false);
-  for (let board=0;board<3;board++) box(seat, board%2 ? '#ba8558' : '#cc9b68', 0, .549+board*.091, .183+board*.021, 1.39, .079, .039, false);
-}
-
 function parkingLobby(town, lamps, recessedGlass, walk, ceiling) {
   const glass = translucentGlass(recessedGlass, .20);
   const entryWall = groupAt(town, 0, 0, 19.965);
@@ -386,3 +377,5 @@ export function parkingArcade(town, lamps, plants, { walk, brick, glass }) {
   surface(town, walk, 17.27, .122, 17.73, 8.89, 2.52);
   return lobbyLights;
 }
+
+export { entranceBench };
