@@ -1060,6 +1060,58 @@ class RoomStompIntegrationTest {
   }
 
   @Test
+  void deliversCheerNotesOnlyToTheIntendedGuestInTheSameCafe() throws Exception {
+    GuestSession sender = signUp("CheerSender");
+    GuestSession recipient = signUp("NoteReceiver");
+    GuestSession outsider = signUp("Outsider");
+    RoomConnection senderTab = joinRoom(sender);
+    RoomConnection recipientTab = joinRoom(recipient);
+    RoomParticipant senderSeat = roomManager.findParticipation(sender.guestId()).orElseThrow();
+    RoomParticipant recipientSeat = roomManager.findParticipation(recipient.guestId()).orElseThrow();
+    assertThat(recipientSeat.roomId()).isEqualTo(senderSeat.roomId());
+
+    JsonFrames senderInbox = new JsonFrames();
+    JsonFrames recipientInbox = new JsonFrames();
+    senderTab.session.subscribe("/user/queue/cheer-notes", senderInbox);
+    recipientTab.session.subscribe("/user/queue/cheer-notes", recipientInbox);
+    awaitSubscriptionProbe(senderTab.session);
+    awaitSubscriptionProbe(recipientTab.session);
+
+    Room otherRoom = roomManager.generateRoom();
+    UUID otherParticipation = UUID.randomUUID();
+    roomManager.addParticipation(new RoomParticipant(otherParticipation, outsider.guestId(),
+        otherRoom.getRoomId(), 0, NOW));
+    StompSession outsiderTab = openSession(outsider);
+    JsonFrames outsiderInbox = new JsonFrames();
+    outsiderTab.subscribe("/user/queue/cheer-notes", outsiderInbox);
+    awaitSubscriptionProbe(outsiderTab);
+
+    String url = ROOM_MEMBERSHIP_URL + "/cheer-notes";
+    String request = """
+        {"participationId":"%s","recipientId":"%s","messageId":"cheer","paperId":"toast"}
+        """.formatted(senderSeat.participationId(), recipientSeat.participationId());
+    assertThat(send("POST", url, request, null).statusCode()).isEqualTo(401);
+    assertThat(send("POST", url, request.replace("toast", "unknown"), sender).statusCode())
+        .isEqualTo(400);
+    assertThat(send("POST", url, request.replace(recipientSeat.participationId().toString(),
+        otherParticipation.toString()), sender).statusCode()).isEqualTo(409);
+    assertThat(send("POST", url, request.replace(recipientSeat.participationId().toString(),
+        senderSeat.participationId().toString()), sender).statusCode()).isEqualTo(400);
+
+    assertNoContent(send("POST", url, request, sender));
+    JsonNode event = recipientInbox.next("Received cheer note");
+    assertThat(event.path("type").asString()).isEqualTo("CAFE_CHEER_NOTE");
+    JsonNode note = event.path("data");
+    assertThat(note.path("sender").asString()).isEqualTo("CheerSender");
+    assertThat(note.path("sentAt").asString()).isEqualTo(NOW.toString());
+    assertThat(note.path("recipientId").asString()).isEqualTo(recipientSeat.participationId().toString());
+    assertThat(note.path("messageId").asString()).isEqualTo("cheer");
+    assertThat(note.path("paperId").asString()).isEqualTo("toast");
+    assertThat(senderInbox.messages.poll(200, MILLISECONDS)).isNull();
+    assertThat(outsiderInbox.messages.poll(200, MILLISECONDS)).isNull();
+  }
+
+  @Test
   void givesBothConcurrentTabsTheSameSeatAndParticipation() throws Exception {
     GuestSession guest = signUp("동시입장게스트");
     RoomConnection firstTab = connect(guest);
