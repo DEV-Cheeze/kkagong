@@ -6,11 +6,19 @@ import { radialGlow } from './pixel-glow.js';
 const day = 1440;
 const weatherLead = { clear: 0, cloud: 7, rain: 13, storm: 19 };
 const latestOpening = 30;
-export function buildingLightLevel(id, look, kind = 'building') {
-  const { nightDate, nightMinute, sunrise, sunset } = look.clock;
+const occupiedOfficeFloors = [0, 2, 5];
+const softWhite = '#fffaf2';
+const softWhiteScatter = [1, .98, .95];
+
+function circuitRandom(id, nightDate) {
   let seed = 218431 * nightDate | 0;
   for (const letter of id) seed = Math.imul(seed ^ letter.charCodeAt(0), 16777619);
-  const random = randomFrom(seed | 1);
+  return randomFrom(seed | 1);
+}
+
+export function buildingLightLevel(id, look, kind = 'building') {
+  const { nightDate, nightMinute, sunrise, sunset } = look.clock;
+  const random = circuitRandom(id, nightDate);
   if (kind === 'skyline') {
     const opening = sunset - 24 + random() * 94 - weatherLead[look.weather];
     const closing = day + 150 + random() * (sunrise + 8 - 150);
@@ -28,29 +36,35 @@ export function buildingLightLevel(id, look, kind = 'building') {
 
 function illuminatedPane(colors) {
   return canvasTexture(32, 32, ctx => {
-    const [shade, curtain, lit, lintel, bounce] = colors;
-    ctx.fillStyle = shade;
+    const [ceiling, wall, floor, trim] = colors;
+    const light = ctx.createLinearGradient(0, 0, 0, 32);
+    light.addColorStop(0, ceiling);
+    light.addColorStop(.30, wall);
+    light.addColorStop(.74, wall);
+    light.addColorStop(1, floor);
+    ctx.fillStyle = light;
     ctx.fillRect(0, 0, 32, 32);
-    ctx.fillStyle = lit;
-    ctx.fillRect(7, 3, 23, 25);
-    ctx.fillStyle = bounce;
-    ctx.fillRect(8, 8, 21, 14);
-    ctx.fillStyle = lintel;
-    ctx.fillRect(10, 4, 16, 2);
-    ctx.fillStyle = curtain;
-    ctx.fillRect(1, 3, 7, 26);
-    ctx.fillRect(28, 10, 2, 19);
-    ctx.fillStyle = lit;
-    ctx.fillRect(6, 8, 2, 20);
-    ctx.fillRect(9, 23, 18, 3);
+    ctx.fillStyle = trim;
+    ctx.globalAlpha = .24;
+    ctx.fillRect(0, 0, 32, 2);
+    ctx.fillRect(0, 29, 32, 3);
+    for (const edge of [0, 30]) ctx.fillRect(edge, 2, 2, 27);
+    ctx.globalAlpha = .15;
+    ctx.fillRect(3, 23, 7, 6);
+    ctx.fillRect(22, 25, 7, 4);
   });
 }
 
 export function createStreetLamps() {
   const amber = radialGlow(96, [255, 232, 190], [238, 179, 118], 1.24);
   const roadGlow = radialGlow(96, [247, 217, 159], [221, 171, 108], 1.16);
-  const litWindow = illuminatedPane(['#bd9059','#d2a471','#e7ba7d','#f9d8a8','#f3cf98']);
-  const cool = illuminatedPane(['#829d9b','#9db4ab','#c2d1bc','#e1e4c9','#d5dbbf']);
+  const whiteHalo = radialGlow(96, [255, 255, 255], [218, 218, 218], 1.24);
+  const whiteSpill = radialGlow(96, [247, 247, 247], [202, 202, 202], 1.16);
+  const windowLooks = {
+    warm: { map: illuminatedPane(['#ead0a8', '#d7ab76', '#ac8053', '#6e513c']), tint: [1, .79, .57], opacity: .80 },
+    cool: { map: illuminatedPane(['#d5e4e3', '#b3c5bc', '#889e99', '#4d6464']), tint: [.72, .85, 1], opacity: .77 },
+    white: { map: illuminatedPane(['#f7f7f7', '#e1e1e1', '#bababa', '#838383']), tint: softWhiteScatter, opacity: .88 }
+  };
   const lobbyWash = canvasTexture(2, 32, ctx => {
     const light = ctx.createLinearGradient(0, 0, 0, 32);
     light.addColorStop(0, '#ffedcf');
@@ -61,27 +75,31 @@ export function createStreetLamps() {
   });
   const materials = new Set();
   const circuits = new Map();
+  const volumes = [];
   const roomAmbient = new THREE.Color();
 
-  function emitter(color, map = null) {
+  function emitter(color, map = null, bloom = 0) {
     const material = tintGlass(color, 0);
     material.map = map;
     material.toneMapped = false;
+    if (bloom) material.userData.streetEmission = bloom;
     materials.add(material);
     return material;
   }
 
-  function circuit(id, kind = 'building') {
+  function volume(parent, emitter, x, y, z, radius, color, strength, opening = null) {
+    volumes.push({ parent, emitter, center: new THREE.Vector3(x, y, z), radius, color, strength, opening });
+  }
+
+  function circuit(id, kind = 'building', { floor = null, white = false } = {}) {
     if (circuits.has(id)) return circuits.get(id).fixtures;
-    const bulb = emitter(kind === 'office' ? '#fff4dc' : '#ffe6b9');
-    const halo = emitter('#ffffff', amber);
-    const spill = emitter('#ffffff', roadGlow);
-    const glass = emitter('#ffffff', litWindow);
-    const coldGlass = emitter('#ffffff', cool);
-    const windowGlow = emitter('#ffffff', amber);
+    const bulb = emitter(white ? softWhite : kind === 'office' ? '#fff4dc' : '#ffe6b9', null, .72);
+    const halo = emitter(white ? softWhite : '#ffffff', white ? whiteHalo : amber);
+    const spill = emitter(white ? softWhite : '#ffffff', white ? whiteSpill : roadGlow);
+    const windows = new Map();
     const wallLight = kind === 'lobby' ? emitter('#ffffff', lobbyWash) : null;
     const interiorSurfaces = new Map();
-    const powers = [[bulb,.81], [halo,.24], [spill,.25]];
+    const powers = [[bulb,.81], [halo,.18], [spill,.25]];
     if (wallLight) powers.push([wallLight,.76]);
 
     function pool(parent, x, y, z, w, d) {
@@ -100,6 +118,7 @@ export function createStreetLamps() {
         reflected.renderOrder = 5;
         const spread = wallLight ? .63 : 1;
         pool(parent, x, ground, z, 7.15 * power * spread, 6.18 * power * spread);
+        if (kind === 'entry' || kind === 'lobby') volume(parent, bulb, x, y - .49, z - .42, .94, white ? softWhiteScatter : [1, .77, .52], .12 * power);
       },
       officeStrip(parent, x, y, z, ground) {
         box(parent, fixtures.interiorSurface('#bfc4b7'), x, y + .020, z, 1.19, .050, .167, false);
@@ -114,9 +133,19 @@ export function createStreetLamps() {
         face(parent, bulb, x, y, z - .036, .080, .139).renderOrder = 6;
         pool(parent, x, ground, z - .62, 5.82, 5.08);
       },
-      window(parent, x, y, z, w, h, cold = false, glow = true) {
-        if (glow) face(parent, windowGlow, x, y - .07 * h, z + .002, w * 2.20, h * 2.42).renderOrder = 5;
-        face(parent, cold ? coldGlass : glass, x, y, z - .005, w * .96, h * .95).renderOrder = 6;
+      window(parent, x, y, z, w, h, cold = false) {
+        const look = windowLooks[white ? 'white' : cold ? 'cool' : 'warm'];
+        if (!windows.has(look)) {
+          const material = emitter(white ? softWhite : '#ffffff', look.map, .36);
+          material.userData.streetGlass = 'lit';
+          windows.set(look, material);
+        }
+        const light = windows.get(look);
+        face(parent, light, x, y, z - .006, w, h).renderOrder = 6;
+        if (w * h >= .52) {
+          const radius = THREE.MathUtils.clamp(Math.sqrt(w * h) * .85, .66, 1.80);
+          volume(parent, light, x, y, z - radius * .45, radius, look.tint, .34, { width: w, height: h });
+        }
       },
       interiorSurface(shade) {
         if (!interiorSurfaces.has(shade)) {
@@ -131,9 +160,10 @@ export function createStreetLamps() {
       },
       sign(parent, letters, x, y, z, w, h) {
         for (const offset of [-.23, .23]) face(parent, halo, x + w * offset, y, z - .003, w * .85, h * 2.9).renderOrder = 5;
-        const litLetters = emitter('#ffe9bf', letters);
+        const litLetters = emitter('#ffe9bf', letters, 1);
         powers.push([litLetters,.97]);
         face(parent, litLetters, x, y, z - .008, w, h).renderOrder = 6;
+        volume(parent, litLetters, x, y - .16, z - .85, Math.min(1.95, w * .46), [1, .80, .60], .075);
       },
       pole(parent, x, z, yaw = 0) {
         const pole = groupAt(parent, x, .095, z, yaw);
@@ -145,17 +175,28 @@ export function createStreetLamps() {
         face(pole, bulb, .235, 3.491, -.821, .170, .053).renderOrder = 6;
         face(pole, halo, .235, 3.36, -.824, 2.52, 2.36).renderOrder = 5;
         pool(pole, .17, .033, -.99, 7.42, 6.62);
+        volume(pole, bulb, .235, 2.56, -.91, 1.42, [1, .75, .47], .14);
       }
     };
-    circuits.set(id, { kind, fixtures, glass, coldGlass, windowGlow, interiorSurfaces, powers });
+    circuits.set(id, { kind, floor, fixtures, windows, interiorSurfaces, powers });
     return fixtures;
   }
 
   return {
     materials,
     circuit,
+    locateVolumes() {
+      return volumes.map(({ parent, opening, ...light }) => {
+        const center = parent.localToWorld(light.center);
+        if (!opening) return { ...light, center };
+        const matrix = parent.matrixWorld;
+        const outward = new THREE.Vector3(0, 0, -1).transformDirection(matrix);
+        const scale = new THREE.Vector3().setFromMatrixScale(matrix);
+        return { ...light, center, outward, halfWidth: opening.width * scale.x / 2, halfHeight: opening.height * scale.y / 2 };
+      });
+    },
     setLook(look) {
-      const { sunrise, sunset } = look.clock;
+      const { nightDate, sunrise, sunset } = look.clock;
       const cloudyDay = look.weather === 'cloud' && look.minutes >= sunrise && look.minutes < sunset + latestOpening;
       const wet = look.weather === 'rain' || look.weather === 'storm';
       const [red, green, blue] = look.exterior;
@@ -163,21 +204,26 @@ export function createStreetLamps() {
       const dimWindows = Number(cloudyDay || wet && outdoorBrightness < .83);
       const dimStreets = Number(wet && outdoorBrightness < .74);
       const night = Number(look.streetLights >= .5);
+      const officeOffset = Math.floor(circuitRandom('right-office-occupancy', nightDate)() * 7);
       roomAmbient.setRGB(red ** 2.15 * .39, green ** 2.15 * .39, blue ** 2.15 * .39);
-      for (const [id, { kind, powers, glass, coldGlass, windowGlow, interiorSurfaces }] of circuits) {
+      let lit = false;
+      for (const [id, { kind, floor, powers, windows, interiorSurfaces }] of circuits) {
         const scheduled = kind === 'street' || kind === 'sign' ? night : buildingLightLevel(id, look, kind);
-        const windowLevel = scheduled || dimWindows;
+        const occupied = floor !== null ? occupiedOfficeFloors.includes((floor + officeOffset) % 7)
+          : kind !== 'building' || !windows.size || circuitRandom(id + '-occupancy', nightDate)() < .64;
+        const weatherLight = dimWindows && (kind !== 'building' || circuitRandom(id + '-weather', nightDate)() < .66);
+        const windowLevel = occupied && (scheduled || weatherLight);
         const room = kind === 'lobby' || kind === 'office';
-        const fixtureLevel = room ? windowLevel : kind === 'sign' ? scheduled : scheduled || dimStreets;
+        const fixtureLevel = room ? windowLevel : scheduled || dimStreets;
+        lit ||= Boolean(windowLevel || fixtureLevel);
         for (const [material, power] of powers) material.opacity = power * fixtureLevel;
-        glass.opacity = .88 * windowLevel;
-        coldGlass.opacity = .87 * windowLevel;
-        windowGlow.opacity = .21 * windowLevel;
+        for (const [look, glass] of windows) glass.opacity = look.opacity * windowLevel;
         for (const { material, color } of interiorSurfaces.values()) {
           material.color.copy(color);
           if (!windowLevel) material.color.multiply(roomAmbient);
         }
       }
+      return lit;
     }
   };
 }

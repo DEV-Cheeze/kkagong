@@ -1,7 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { addMesh, batch, box, canvasTexture, cylinder, groupAt, plane, randomFrom, rod, room, storefrontOpenings } from './cafe-map.js';
 import { createOutdoorWeather, createStreetRain, createStreetSky, lightningLocation } from './street-weather.js';
-import { paving, roadMaterial, surface, face, polygonOnFloor, floorPaving, reflectedGlass, tintGlass, textPanel } from './street-materials.js';
+import { applyStreetFacadeMaterials, paving, roadMaterial, surface, face, polygonOnFloor, floorPaving, reflectedGlass, tintGlass, textPanel } from './street-materials.js';
 import { radialGlow } from './pixel-glow.js';
 import { streetPlants } from './street-foliage.js';
 import { createStreetLamps } from './street-lights.js';
@@ -11,6 +11,9 @@ import { bicycle, createParkingVisitors, parkingArcade, parkingSite } from './st
 import { buildParkingPark } from './street-park.js';
 import { buildParkBuildings } from './street-park-buildings.js';
 import { createStreetSunlight } from './street-sunlight.js';
+import { asphaltLevel, streetReflectionLayer } from './street-reflection.js';
+import { captureStaticDraws } from './static-draw-ranges.js';
+import { buildStreetPuddles } from './street-puddles.js';
 
 const windowZ = room.frontZ;
 const roadNear = 10.56;
@@ -104,8 +107,8 @@ function junctionSpeedBump(town) {
   }
 }
 
-function curbAndRoad(town, puddles, tile, wet) {
-  const asphalt = surface(town, roadMaterial(), 0, -.052, 41.0, 124, 70);
+function curbAndRoad(town, tile) {
+  const asphalt = surface(town, roadMaterial(), 0, asphaltLevel, 41.0, 124, 70);
   const uv = asphalt.geometry.getAttribute('uv');
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 13, uv.getY(i) * 7.35);
   const tar = tintGlass('#33312e', .24);
@@ -164,12 +167,6 @@ function curbAndRoad(town, puddles, tile, wet) {
     cylinder(town, '#514b44', x, -.030, z, size, .020, 14, size, false);
     cylinder(town, '#7d7164', x, -.018, z, size * .83, .007, 14, size * .83, false);
     for (let i = -2; i <= 2; i++) box(town, '#685e54', x + i * size * .22, -.010, z, size * .068, .004, size * (1.48 - .21 * Math.abs(i)), false);
-  }
-  for (const [x, z, rx, rz] of puddleLocations) {
-    const water = cylinder(puddles, wet.water, x, -.029, z, 1, .009, 11, 1, false);
-    water.scale.set(rx, 1, rz);
-    water.renderOrder = 8;
-    surface(puddles, wet.sheen, x + .10, -.019, z - .035, rx * 1.12, rz * .085).renderOrder = 9;
   }
 }
 
@@ -231,7 +228,9 @@ function utilityDetails(town) {
   }
 }
 
-function townGeometry(scene) {
+const yieldToBrowser = () => globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+
+async function townGeometry(scene) {
   const town = groupAt(scene);
   const puddles = groupAt(scene);
   const lamps = createStreetLamps();
@@ -245,16 +244,21 @@ function townGeometry(scene) {
     reflectedGlass(211, ['#5d7784','#89a8b6','#536975','#637f86','#b7d1d2']),
     reflectedGlass(772, ['#546a77','#7fa2b4','#53656a','#687f87','#b1cbd5'])
   ];
-  const wet = { water: tintGlass('#859ba3', .43), sheen: tintGlass('#c1ced0', .29) };
+  const water = buildStreetPuddles(puddles, puddleLocations);
   const materials = { stone, walk, brick, cafeBrick, glass };
-  curbAndRoad(town, puddles, walk, wet);
+  curbAndRoad(town, walk);
+  const firstFacade = town.children.length;
+  await yieldToBrowser();
   const lobbyLights = parkingArcade(town, lamps, plants, materials);
   buildParkingPark(town, lamps, plants);
+  await yieldToBrowser();
   buildParkBuildings(town, lamps, glass);
   courtyardOffices(town, lamps, plants, materials);
+  await yieldToBrowser();
   cafeFacade(town, lamps, plants, materials);
   surroundingBlocks(town, lamps, plants, materials);
   buildFrontAlley(town, lamps, plants, materials);
+  applyStreetFacadeMaterials(town.children.slice(firstFacade));
 
   for (const [x,z,size,seed] of [[4.05,17.26,.81,831],[5.27,16.58,.94,221],[8.02,16.61,1.13,663],[11.03,16.65,1.01,982],[16.52,17.04,.85,53]]) {
     planter(town, plants, x, .12, z, size, seed);
@@ -273,6 +277,8 @@ function townGeometry(scene) {
     plants.tree(town, x, .105, z, h, seed);
   }
   utilityDetails(town);
+  const volumes = lamps.locateVolumes();
+  await yieldToBrowser();
   batch(town);
   batch(puddles);
   const paint = new Map();
@@ -284,17 +290,28 @@ function townGeometry(scene) {
     }
     mesh.material = paint.get(original).material;
   }
-  return { town, lamps, lobbyLights, puddles, wet, paint: [...paint.values()] };
+  return { town, lamps, lobbyLights, puddles, water, volumes, paint: [...paint.values()] };
 }
 
-export function createStreet(scene, frames, observer, skySeed, cloudField) {
+export async function createStreet(scene, frames, observer, skySeed, cloudField, onShadowReady) {
   const root = groupAt(scene);
-  const { town, lamps, lobbyLights, puddles, wet, paint } = townGeometry(root);
+  root.name = 'cafe-exterior';
+  root.visible = false;
+  const { town, lamps, lobbyLights, puddles, water, volumes, paint } = await townGeometry(root);
   const visitors = createParkingVisitors(root, frames, observer);
-  const daylight = createStreetSunlight(town);
+  const daylight = createStreetSunlight(town, onShadowReady);
   root.streetSunlight = daylight;
+  const sky = createStreetSky(root, skySeed, cloudField, [0, 1.7, windowZ]);
+  root.traverse(object => {
+    if (object.isMesh && object.parent !== puddles && !object.material.userData.streetSurface) {
+      object.layers.enable(streetReflectionLayer);
+    }
+  });
+  root.staticDraws = captureStaticDraws([town]);
+  const optics = { volumes, staticDraws: root.staticDraws, exterior: null, wetness: 0, bloom: 0, haze: 0, seconds: 0, revision: 0 };
+  root.streetOptics = optics;
   const weather = createOutdoorWeather({
-    sky: createStreetSky(root, skySeed, cloudField, [0, 1.7, windowZ]),
+    sky,
     makeRain: heavy => createStreetRain(root, { puddles: puddleLocations, frontZ: windowZ, heavy }),
     findStrike: (index, seed) => lightningLocation(index, seed, windowZ)
   });
@@ -305,13 +322,17 @@ export function createStreet(scene, frames, observer, skySeed, cloudField) {
   strikeReflection.visible = false;
   const exposure = new THREE.Color();
   const diffuseDaylight = new THREE.Color('#fbf8f1');
+  const puddleTint = new THREE.Color('#3e4e54');
   const flashedExposure = new THREE.Color();
   const flashTint = new THREE.Color('#eaf0fa');
   let flash = 0;
   let sunlight = 1;
   function paintStreet() {
     flashedExposure.copy(exposure).multiplyScalar(.75 + .25 * sunlight).lerp(flashTint, flash * .27);
-    for (const { material, color } of paint) material.color.copy(color).multiply(flashedExposure);
+    for (const { material, color } of paint) {
+      material.color.copy(color).multiply(flashedExposure);
+      if (material.userData.streetSurface) material.color.multiplyScalar(1 - .29 * optics.wetness);
+    }
   }
   function setLook(look) {
     if (look.weather !== 'storm') {
@@ -319,25 +340,36 @@ export function createStreet(scene, frames, observer, skySeed, cloudField) {
       strikeReflection.visible = false;
     }
     puddles.visible = look.weather === 'rain' || look.weather === 'storm';
+    optics.exterior = look.exterior;
+    optics.wetness = look.weather === 'storm' ? .94 : look.weather === 'rain' ? .82 : 0;
+    const darkness = 1 - THREE.MathUtils.smoothstep(look.interiorDaylight, .10, .86);
+    const lit = lamps.setLook(look);
+    optics.bloom = lit ? .12 + .17 * darkness + .15 * optics.wetness : 0;
+    optics.haze = lit ? .19 + .31 * darkness + .41 * optics.wetness : 0;
+    optics.revision++;
     weather.setLook(look);
     exposure.setRGB(...look.exterior.map(c => c ** 2.15));
     if (look.weather === 'clear') exposure.lerp(diffuseDaylight, .28 * THREE.MathUtils.smoothstep(look.solarVector[1], .045, .44));
     paintStreet();
-    lamps.setLook(look);
     visitors.setLit(lobbyLights.isLit());
     daylight.setLook(look);
     daylight.setSunTransmission(sunlight);
-    wet.water.opacity = .43 - look.streetLights * .16;
-    wet.sheen.opacity = .29 - look.streetLights * .11;
+    for (const puddle of water) {
+      puddle.opacity = .73 - look.streetLights * .11;
+      puddle.color.copy(puddleTint).multiplyScalar(1 - look.streetLights * .55);
+    }
   }
   puddles.visible = false;
   return {
+    root,
+    pendingInitialBake: daylight.pendingInitialBake,
     setVisible(visible) {
       root.visible = visible;
       daylight.setVisible(visible);
     },
     setLook,
     animate(dt, skySeconds, transmission) {
+      optics.seconds = skySeconds;
       if (root.visible && dt > 0) visitors.update(dt);
       const strike = weather.advance(dt, skySeconds, root.visible, transmission);
       strikeReflection.visible = Boolean(strike);
@@ -349,6 +381,7 @@ export function createStreet(scene, frames, observer, skySeed, cloudField) {
       }
       const amount = strike ? strike.strength * (.32 + .68 * strike.indoor) : 0;
       if (amount !== flash || transmission !== sunlight) {
+        if (amount !== flash) optics.revision++;
         flash = amount;
         sunlight = transmission;
         daylight.setSunTransmission(sunlight);

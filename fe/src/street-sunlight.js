@@ -1,6 +1,6 @@
 import * as THREE from './vendor/three.module.min.js';
 import { room } from './cafe-lighting.js';
-import { captureCasters, projectShadowTile, rasterizeShadowTile } from './shadow-raster.js';
+import { captureCasters, projectShadowTile, rasterizeShadowTile, serializeCasters } from './shadow-raster.js';
 
 const tileSize = 640;
 const atlasWidth = tileSize * 2;
@@ -36,12 +36,21 @@ function shadowCoverage(blocker, receiver) {
 function castStreetShadow(mesh) {
   const { material } = mesh;
   // Printed lettering is part of the wall surface. Cutout foliage still casts a silhouette.
-  return material.isMeshLambertMaterial && !material.transparent
+  return (material.isMeshLambertMaterial || material.isMeshStandardMaterial) && !material.transparent
     && (material.alphaTest === 0 || material.userData.streetLeaves);
 }
 
-export function createStreetSunlight(town) {
+export function bakeStreetShadow(casters, matrices) {
   const depth = new Float32Array(atlasWidth * tileSize);
+  depth.fill(-1e6);
+  for (const [i, elements] of matrices.entries()) {
+    rasterizeShadowTile(casters, { elements }, i, depth, tileSize, atlasWidth, .16);
+  }
+  return depth;
+}
+
+export function createStreetSunlight(town, onReady = () => {}) {
+  let depth = new Float32Array(atlasWidth * tileSize);
   const texture = new THREE.DataTexture(depth, atlasWidth, tileSize, THREE.RedFormat, THREE.FloatType);
   const matrices = regions.map(() => new THREE.Matrix4());
   const direction = new THREE.Vector3();
@@ -60,29 +69,85 @@ export function createStreetSunlight(town) {
   let transmission = 1;
   let lastAngle;
   let casters;
+  let job;
+  let worker;
+  let workerFailed = false;
+  let resolveInitial;
+  const initialBake = new Promise(resolve => { resolveInitial = resolve; });
+
+  function publish(request, values) {
+    depth = values;
+    texture.image.data = values;
+    texture.needsUpdate = true;
+    direction.copy(request.direction);
+    right.copy(request.right);
+    up.copy(request.up);
+    for (const [i, values] of request.matrices.entries()) matrices[i].fromArray(values);
+    lastAngle = request.key;
+    resolveInitial();
+  }
+
+  function requestBake(azimuth, altitude, key) {
+    if (job || key === lastAngle) return;
+    const direction = new THREE.Vector3(Math.sin(azimuth) * Math.cos(altitude), Math.sin(altitude), Math.cos(azimuth) * Math.cos(altitude));
+    const right = new THREE.Vector3().crossVectors(worldUp, direction).normalize();
+    const up = new THREE.Vector3().crossVectors(direction, right);
+    const matrices = regions.map(region => projectShadowTile(new THREE.Matrix4(), region, direction, right, up).toArray());
+    const request = { key, direction, right, up, matrices };
+    function bakeLocally() {
+      casters ??= captureCasters([town], castStreetShadow, true);
+      publish(request, bakeStreetShadow(casters, matrices));
+    }
+    if (workerFailed || typeof Worker === 'undefined') {
+      bakeLocally();
+      return;
+    }
+    try {
+      const initialize = !worker;
+      worker ??= new Worker(new URL('./street-shadow-worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = ({ data }) => {
+        publish(request, data);
+        job = null;
+        update();
+        onReady();
+      };
+      worker.onerror = worker.onmessageerror = () => {
+        worker.terminate();
+        worker = null;
+        workerFailed = true;
+        job = null;
+        update();
+        resolveInitial();
+        onReady();
+      };
+      const message = { matrices };
+      if (initialize) {
+        casters = captureCasters([town], castStreetShadow, true);
+        message.casters = serializeCasters(casters);
+      }
+      worker.postMessage(message, message.casters?.map(({ world }) => world.buffer) ?? []);
+      casters = null;
+      job = request;
+    } catch {
+      worker?.terminate();
+      worker = null;
+      workerFailed = true;
+      bakeLocally();
+    }
+  }
 
   function update() {
     const [east, sunY, south] = look?.solarVector ?? [0, 0, 1];
-    const amount = visible && look?.weather === 'clear'
+    const amount = look?.weather === 'clear'
       ? THREE.MathUtils.smoothstep(sunY, .113, .67) * look.direct * transmission : 0;
-    uniforms.streetLightAmount.value = amount;
+    uniforms.streetLightAmount.value = 0;
     if (amount <= .001) return;
     // Cache nearby light angles for the static geometry.
     const azimuth = Math.round(Math.atan2(east, south) * 104) / 104;
     const altitude = Math.round(Math.asin(sunY) * 110) / 110;
     const key = azimuth + '/' + altitude;
-    if (key === lastAngle) return;
-    lastAngle = key;
-    direction.set(Math.sin(azimuth) * Math.cos(altitude), Math.sin(altitude), Math.cos(azimuth) * Math.cos(altitude));
-    right.crossVectors(worldUp, direction).normalize();
-    up.crossVectors(direction, right);
-    casters ??= captureCasters([town], castStreetShadow, true);
-    depth.fill(-1e6);
-    for (const [i, region] of regions.entries()) {
-      projectShadowTile(matrices[i], region, direction, right, up);
-      rasterizeShadowTile(casters, matrices[i], i, depth, tileSize, atlasWidth, .16);
-    }
-    texture.needsUpdate = true;
+    if (visible || !lastAngle) requestBake(azimuth, altitude, key);
+    if (visible && lastAngle) uniforms.streetLightAmount.value = amount;
   }
 
   function visibility(x, y, z, nx, ny, nz, incidence, facing, leaf) {
@@ -134,6 +199,7 @@ export function createStreetSunlight(town) {
 
   return {
     uniforms,
+    pendingInitialBake() { return job && !lastAngle ? initialBake : undefined; },
     setVisible(value) {
       if (visible === value) return;
       visible = value;
