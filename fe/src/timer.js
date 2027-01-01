@@ -233,6 +233,10 @@ export function attachTimer({ onActivity, announce, stomp, onError, firstVisit =
     notify(message, id);
   }
 
+  function notifyMode(phase, id) {
+    notify(t('{phase} 모드로 넘겼어요.', { phase: t(PHASES[phase].label) }), id);
+  }
+
   function applyServerState(next) {
     const previous = remote;
     const now = Date.now();
@@ -263,6 +267,9 @@ export function attachTimer({ onActivity, announce, stomp, onError, firstVisit =
       }
       announceCompletion(previous.phase, next.phase, 'server-' + previous.intervalId);
       save();
+    } else if (previous && previous.phase !== next.phase) {
+      const id = previous.intervalId ?? next.intervalId;
+      if (id) notifyMode(next.phase, 'server-' + id);
     }
     const { phase, total, remaining, end } = next;
     Object.assign(state, { phase, total, remaining, end });
@@ -513,6 +520,7 @@ export function attachTimer({ onActivity, announce, stomp, onError, firstVisit =
     save();
     paint();
     announce(t('{phase} 모드로 넘겼어요.', { phase: t(PHASES[next].label) }));
+    notifyMode(next, 'manual-' + now + '-' + next);
   }
 
   for (const [name, handler] of Object.entries({ start, pause, stop, skip })) {
@@ -589,6 +597,7 @@ export function attachTimer({ onActivity, announce, stomp, onError, firstVisit =
         state.browserPhase = true;
         select(phase);
         save();
+        notifyMode(phase, 'manual-' + now + '-' + phase);
       });
       return;
     }
@@ -596,6 +605,7 @@ export function attachTimer({ onActivity, announce, stomp, onError, firstVisit =
     rejoinServer();
     save();
     paint();
+    notifyMode(phase, 'manual-' + now + '-' + phase);
   }
   for (const mode of nodes.modes) mode.addEventListener('click', () => changeMode(mode.dataset.phase));
 
