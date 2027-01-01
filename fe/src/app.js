@@ -1,3 +1,4 @@
+import { attachCheerNotes } from './cheer-notes.js';
 import { attachTimer } from './timer.js';
 import { attachFocusTimer } from './focus-timer.js';
 import { fullCupMs } from './coffee-state.js';
@@ -272,9 +273,24 @@ const reports = attachReports({
 function paintNotebookAvatar(target, member) {
   scene?.paintAvatarPreview(target, member.activity, member.avatar, 1);
 }
+const cheerInbox = get('cheer-inbox-toggle');
+const cheerNotes = attachCheerNotes({
+  accountId: () => guest?.userId ?? null,
+  nickname: () => session.nickname,
+  onStack: unread => { get('cheer-inbox-anchor').hidden = !unread; },
+  onSend: (...args) => presence.sendCheerNote(...args),
+  announce,
+  beforeRead() {
+    closeSettingsPanels();
+    scene?.clearKeys();
+  },
+  fallbackFocus: canvas
+});
+cheerInbox.addEventListener('click', cheerNotes.openInbox);
 const guestNotebook = attachGuestNotebook({
   paintAvatar: paintNotebookAvatar,
   onReport: reports.open,
+  onCheer: cheerNotes.send,
   onClose() { presence.watchGuest(null); },
   fallbackFocus: canvas
 });
@@ -307,6 +323,7 @@ presence = attachCafePresence({
   isInCafe: () => Boolean(scene && !inMyRoom() && session.nickname && session.order),
   getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
   getCoffee: () => session.seated && session.order ? coffeeSample() : null,
+  onCheerNote: cheerNotes.receive,
   onCoffeeOrder({ nickname, drink }) {
     announce(nickname + ': ' + t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[drink]) }));
   },
@@ -433,6 +450,7 @@ function refreshProfile() {
 
 function activateGuest() {
   if (!guest) return;
+  cheerNotes.refresh();
   timer.connect(guest.guestSettings);
   tasks.connect(guest.guestSettings);
   roomAudio.connect(guest.guestSettings);

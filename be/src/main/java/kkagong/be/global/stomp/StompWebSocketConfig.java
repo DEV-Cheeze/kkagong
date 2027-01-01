@@ -125,7 +125,7 @@ public class StompWebSocketConfig
         .nullDestMatcher().authenticated()
         .simpSubscribeDestMatchers(
             "/user/queue/timer", "/user/queue/room-assigned",
-            "/user/queue/room-membership", "/topic/rooms/*", NoticePublished.DESTINATION).authenticated()
+            "/user/queue/room-membership", "/user/queue/cheer-notes", "/topic/rooms/*", NoticePublished.DESTINATION).authenticated()
         // 방 토픽은 서버에서 발행한다. 클라이언트에는 개인 타이머와 방 입장 명령을 허용한다.
         .simpMessageDestMatchers(
             "/app/timer/test", "/app/rooms/join", "/app/rooms/leave").authenticated()

@@ -165,6 +165,31 @@ public class RoomService {
     }
   }
 
+  public void sendCheerNote(long guestId, UUID participationId, UUID recipientId,
+      String messageId, String paperId) {
+    if (participationId.equals(recipientId)) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    var profile = roomStateRepository.findPublicProfile(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+    synchronized (roomManager) {
+      RoomParticipant sender = roomManager.findParticipation(guestId)
+          .filter(current -> current.participationId().equals(participationId))
+          .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+      Instant sentAt = clock.instant();
+      RoomParticipant recipient = roomManager.findParticipantsByRoomId(sender.roomId()).values()
+          .stream()
+          .filter(member -> member.participationId().equals(recipientId)
+              && sessions.isGuestConnected(member.guestId(), sentAt))
+          .findFirst()
+          .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+      messageSender.sendToGuest(Long.toString(recipient.guestId()), "/queue/cheer-notes", Map.of(
+          "type", "CAFE_CHEER_NOTE", "data", Map.of(
+              "id", UUID.randomUUID(), "sender", profile.nickname(), "sentAt", sentAt.toString(),
+              "recipientId", recipientId, "messageId", messageId, "paperId", paperId)));
+    }
+  }
+
   public void leaveRoom(long guestId) {
     synchronized (roomManager) {
       // 마지막 좌석을 반납하면 방이 제거되므로 반납 전에 방 참조를 확보한다.

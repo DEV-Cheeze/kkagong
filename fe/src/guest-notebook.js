@@ -1,3 +1,4 @@
+import { cheerMessages } from './cheer-note-design.js';
 import { localizedDate, onLanguageChange, setAttribute, setText, t } from './localization.js';
 import { formatClock, seoulClock } from './atmosphere.js';
 import { coffeeMenu } from './coffee-menu.js';
@@ -36,13 +37,25 @@ function fillList(template, list, count, summary, done) {
   list.replaceChildren(...rows);
 }
 
-export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFocus }) {
+export function attachGuestNotebook({ paintAvatar, onReport, onCheer, onClose, fallbackFocus }) {
   const get = id => document.getElementById(id);
   const dialog = get('guest-notebook');
   const name = get('guest-name');
   const socialBadge = get('guest-social-badge');
   const focusBadge = get('guest-focus-badge');
   const report = get('guest-report');
+  const cheerForm = get('guest-cheer-form');
+  const cheerMessage = get('guest-cheer-message');
+  const cheerSend = get('guest-cheer-send');
+  const cheerStatus = get('guest-cheer-status');
+  let pendingCheer;
+  for (const [id, message] of Object.entries(cheerMessages)) {
+    const option = document.createElement('option');
+    option.value = id;
+    setText(option, message.label);
+    cheerMessage.append(option);
+  }
+  cheerMessage.value = 'cheer';
   const portrait = get('guest-portrait');
   const activity = get('guest-activity');
   const activityText = get('guest-activity-label');
@@ -132,6 +145,9 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
 
   function open(guest, trigger) {
     selected = guest.id;
+    pendingCheer = null;
+    cheerSend.disabled = false;
+    cheerStatus.hidden = true;
     currentGuest = undefined;
     selectedFocusDay = undefined;
     returnFocus = trigger;
@@ -193,6 +209,27 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     }
   }
 
+  cheerForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!selected || !currentGuest || details.hidden || pendingCheer) return;
+    const request = {};
+    pendingCheer = request;
+    cheerSend.disabled = true;
+    cheerStatus.hidden = true;
+    try {
+      await onCheer({ id: selected, nickname: currentGuest.nickname }, cheerMessage.value);
+    } catch (error) {
+      if (pendingCheer === request) {
+        setText(cheerStatus, error.message);
+        cheerStatus.hidden = false;
+      }
+    } finally {
+      if (pendingCheer === request) {
+        pendingCheer = null;
+        cheerSend.disabled = false;
+      }
+    }
+  });
   report.addEventListener('click', () => {
     if (selected && !report.disabled) onReport(selected, report);
   });
@@ -203,6 +240,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
   dialog.addEventListener('close', () => {
     selected = '';
     currentGuest = undefined;
+    pendingCheer = null;
     onClose();
     const target = returnFocus?.isConnected && !returnFocus.hidden ? returnFocus : fallbackFocus;
     target.focus({ preventScroll: true });

@@ -25,7 +25,7 @@ function taskList(tasks, count) {
   return { items: tasks.map(task => task.title), more: Math.max(0, count - tasks.length) };
 }
 
-export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoffee, onCoffeeOrder, onMembers,
+export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoffee, onCoffeeOrder, onCheerNote, onMembers,
   onSeatResult, onSeatLost, onGuest, onGuestPending, onNotice, onError }) {
   let assignment;
   let room;
@@ -380,6 +380,11 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoff
       onError(event.message);
     }
   });
+  stomp.subscribe('/user/queue/cheer-notes', event => {
+    if (event.type === 'CAFE_CHEER_NOTE' && event.data && event.data.recipientId === assignment?.participationId) {
+      onCheerNote?.(event.data);
+    }
+  });
   stomp.onConnection((connected, event) => {
     if (!enabled) return;
     if (connected) ensureRoom();
@@ -432,6 +437,20 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoff
       clearTimeout(seatTimeout);
       seatTimeout = setTimeout(() => finishSeat(false, '좌석을 확인하지 못했어요. 다시 시도해 주세요.'), 12_000);
       return true;
+    },
+    async sendCheerNote(recipientId, messageId, paperId) {
+      if (!enabled || !stomp.connected || !assignment || !isInCafe()) {
+        throw new Error('카페에 연결된 뒤에 쪽지를 보낼 수 있어요.');
+      }
+      if (!room?.members.has(recipientId)) throw new Error('이 손님은 카페에서 나갔어요.');
+      try {
+        await api(rooms + '/me/cheer-notes', {
+          method: 'POST', body: { participationId: assignment.participationId, recipientId, messageId, paperId }
+        });
+      } catch (error) {
+        if (error.status === 409) throw new Error('손님의 접속 상태가 바뀌었어요.');
+        throw error;
+      }
     },
     async submitReport({ target, reason, description }) {
       if (!room) return 'offline';

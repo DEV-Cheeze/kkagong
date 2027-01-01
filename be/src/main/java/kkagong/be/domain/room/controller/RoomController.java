@@ -1,6 +1,8 @@
 package kkagong.be.domain.room.controller;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import java.util.UUID;
 import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
@@ -76,6 +78,22 @@ public class RoomController {
     recoveryService.expireGraceIfDue(guestId);
     roomService.announceCoffeeOrder(guestId, participationId, drinkType);
   }
+
+  @PostMapping("/me/cheer-notes")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void sendCheerNote(@AuthenticationPrincipal Long guestId,
+      @Valid @RequestBody CheerNoteRequest request) {
+    recoveryService.expireDueGraces();
+    roomService.sendCheerNote(guestId, request.participationId(), request.recipientId(),
+        request.messageId(), request.paperId());
+  }
+
+  public record CheerNoteRequest(
+      @NotNull UUID participationId,
+      @NotNull UUID recipientId,
+      @NotNull @Pattern(regexp = "focus|rest|well-done|welcome|cheer|luck") String messageId,
+      @NotNull @Pattern(regexp = "plain|sticky|torn|toast|snow|prism|pink|blue") String paperId
+  ) {}
 
   @DeleteMapping("/me")
   @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -24,6 +24,7 @@
   <link rel="stylesheet" href="./room-tools.css">
   <link rel="stylesheet" href="./timer-notebook.css">
   <link rel="stylesheet" href="./guest-notebook.css">
+  <link rel="stylesheet" href="./cheer-notes.css">
   <link rel="stylesheet" href="./profile-notebook.css">
   <link rel="stylesheet" href="./focus-timer.css">
   <link rel="stylesheet" href="./cafe-tutorial.css">
@@ -439,6 +440,12 @@
             </div>
           </section>
         </div>
+      </div>
+      <div class="cheer-inbox-anchor" id="cheer-inbox-anchor" hidden>
+        <button type="button" class="pixel-button icon-button" id="cheer-inbox-toggle" aria-label="받은 응원 쪽지" aria-haspopup="dialog" aria-controls="cheer-reader">
+          <img src="./assets/cheer/message-cheer.png" alt="" width="22" height="22">
+          <span class="notice-badge" aria-hidden="true">!</span>
+        </button>
       </div>
       <div class="notice-anchor" id="notice-anchor">
         <button type="button" class="pixel-button icon-button inbox-toggle" id="notice-toggle" aria-label="알림 보관함" data-tooltip="알림 보관함" aria-expanded="false" aria-controls="notice-inbox">
@@ -1106,6 +1113,20 @@
     </form>
   </dialog>
 
+  <dialog id="cheer-reader" class="cheer-reader" aria-labelledby="cheer-reader-title">
+    <h2 id="cheer-reader-title" class="sr-only" tabindex="-1">받은 응원 쪽지</h2>
+    <div class="cheer-reader-paper">
+      <div class="cheer-letter cheer-letter-under" id="cheer-letter-under" aria-hidden="true" hidden></div>
+      <div class="cheer-letter" id="cheer-letter" aria-live="polite"></div>
+      <button type="button" class="cheer-fold" id="cheer-fold" aria-label="모서리를 들어 다음 쪽지 넘기기" hidden></button>
+      <button type="button" class="icon-button cheer-reader-close" data-cheer-close aria-label="닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+    </div>
+    <footer class="cheer-footer">
+      <p id="cheer-remaining"></p>
+      <button type="button" class="text-button cheer-reader-next" id="cheer-next">다음 쪽지</button>
+    </footer>
+  </dialog>
+
   <dialog id="guest-notebook" class="guest-notebook" aria-labelledby="guest-name">
     <div class="guest-sheet">
       <div class="guest-binding" aria-hidden="true"></div>
@@ -1134,6 +1155,11 @@
         </header>
         <p class="guest-loading" id="guest-loading" role="status"></p>
         <div id="guest-details" hidden>
+          <form id="guest-cheer-form" class="guest-cheer-form">
+            <label><span>응원 문구</span><select id="guest-cheer-message"></select></label>
+            <button type="submit" id="guest-cheer-send" class="pixel-button">응원 쪽지 보내기</button>
+            <p id="guest-cheer-status" role="status" hidden></p>
+          </form>
           <div class="profile-overview">
             <section class="profile-month" aria-labelledby="guest-month-heading">
               <div class="profile-month-heading">
