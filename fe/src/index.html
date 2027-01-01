@@ -192,6 +192,7 @@
       <path fill="#b96344" d="M21 17h2v6h-1v-1h-1z"/>
     </symbol>
     <symbol id="play-glyph" viewBox="0 0 16 16"><path d="M4 2h2v1h2v1h2v1h2v1h2v4h-2v1h-2v1H8v1H6v1H4z"/></symbol>
+    <symbol id="volume-glyph" viewBox="0 0 16 16" shape-rendering="crispEdges"><path d="M1 6h3V5h1V4h2v8H5v-1H4v-1H1zM9 5h1v1h1v4h-1v1H9V9h1V7H9zM12 3h1v1h1v2h1v4h-1v2h-1v1h-1v-2h1V9h1V7h-1V5h-1z"/></symbol>
     <symbol id="pause-glyph" viewBox="0 0 16 16"><path d="M3 2h4v12H3zm6 0h4v12H9z"/></symbol>
     <symbol id="stop-glyph" viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></symbol>
     <symbol id="minimize-glyph" viewBox="0 0 16 16"><path d="M2 11h12v3H2z"/></symbol>
@@ -884,19 +885,12 @@
               </div>
               <p class="timer-notification-feedback" id="timer-notification-feedback" role="status" hidden></p>
               <div class="timer-option-row">
-                <span id="timer-sound-heading">타이머 소리</span>
+                <span id="timer-sound-heading">타이머 알림음</span>
                 <div class="cassette-bank sound-effects timer-option-key">
                   <button type="button" id="sound-toggle" class="cassette-key" aria-labelledby="timer-sound-heading" aria-pressed="true">켜짐</button>
                 </div>
               </div>
-              <div class="timer-sound-preview">
-                <select id="sound-preview-phase" aria-label="타이머 모드 선택">
-                  <option value="focus">집중</option>
-                  <option value="short">짧은 휴식</option>
-                  <option value="long">긴 휴식</option>
-                </select>
-                <button type="button" class="pixel-button" id="sound-preview"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>미리듣기</button>
-              </div>
+              <div class="timer-chime-controls" id="timer-chime-controls"></div>
               <div class="timer-settings-footer">
                 <p class="timer-save-notice" id="timer-save-notice" role="status"></p>
                 <div class="duration-actions">
@@ -909,6 +903,28 @@
         </div>
       </section>
     </div>
+    <template id="timer-chime-control-template">
+      <div class="timer-chime-control">
+        <select aria-label="타이머 모드 선택">
+          <option value="focus">집중</option>
+          <option value="short">짧은 휴식</option>
+          <option value="long">긴 휴식</option>
+        </select>
+        <button class="pixel-button icon-button timer-chime-preview" type="button" aria-label="미리듣기">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>
+        </button>
+        <button class="pixel-button icon-button timer-chime-volume-button" type="button">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#volume-glyph"/></svg>
+        </button>
+        <div class="timer-chime-popover" popover="auto">
+          <div class="timer-chime-volume">
+            <label></label>
+            <output>25%</output>
+            <input type="range" min="0" max="100" step="1" value="25" autofocus>
+          </div>
+        </div>
+      </div>
+    </template>
     <template id="ad-carousel-template">
       <section class="ad-carousel paper-panel" aria-label="광고" hidden>
         <div class="ad-copy">
@@ -1091,14 +1107,7 @@
                 </section>
                 <div class="focus-sound-section focus-timer-sound">
                   <button type="button" class="focus-sound-row" id="focus-timer-sound" aria-pressed="true">타이머 알림음</button>
-                  <div class="timer-sound-preview">
-                    <select id="focus-timer-sound-preview-phase" aria-label="타이머 모드 선택">
-                      <option value="focus">집중</option>
-                      <option value="short">짧은 휴식</option>
-                      <option value="long">긴 휴식</option>
-                    </select>
-                    <button type="button" class="focus-sound-button" id="focus-timer-sound-preview">미리듣기</button>
-                  </div>
+                  <div class="timer-chime-controls" id="focus-timer-chime-controls"></div>
                 </div>
               </div>
             </div>
