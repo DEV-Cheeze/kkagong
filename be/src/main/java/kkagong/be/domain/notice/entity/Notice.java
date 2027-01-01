@@ -43,6 +43,13 @@ public class Notice extends BaseEntity {
   @Column(name = "first_published_at")
   private Instant firstPublishedAt;
 
+  @Column(name = "view_count", nullable = false)
+  private long viewCount;
+
+  public void incrementViewCount() {
+    viewCount++;
+  }
+
   @Builder
   public Notice(String title, String body) {
     // 새 공지는 관리자가 게시하기 전까지 초안으로 저장한다.

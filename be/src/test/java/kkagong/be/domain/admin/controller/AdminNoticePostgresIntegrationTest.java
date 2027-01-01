@@ -7,11 +7,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -22,9 +24,12 @@ import java.util.Map;
 import java.util.UUID;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
+import kkagong.be.domain.admin.service.AdminNoticeService;
 import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
+import kkagong.be.domain.notice.enums.NoticeStatus;
+import kkagong.be.domain.notification.service.GuestNotificationCleanupScheduler;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -97,6 +102,12 @@ class AdminNoticePostgresIntegrationTest {
   private AuthService authService;
 
   @Autowired
+  private AdminNoticeService noticeService;
+
+  @Autowired
+  private GuestNotificationCleanupScheduler notificationCleanup;
+
+  @Autowired
   private OperatorAccountRepository operatorAccounts;
 
   @Autowired
@@ -120,7 +131,10 @@ class AdminNoticePostgresIntegrationTest {
 
   @BeforeEach
   void clearNotices() {
-    new TransactionTemplate(transactions).executeWithoutResult(ignored -> jdbc.update("DELETE FROM notice"));
+    new TransactionTemplate(transactions).executeWithoutResult(ignored -> {
+      jdbc.update("DELETE FROM notice_broadcast_notification");
+      jdbc.update("DELETE FROM notice");
+    });
   }
 
   @AfterAll
@@ -334,6 +348,93 @@ class AdminNoticePostgresIntegrationTest {
         .andExpect(jsonPath("$.data.title").value(title))
         .andExpect(jsonPath("$.data.body").value(body))
         .andExpect(jsonPath("$.data.firstPublishedAt").value(firstPublishedAt.toString()));
+  }
+
+  @Test
+  void publishesOneBroadcastAndTracksEachGuestsReadStatus() throws Exception {
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long noticeId = createNotice(admin, csrf, CREATE_BODY);
+    var reader = guestCookie("공지 받은 독자");
+    var other = guestCookie("공지 받은 다른 독자");
+    String inbox = "/api/v1/notifications";
+
+    var rollback = new TransactionTemplate(transactions);
+    var outside = new TransactionTemplate(transactions);
+    outside.setPropagationBehaviorName("PROPAGATION_REQUIRES_NEW");
+    rollback.executeWithoutResult(transaction -> {
+      noticeService.changeStatus(noticeId, NoticeStatus.PUBLISHED);
+      assertThat(broadcastCount(noticeId)).isEqualTo(1L);
+      long visibleBeforeCommit = outside.execute(ignored -> broadcastCount(noticeId));
+      assertThat(visibleBeforeCommit).isZero();
+      transaction.setRollbackOnly();
+    });
+    assertThat(broadcastCount(noticeId)).isZero();
+
+    long guestId = authService.validateHttpSession(reader.getValue());
+    rollback.executeWithoutResult(ignored -> jdbc.update("""
+        INSERT INTO guest_notification (guest_id, type, source_id, created_at) VALUES (?, 'INQUIRY_RECEIVED', ?, ?)
+        """, guestId, Long.MAX_VALUE, FIRST_PUBLISHED_AT.atOffset(ZoneOffset.UTC)));
+    changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+    long id = jdbc.queryForObject("SELECT id FROM notice_broadcast_notification WHERE notice_id = ?", Long.class, noticeId);
+    mvc.perform(get(inbox).param("size", "1").cookie(reader)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.hasNext").value(true))
+        .andExpect(jsonPath("$.data.notifications[0].notificationId").value(id))
+        .andExpect(jsonPath("$.data.notifications[0].type").value("NOTICE_PUBLISHED"))
+        .andExpect(jsonPath("$.data.notifications[0].source.noticeId").value(noticeId));
+    mvc.perform(get(inbox).param("size", "1").param("page", "1").cookie(reader)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.hasNext").value(false))
+        .andExpect(jsonPath("$.data.notifications[0].type").value("INQUIRY_RECEIVED"));
+    mvc.perform(get(inbox + "/unread-count").cookie(reader)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.unreadCount").value(2));
+
+    String markRead = inbox + "/" + id + "/read";
+    mvc.perform(put(markRead).cookie(reader)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.readAt").value(FIRST_PUBLISHED_AT.toString()));
+    doReturn(FIRST_PUBLISHED_AT.plusSeconds(60)).when(clock).instant();
+    mvc.perform(put(markRead).cookie(reader)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.readAt").value(FIRST_PUBLISHED_AT.toString()));
+    mvc.perform(get(inbox + "/unread-count").cookie(reader)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.unreadCount").value(1));
+    mvc.perform(get(inbox + "/unread-count").cookie(other)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.unreadCount").value(1));
+    mvc.perform(get(inbox).cookie(other)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications[0].readAt").value(nullValue()));
+
+    mvc.perform(withCsrf(patch(PATH + "/{noticeId}", noticeId), admin, csrf)
+        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"수정된 공지\"}")).andExpect(status().isOk());
+    changeStatus(admin, csrf, noticeId, "DRAFT").andExpect(status().isOk());
+    mvc.perform(get(inbox).cookie(other)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications[0].source").value(nullValue()));
+    changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+    changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+    assertThat(broadcastCount(noticeId)).isEqualTo(1L);
+    mvc.perform(get(inbox).cookie(reader)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notifications[0].notificationId").value(id))
+        .andExpect(jsonPath("$.data.notifications[0].readAt").value(FIRST_PUBLISHED_AT.toString()));
+
+    // 테스트 계정은 유효한 상태로 두고 공용 알림만 정확한 만료 경계에 맞춘다.
+    rollback.executeWithoutResult(ignored -> jdbc.update(
+        "UPDATE notice_broadcast_notification SET created_at = ? WHERE id = ?",
+        FIRST_PUBLISHED_AT.plusSeconds(60).minus(90, ChronoUnit.DAYS).atOffset(ZoneOffset.UTC), id));
+    mvc.perform(put(markRead).cookie(other)).andExpect(status().isNotFound());
+    mvc.perform(get(inbox + "/unread-count").cookie(other)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.unreadCount").value(0));
+    notificationCleanup.deleteExpiredNotifications();
+    assertThat(broadcastCount(noticeId)).isZero();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM notice_broadcast_read WHERE notification_id = ?", Long.class, id))
+        .isZero();
+    changeStatus(admin, csrf, noticeId, "DRAFT").andExpect(status().isOk());
+    changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+    assertThat(broadcastCount(noticeId)).isZero();
+  }
+
+  private long broadcastCount(long noticeId) {
+    return jdbc.queryForObject("SELECT count(*) FROM notice_broadcast_notification WHERE notice_id = ?", Long.class, noticeId);
+  }
+
+  private Cookie guestCookie(String nickname) {
+    return new Cookie("guestId", guestService.guestSignUp(new GuestSignUpRequest(nickname, null, null)));
   }
 
   private long createNotice(MockHttpSession admin, CsrfHeader csrf, String body) throws Exception {

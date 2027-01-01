@@ -133,7 +133,8 @@ export function attachRoomNotices({ onOpen, isGuest }) {
   function setRemoteItems(notifications) {
     remoteItems = notifications.map(item => ({
       notificationId: item.notificationId,
-      type: item.type.startsWith('INQUIRY_') ? 'inquiry' : item.type.startsWith('REPORT_') ? 'report' : 'sanction',
+      type: item.type === 'NOTICE_PUBLISHED' ? 'announcement'
+        : item.type.startsWith('INQUIRY_') ? 'inquiry' : item.type.startsWith('REPORT_') ? 'report' : 'sanction',
       message: item.message, at: Date.parse(item.createdAt), unread: !item.readAt
     }));
   }

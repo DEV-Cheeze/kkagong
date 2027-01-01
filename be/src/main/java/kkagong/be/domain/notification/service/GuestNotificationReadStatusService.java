@@ -23,6 +23,7 @@ public class GuestNotificationReadStatusService {
   public GuestNotificationReadResponse markRead(long guestId, long notificationId) {
     var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     var readAt = notifications.markRead(guestId, notificationId, now)
+        .or(() -> notifications.markBroadcastRead(guestId, notificationId, now))
         .orElseThrow(() -> new ErrorException(ErrorCode.NOTIFICATION_NOT_FOUND));
     return new GuestNotificationReadResponse(notificationId, readAt);
   }

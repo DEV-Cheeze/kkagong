@@ -9,6 +9,8 @@ public record NoticeDetailResponse(
     String body,
     Instant firstPublishedAt,
     long likeCount,
-    @JsonInclude(JsonInclude.Include.ALWAYS) Boolean likedByMe
+    @JsonInclude(JsonInclude.Include.ALWAYS) Boolean likedByMe,
+    long viewCount,
+    @JsonInclude(JsonInclude.Include.ALWAYS) Boolean readByMe
 ) {
 }
