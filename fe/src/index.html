@@ -342,10 +342,48 @@
             <button type="button" class="pixel-button" id="open-inquiry" aria-haspopup="dialog" aria-controls="inquiry-dialog">1:1 문의</button>
             <button type="button" class="pixel-button settings-social-link" id="open-social-link" aria-haspopup="dialog" aria-controls="social-link-dialog" hidden>연동 및 로그인</button>
             <a class="pixel-button settings-discord-link" href="https://discord.gg/uSe9heyywj" target="_blank" rel="noopener noreferrer">Discord</a>
+            <button type="button" class="pixel-button settings-developer-coffee" id="open-developer-coffee" aria-haspopup="dialog" aria-controls="developer-coffee-dialog">
+              <svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-coffee-glyph"/></svg>개발자에게 커피 보내기
+            </button>
           </div>
         </div>
         <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">마이룸 지도 데이터 © OpenStreetMap contributors</a>
       </section>
+
+      <dialog id="developer-coffee-dialog" class="dialog developer-coffee-dialog" aria-labelledby="developer-coffee-title" aria-describedby="developer-coffee-note">
+        <header class="dialog-header">
+          <h2 class="pixel-type" id="developer-coffee-title">개발자에게 커피 보내기</h2>
+          <fieldset class="developer-coffee-selector">
+            <legend class="sr-only">후원 방식</legend>
+            <div class="developer-coffee-lever">
+              <input type="radio" class="sr-only" name="developer-coffee-method" id="developer-coffee-toss" aria-controls="developer-coffee-toss-panel" checked>
+              <label for="developer-coffee-toss"><img src="./assets/tossbank-icon.png" alt="토스뱅크" width="18" height="18"></label>
+              <input type="radio" class="sr-only" name="developer-coffee-method" id="developer-coffee-bmc" aria-controls="developer-coffee-bmc-panel">
+              <label for="developer-coffee-bmc"><img src="./assets/buy-me-a-coffee-icon.png" alt="Buy Me a Coffee" width="18" height="18"></label>
+            </div>
+          </fieldset>
+          <form method="dialog">
+            <button class="pixel-button icon-button" type="submit" aria-label="닫기" autofocus>
+              <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+            </button>
+          </form>
+        </header>
+        <div class="developer-coffee-content">
+          <div class="developer-coffee-panels">
+            <div class="developer-coffee-method" id="developer-coffee-toss-panel">
+              <img class="developer-coffee-brand" src="./assets/tossbank-logo.png" width="356" height="88" alt="토스뱅크" loading="lazy">
+              <img class="developer-coffee-qr" src="./assets/developer-coffee-qr.png" width="647" height="647" alt="토스뱅크 송금 QR 코드" loading="lazy">
+              <p class="developer-coffee-account">100091688823 토스뱅크 이*중</p>
+            </div>
+            <div class="developer-coffee-method" id="developer-coffee-bmc-panel" inert>
+              <img class="developer-coffee-brand" src="./assets/buy-me-a-coffee-logo.png" width="480" height="105" alt="Buy Me a Coffee" loading="lazy">
+              <img class="developer-coffee-qr" src="./assets/buy-me-a-coffee-qr.png" width="920" height="920" alt="Buy Me a Coffee 후원 QR 코드" loading="lazy">
+              <a class="developer-coffee-link" href="https://buymeacoffee.com/repl4y" target="_blank" rel="noopener noreferrer">buymeacoffee.com/repl4y</a>
+            </div>
+          </div>
+          <p class="developer-coffee-note" id="developer-coffee-note">보내주신 한 잔은 개발자의 커피값과 까공 서버 운영비에 보태져요.</p>
+        </div>
+      </dialog>
 
       <button type="button" class="pixel-button icon-button profile-toggle" id="self-profile-toggle"
         aria-label="내 정보" aria-haspopup="dialog" aria-expanded="false" aria-controls="self-notebook" hidden>
