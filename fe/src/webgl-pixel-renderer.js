@@ -2,6 +2,10 @@ import * as THREE from './vendor/three.module.min.js';
 import { createRiverMirror } from './river-mirror.js';
 import { shadeRiverMaterial } from './river-shadows.js';
 import { streetSunlightShader } from './street-sunlight.js';
+import { createStreetReflection, shadeWetAsphalt } from './street-reflection.js';
+import { createStreetLightEffects, streetLightEffectsShader } from './street-light-effects.js';
+import { createStreetGlassUniforms, shadeStreetGlass, updateStreetGlass } from './street-glass.js';
+import { StaticDrawRanges } from './static-draw-ranges.js';
 import { roomFloorShadowShader } from './cafe-floor-shadow.js';
 import { cafeCounterShadowShader } from './counter-lighting.js';
 import { glassFootLighting, glassLampColor, glassLightLevels, glassReflectionShader, glassSunResponse } from './glass-lighting.js';
@@ -93,8 +97,8 @@ const directionalLightFragment = THREE.ShaderChunk.lights_fragment_begin.replace
    }`
 );
 
-function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeWindowOnly, glassLights) {
-  const receivesSun = material.isMeshLambertMaterial && material.depthWrite && !material.transparent;
+function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeWindowOnly, glassLights, streetUniforms, streetGlassUniforms) {
+  const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade) && material.depthWrite && !material.transparent;
   const marksModels = material.userData.outlineSlots && material.depthWrite && !material.transparent;
   const ceramicShadow = material.userData.ceramicShadow;
   const guestMarker = 'vec4(1.0, 0.0, 0.0, 0.0)';
@@ -115,7 +119,13 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   const cafeContact = material.userData.cafeContactShadow;
   const glassFresnel = material.userData.glassFresnel;
   const glassReflection = material.userData.glassReflection;
+  const asphalt = material.userData.streetSurface;
+  const puddle = material.userData.streetPuddle;
+  const streetGlass = material.userData.streetGlass;
+  const emission = material.userData.streetEmission ?? 0;
   material.onBeforeCompile = shader => {
+    if (asphalt || puddle) shadeWetAsphalt(shader, streetUniforms, Boolean(puddle));
+    if (streetGlass) shadeStreetGlass(shader, streetGlassUniforms, streetGlass === 'lit');
     if (ceramicShadow) {
       shader.vertexShader = 'attribute float ceramicShadow;\nvarying float vCeramicShadow;\n'
         + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCeramicShadow = ceramicShadow;');
@@ -205,11 +215,12 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
       const modelMarker = receivesSun ? 'vec4(normal * .5 + .5, .52)' : guestMarker;
       output = 'outlinedSlot > 0.0 && abs(vOutlineSlot - outlinedSlot) < .25 ? ' + modelMarker + ' : ' + surface;
     }
-    shader.fragmentShader = 'layout(location = 1) out highp vec4 sunSurface;\n' + shader.fragmentShader.replace(
-      '#include <dithering_fragment>', '#include <dithering_fragment>\nsunSurface = ' + output + ';'
+    shader.fragmentShader = 'layout(location = 1) out highp vec4 sunSurface;\nlayout(location = 2) out highp vec4 streetEmission;\n' + shader.fragmentShader.replace(
+      '#include <dithering_fragment>', '#include <dithering_fragment>\nsunSurface = ' + output + ';\nstreetEmission = vec4(gl_FragColor.rgb * ' + emission.toFixed(2) + ', gl_FragColor.a);'
     );
   };
   material.customProgramCacheKey = () => surface + (riverShadows ? '/river-shadow' : '') + (dayNight ? '/day-night' : '')
+    + (asphalt ? '/wet-asphalt' : '') + (puddle ? '/puddle' : '') + '/street-glass-' + (streetGlass ?? '') + '/emission-' + emission
     + (marksModels ? '/model-outline' : '') + (cafeContact ? '/cafe-contact' : '')
     + (glassReflection ? '/glass-reflection' : '')
     + (glassFresnel ? '/glass-' + glassFresnel.base + '/' + glassFresnel.edge + '/' + (glassFresnel.power ?? 5) : '');
@@ -361,6 +372,8 @@ const fragmentShader = `
       + albedo * (lampTint * intensity + lightningTint * bounce);
   }
 
+  ${streetLightEffectsShader}
+
   float cloudMask(vec4 surface) {
     return step(.98, min(surface.g, surface.b));
   }
@@ -431,6 +444,7 @@ const fragmentShader = `
       float colorStep = smoothLighting ? 1.0 / 255.0 : paletteStep;
       rgb = clamp(floor(rgb / colorStep + 0.5) * colorStep, 0.0, 1.0);
       rgb = applyStreetSunlight(rgb, position);
+      rgb += streetLightBloom(center) + streetAtmosphere(position);
       rgb = applyRoomFloorShadow(rgb, position, cafeContactStrength);
       bool glassFoot = surface.a > .95 && surface.r < .04 && surface.g < .04 && abs(surface.b - .75) < .035;
       if (!glassFoot) rgb = applyWindowSunlight(rgb, position, surface);
@@ -481,6 +495,7 @@ export class WebGLPixelRenderer {
       context.disable(context.DITHER);
       this.riverMirror?.resize(this.target.width, this.target.height);
       this.counterMirror?.resize(this.target.width, this.target.height);
+      this.streetReflection.resize(this.target.width, this.target.height);
     });
 
     this.surfaceMaterials = new WeakMap();
@@ -490,11 +505,16 @@ export class WebGLPixelRenderer {
     this.outlinedSlot = { value: 0 };
     this.target = new THREE.WebGLRenderTarget(1, 1, {
       minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
-      stencilBuffer: false, colorSpace: THREE.LinearSRGBColorSpace, count: 2
+      stencilBuffer: false, colorSpace: THREE.LinearSRGBColorSpace, count: 3
     });
     this.target.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
     this.target.depthTexture.magFilter = THREE.NearestFilter;
     this.target.depthTexture.minFilter = THREE.NearestFilter;
+
+    this.streetReflection = createStreetReflection();
+    this.streetLightEffects = createStreetLightEffects(this.target.textures[2]);
+    this.streetGlassUniforms = createStreetGlassUniforms();
+    this.streetDrawRanges = new StaticDrawRanges();
 
     const ink = inkStyle.color.map(channel => channel / 255);
     const lights = new THREE.Data3DTexture(getLampField(), ...lampGrid.size);
@@ -511,6 +531,7 @@ export class WebGLPixelRenderer {
     this.lampLevel = defaultLampAppearance.strength;
     this.contactLampLevel = defaultLampAppearance.strength;
     this.uniforms = {
+      ...this.streetLightEffects.uniforms,
       frameColor: { value: this.target.texture },
       frameDepth: { value: this.target.depthTexture },
       frameSurface: { value: this.target.textures[1] },
@@ -603,6 +624,7 @@ export class WebGLPixelRenderer {
     this.target.setSize(width, height);
     this.riverMirror?.resize(width, height);
     this.counterMirror?.resize(width, height);
+    this.streetReflection.resize(width, height);
     this.uniforms.texel.value.set(1 / width, 1 / height);
   }
 
@@ -713,11 +735,13 @@ export class WebGLPixelRenderer {
     let hasClouds = false;
     let hasStreet = false;
     let streetSunlight;
+    let streetOptics;
     let roomFloorShadow;
     let cafeCounterShadows;
     scene.traverseVisible(object => {
       if (first && object.riverMirror) water = object;
       if (first && object.streetSunlight) streetSunlight = object.streetSunlight;
+      if (first && object.streetOptics) streetOptics = object.streetOptics;
       if (object.roomFloorShadow) roomFloorShadow = object.roomFloorShadow;
       if (object.cafeCounterShadows) cafeCounterShadows = object.cafeCounterShadows;
       if (!object.isMesh) return;
@@ -728,7 +752,8 @@ export class WebGLPixelRenderer {
       const selected = object === outlined;
       const previous = this.surfaceMaterials.get(material);
       if (previous?.shadows === shadows && previous.selected === selected) return;
-      writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeWindowOnly, this.glassLights);
+      writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeWindowOnly, this.glassLights,
+        this.streetReflection.uniforms, this.streetGlassUniforms);
       this.surfaceMaterials.set(material, { shadows, selected });
     });
     this.uniforms.hasClouds.value = hasClouds;
@@ -759,6 +784,9 @@ export class WebGLPixelRenderer {
       this.uniforms.streetLightAmount.value = 0;
     }
     this.uniforms.riverLevel.value = water?.riverMirror.level ?? 1e6;
+    updateStreetGlass(this.streetGlassUniforms, streetOptics?.exterior);
+    this.streetLightEffects.update(streetOptics, camera);
+    this.streetReflection.update(this.renderer, scene, camera, streetOptics);
     this.renderer.setRenderTarget(this.target);
     if (water) {
       if (!this.riverMirror) {
@@ -777,7 +805,14 @@ export class WebGLPixelRenderer {
         for (const object of fallback) object.visible = true;
       }
     } else {
-      this.renderer.render(scene, camera);
+      try {
+        if (streetOptics) this.streetDrawRanges.apply(streetOptics.staticDraws, camera, {
+          keepShadowCasters: this.shadowMap.needsUpdate
+        });
+        this.renderer.render(scene, camera);
+      } finally {
+        this.streetDrawRanges.restore();
+      }
     }
     const shadow = this.shadowMap.enabled ? this.sunShadow : null;
     this.uniforms.windowOcclusion.value = Boolean(shadow?.map);

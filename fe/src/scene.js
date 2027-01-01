@@ -6,6 +6,7 @@ import { WebGLPixelRenderer } from './webgl-pixel-renderer.js';
 import { counterReflectionLayer } from './counter-mirror.js';
 import { cafeAtmosphere, homeLight, makeAtmosphere, seoulClock, seoulSolarDay } from './atmosphere.js';
 import { createStreet, createWindowFlash } from './street.js';
+import { streetReflectionLayer } from './street-reflection.js';
 import { cafeFlashStrength, cafeStorefrontShell, ceilingLamps, defaultLampAppearance, lampAppearance, room } from './cafe-lighting.js';
 import { createAvatarFrames } from './avatar-art.js';
 import { createTableDrink, createTableSetting } from './seat-props.js';
@@ -150,7 +151,10 @@ function lighting(scene) {
   sun.shadow.intensity = homeLight.shadow;
   sun.shadow.bias = -.00037;
   sun.shadow.normalBias = .023;
-  for (const light of [hemisphere, ambient, sun]) light.layers.enable(counterReflectionLayer);
+  for (const light of [hemisphere, ambient, sun]) {
+    light.layers.enable(counterReflectionLayer);
+    light.layers.enable(streetReflectionLayer);
+  }
   scene.add(hemisphere, ambient, sun);
   return { hemisphere, ambient, sun };
 }
@@ -335,7 +339,7 @@ class CafeScene {
     this.keys.clear();
     this.canvas.classList.remove('is-seat', 'is-blind', 'is-raising-blind');
     if (view === 'first' && this.space === 'cafe' && !this.street) {
-      this.street = createStreet(this.cafe, this.frames, this.first.position, this.skySeed, this.cloudField);
+      this.prepareStreet();
     }
     this.applyLighting();
     this.invalidate();
@@ -344,6 +348,23 @@ class CafeScene {
   setFirstHeightOffset(offset) {
     this.firstHeightOffset = offset;
     if (this.view === 'first') this.invalidate();
+  }
+
+  prepareStreet() {
+    if (this.streetLoading) return this.streetLoading;
+    const onShadowReady = () => this.invalidate();
+    this.streetLoading = createStreet(this.cafe, this.frames, this.first.position, this.skySeed, this.cloudField, onShadowReady)
+      .then(street => {
+        this.street = street;
+        street.setLook(this.cafeConditions);
+        this.invalidate();
+        return street;
+      })
+      .catch(error => {
+        this.streetLoading = null;
+        console.error('Could not create the cafe street.', error);
+      });
+    return this.streetLoading;
   }
 
   setSpace(space, cafeSeat = defaultSeatId) {
@@ -369,7 +390,7 @@ class CafeScene {
     this.canvas.classList.remove('is-blind', 'is-raising-blind');
     this.onBlind(solo ? this.myRoom.blind.openness : null);
     if (!solo && this.view === 'first' && !this.street) {
-      this.street = createStreet(this.cafe, this.frames, this.first.position, this.skySeed, this.cloudField);
+      this.prepareStreet();
     }
     this.resetFirst();
     this.restoreView();
@@ -1107,7 +1128,7 @@ class CafeScene {
     this.world.background = isFirst ? this.interiorColor : null;
     const exteriorVisible = cafe && isFirst && Math.cos(this.firstYaw) < .83;
     this.street?.setVisible(exteriorVisible);
-    const advanceStreet = cafe && isFirst && (exteriorVisible || this.conditions.weather === 'storm');
+    const advanceStreet = Boolean(this.street) && cafe && isFirst && (exteriorVisible || this.conditions.weather === 'storm');
     if (cafe) {
       const strike = advanceStreet ? this.street.animate(step, skySeconds, transmission) : null;
       const flash = cafeFlashStrength(strike);

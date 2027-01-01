@@ -2,6 +2,39 @@ import * as THREE from './vendor/three.module.min.js';
 import { addMesh, canvasTexture, mapped, plane, randomFrom } from './cafe-map.js';
 
 const frontFacing = Math.PI;
+let facadeRelief;
+
+export function applyStreetFacadeMaterials(buildings) {
+  facadeRelief ??= streetTexture(48, 48, ctx => {
+    const random = randomFrom(943);
+    const pixels = ctx.createImageData(48, 48);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const value = 145 + Math.round((random() - .5) * 35);
+      pixels.data.set([value, value, value, 255], i);
+    }
+    ctx.putImageData(pixels, 0, 0);
+  });
+  facadeRelief.colorSpace = THREE.NoColorSpace;
+  facadeRelief.wrapS = facadeRelief.wrapT = THREE.RepeatWrapping;
+  const finishes = new Map();
+  for (const building of buildings) building.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    const original = mesh.material;
+    if (!original.isMeshLambertMaterial || original.transparent || original.alphaTest || original.userData.streetLeaves) return;
+    if (!finishes.has(original)) {
+      const { r, g, b } = original.color;
+      const metalTrim = !original.map && r < .36 && b > r * .90 && g > r * .96;
+      finishes.set(original, new THREE.MeshStandardMaterial({
+        color: original.color, map: original.map, side: original.side,
+        bumpMap: metalTrim ? null : facadeRelief, bumpScale: original.map ? .038 : .022,
+        roughness: metalTrim ? .45 : original.map ? .87 : .76,
+        userData: { ...original.userData, streetFacade: true },
+        metalness: metalTrim ? .24 : .035
+      }));
+    }
+    mesh.material = finishes.get(original);
+  });
+}
 
 function streetTexture(width, height, draw) {
   const map = canvasTexture(width, height, draw);
@@ -110,31 +143,23 @@ export function textPanel(text, paper, color, width = 128, height = 22) {
 
 export function reflectedGlass(seed, shades) {
   const random = randomFrom(seed);
-  const width = 48, height = 48;
-  const sky = new THREE.Color(shades[1]);
-  const reflectedStreet = new THREE.Color(shades[0]);
+  const width = 32, height = 32;
+  const interior = new THREE.Color(shades[0]);
+  const edges = new THREE.Color(shades[2]);
   const tone = new THREE.Color();
-  return mapped(canvasTexture(width, height, ctx => {
-    for (let y = 0; y < height; y += 3) {
-      ctx.fillStyle = tone.copy(sky).lerp(reflectedStreet, Math.min(1, .14 + y / height)).getStyle();
-      ctx.fillRect(0, y, width, 3);
+  const map = streetTexture(width, height, ctx => {
+    for (let y = 0; y < height; y++) {
+      ctx.fillStyle = tone.copy(interior).lerp(edges, .16 + y / height * .55).getStyle();
+      ctx.fillRect(0, y, width, 1);
     }
-    ctx.globalAlpha = .25;
-    for (let x = -5; x < width;) {
-      const span = 9 + Math.floor(random() * 15);
-      const top = 24 + Math.floor(random() * 14);
-      ctx.fillStyle = shades[2 + Math.floor(random() * 2)];
-      ctx.fillRect(x, top, span + 1, height - top);
-      ctx.fillRect(x + 2, top - 3, span - 5, 3);
-      x += span;
-    }
-    ctx.globalAlpha = .12;
-    ctx.fillStyle = shades[4];
-    const reflectedJamb = Math.floor(random() * 25 + 7);
-    ctx.fillRect(reflectedJamb, 0, 3, height);
-    ctx.fillRect(reflectedJamb + 3, 0, 4, 16);
-    ctx.fillRect(0, 1, width, 1);
-    ctx.globalAlpha = 1;
-  }));
+    ctx.globalAlpha = .17;
+    ctx.fillStyle = shades[3];
+    ctx.fillRect(0, 0, 2 + Math.floor(random() * 4), height);
+    ctx.fillRect(width - 3, 0, 3, height);
+    ctx.fillRect(0, 0, width, 2);
+  });
+  return new THREE.MeshPhysicalMaterial({
+    map, roughness: .17, metalness: .035, clearcoat: .55, clearcoatRoughness: .19,
+    userData: { streetGlass: 'pane' }
+  });
 }
-

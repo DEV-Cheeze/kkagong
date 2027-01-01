@@ -10,7 +10,7 @@ const bronze = '#887866';
 const glassFrame = '#555853';
 const frontZ = room.frontZ;
 
-export function pane(parent, glass, x, y, z, w, h, { split = false, sill = true } = {}) {
+export function pane(parent, glass, x, y, z, w, h, { split = false, sill = true, lights = null } = {}) {
   if (glass.transparent) {
     for (const side of [-1, 1]) {
       box(parent, glassFrame, x + side * (w / 2 + .022), y, z, .055, h + .10, .065, false);
@@ -20,6 +20,7 @@ export function pane(parent, glass, x, y, z, w, h, { split = false, sill = true 
     box(parent, glassFrame, x, y, z, w + .11, h + .10, .050, false);
   }
   face(parent, glass, x, y, z - .031, w, h).renderOrder = glass.transparent ? 7 : 0;
+  lights?.window(parent, x, y, z - .031, w, h);
   if (split) box(parent, bronze, x + w * .12, y, z - .047, .030, h, .033, false);
   if (sill) box(parent, warmStone, x, y - h / 2 - .034, z - .049, w + .15, .051, .144, false);
 }
@@ -48,6 +49,8 @@ const stonePanels = ['#c1c0b7', '#deded7', '#e5e3dc', '#dfdfd9', '#e5e4dc', '#e9
 const windowSeal = '#585e5e';
 const windowMetal = '#7a8383';
 const limestoneFoot = '#c6c2b6';
+const officeGlassDepth = .143;
+const officeGlassInset = .102;
 
 export function cladOfficeWall(parent, width, bottom, top, openings, glass, seed, palette = stonePanels) {
   const height = top - bottom;
@@ -73,17 +76,17 @@ export function cladOfficeWall(parent, width, bottom, top, openings, glass, seed
     box(parent, '#a9aba3', x, y + h / 2 - .016, .087, w, .036, .179, false);
     box(parent, '#d7d7ce', x, y - h / 2 + .020, .058, w + .024, .047, .179, false);
     box(parent, windowSeal, x, y, .190, w - .056, h - .056, .085, false);
-    const section = (w - .102) / panes;
+    const section = (w - officeGlassInset) / panes;
     for (let paneIndex = 0; paneIndex < panes; paneIndex++) {
-      const px = x - (w - .102) / 2 + (paneIndex + .5) * section;
+      const px = x + (paneIndex - (panes - 1) / 2) * section;
       const material = glazing[(i * 5 + paneIndex + seed + Math.floor(i / 6)) % glazing.length];
-      face(parent, material, px, y, .143, section - .025, h - .102);
+      face(parent, material, px, y, officeGlassDepth, section - .025, h - officeGlassInset);
       if (paneIndex) box(parent, windowMetal, px - section / 2, y, .131, .027, h - .067, .033, false);
     }
   }
 }
 
-function curvedOfficeCorner(parent, x, z, radius, height, floorLights) {
+function curvedOfficeCorner(parent, x, z, radius, height) {
   const segments = 6;
   const arc = Array.from({ length: segments + 1 }, (_, i) => {
     const angle = i * officeCornerSweep / segments;
@@ -113,10 +116,6 @@ function curvedOfficeCorner(parent, x, z, radius, height, floorLights) {
     for (let level = 0; level < 9; level++) {
       const floor = base + level * panePitch;
       face(facet, level < 2 && i < 4 ? darkGlass : glass, 0, floor + panePitch / 2, -.028, width + .018, panePitch);
-      if (level >= 2 && (level + i) % 5 === 0) {
-        floorLights[level - 2].window(facet, 0, floor + panePitch / 2, -.040,
-          width - .035, panePitch - .095, i % 2 === 0, false);
-      }
       box(facet, '#a4afb0', 0, floor, -.040, width + .037, .041, .046, false);
     }
     box(facet, '#7f9298', -width / 2, (base + cap) / 2, -.035, .035, cap - base, .035, false);
@@ -124,7 +123,7 @@ function curvedOfficeCorner(parent, x, z, radius, height, floorLights) {
   return arc;
 }
 
-function officeRibbon(parent, glass, x, y, z, width, height, columns, shade) {
+function officeRibbon(parent, glass, x, y, z, width, height, columns, shade, lights = null) {
   const seeThrough = glass[0].transparent;
   if (seeThrough) {
     box(parent, '#4d5b58', x, y + height / 2, z, width + .055, .061, .081, false);
@@ -139,6 +138,7 @@ function officeRibbon(parent, glass, x, y, z, width, height, columns, shade) {
     box(parent,'#827e70',pos-step/2,y,z-.025,.034,height,.045,false);
   }
   box(parent,'#a79a85',x,y-height/2,z-.028,width+.038,.045,.066,false);
+  lights?.window(parent, x, y, z - .011, width - .039, height - .035);
 }
 
 function towerMural() {
@@ -178,7 +178,7 @@ function rearOfficeTower(town, lamps, glass) {
   box(tower, '#c9c3b6', -.60, height + .38, depth * .62, 3.99, .67, 4.08, false);
   box(tower, '#a3a299', 0, .087, -.016, width, .17, .12, false);
   for (const row of [2, 6]) {
-    lamps.circuit('alley-tower-' + row).window(tower, slotX, rows[row].y, .135, .47, 1.31, true);
+    lightOfficeOpening(tower, lamps.circuit('alley-tower-' + row, 'building', { white: true }), rows[row]);
   }
   const muralX = 1.90;
   box(tower, '#504b42', muralX, 1.78, -.11, 1.78, 1.96, .16, false);
@@ -192,8 +192,7 @@ function rearOfficeTower(town, lamps, glass) {
   cladOfficeWall(side, depth, .12, height, openings, glass, 266,
     ['#c0b9a7', '#ddd4c1', '#d9d0be', '#e4dac6', '#ded7c4']);
   for (const row of [0, 2, 5]) {
-    const { x, y, h } = openings[row];
-    lamps.circuit('tower-side-' + row).window(side, x + .35, y, .135, .68, h - .05, true);
+    lightOfficeOpening(side, lamps.circuit('tower-side-' + row, 'building', { white: true }), openings[row]);
   }
 }
 
@@ -205,19 +204,15 @@ function rowsOfOfficeWindows(span, floors) {
   })));
 }
 
-function lightOfficePane(parent, lights, { x, y, w, h, panes }, index, cold) {
-  const paneWidth = (w - .102) / panes;
-  const px = x + (index - (panes - 1) / 2) * paneWidth;
-  lights.window(parent, px, y, .135, paneWidth - .033, h - .085, cold);
+function lightOfficeOpening(parent, lights, { x, y, w, h }) {
+  // One room sits behind the whole opening. The metal mullions still cover the light.
+  lights.window(parent, x, y, officeGlassDepth, w - officeGlassInset - .025, h - officeGlassInset);
 }
 
-function lightOfficeRows(parent, windows, floorLights, offset) {
+function lightOfficeRows(parent, windows, floorLights) {
   const columns = windows.length / floorLights.length;
-  for (const [row, lights] of floorLights.entries()) {
-    for (let col = (row + offset) % Math.min(columns, 3); col < columns; col += 3) {
-      const window = windows[row * columns + col];
-      lightOfficePane(parent, lights, window, (row + col + offset) % window.panes, (row + col) % 3 === 0);
-    }
+  for (const [index, window] of windows.entries()) {
+    lightOfficeOpening(parent, floorLights[Math.floor(index / columns)], window);
   }
 }
 
@@ -234,11 +229,11 @@ function officeWingAlongRightStreet(town, floors, glass, floorLights) {
   }
   box(wing, '#d3d1c8', .155, height / 2, (depth + .30) / 2, length - .27, height, depth - .30, false);
   cladOfficeWall(wing, length + .018, .095, height, upperWindows.concat(groundWindows), glass, 8404);
-  lightOfficeRows(wing, upperWindows, floorLights, 1);
+  lightOfficeRows(wing, upperWindows, floorLights);
   const end = groupAt(wing, -length / 2, 0, depth / 2, Math.PI / 2);
   const endWindows = rowsOfOfficeWindows(depth, floors);
   cladOfficeWall(end, depth, .095, height, endWindows, glass, 8462);
-  lightOfficeRows(end, endWindows, floorLights, 2);
+  lightOfficeRows(end, endWindows, floorLights);
   box(wing, '#cecac1', 0, height + .016, depth / 2, length + .014, .026, depth + .012, false);
   box(wing, limestoneFoot, 0, .094, .026, length, .173, .129, false);
   box(wing, '#d7d5cb', 0, height + .029, .070, length + .078, .092, .267, false);
@@ -252,9 +247,9 @@ export function courtyardOffices(town, lamps, plants, { brick, glass }) {
   const half = width / 2;
   const b = groupAt(town, (left + right) / 2, 0, near);
   const floors = Array.from({ length: 7 }, (_, row) => 3.48 + row * 1.39);
-  const floorLights = floors.map((_, row) => lamps.circuit('right-office-floor-' + row, 'office'));
+  const floorLights = floors.map((_, floor) => lamps.circuit('right-office-floor-' + floor, 'office', { floor, white: true }));
   const curveX = -half + officeCornerRadius;
-  const arc = curvedOfficeCorner(b, curveX, officeCornerSetback, officeCornerRadius, height, floorLights);
+  const arc = curvedOfficeCorner(b, curveX, officeCornerSetback, officeCornerRadius, height);
   const [frontEdge] = arc.at(-1);
   const base = 2.44;
 
@@ -278,14 +273,12 @@ export function courtyardOffices(town, lamps, plants, { brick, glass }) {
   const bayWindows = floors.map((y, row) => ({ x: .06, y, w: row < 2 ? 2.21 : 2.43, h: .74, panes: 2 }));
   cladOfficeWall(facade, ribbonWidth, base, height, facadeWindows, windowGlass, 420);
   cladOfficeWall(bay, bayWidth, base, height, bayWindows, windowGlass, 423);
-  for (const [row, lights] of floorLights.entries()) {
-    lightOfficePane(facade, lights, facadeWindows[row], (row + 1) % 3, row % 3 === 1);
-    if (row % 3 !== 1) lightOfficePane(bay, lights, bayWindows[row], row % 2, row % 2 !== 0);
-  }
+  lightOfficeRows(facade, facadeWindows, floorLights);
+  lightOfficeRows(bay, bayWindows, floorLights);
   box(b, '#d4d2c7', half - bayWidth + .028, (base + height) / 2, -.023, .045, height - base, .24, false);
   box(b, '#dfddd3', half - bayWidth / 2, height + .039, -.066, bayWidth + .028, .087, .231, false);
 
-  const officeLights = lamps.circuit('ivy-ground-floor', 'office');
+  const officeLights = lamps.circuit('ivy-ground-floor', 'office', { white: true });
   const clearGlass = translucentGlass(glass, .17);
   buildOfficeInterior(b, officeLights, depth);
   const entryPanes = [[-2.33,1.21],[-.79,1.48],[.84,1.48],[2.43,1.43],[4.02,1.40],[5.14,.59]];
@@ -299,7 +292,7 @@ export function courtyardOffices(town, lamps, plants, { brick, glass }) {
   }
   box(b, '#77756b', (edge + half) / 2, 1.23, -.014, half - edge, 2.45, .228, false);
   for (const y of [.11, 2.317]) box(b, limestoneFoot, (frontEdge + half) / 2, y, -.025, half - frontEdge, .23, .25, false);
-  const entry = lamps.circuit('ivy-entry', 'entry');
+  const entry = lamps.circuit('ivy-entry', 'entry', { white: true });
   for (const x of [-2.40, 2.64]) entry.sconce(b, x, 2.09, -.204, .140);
   box(b, '#74776d', -1.13, 2.370, -.265, 3.48, .11, .57, false);
   box(b, '#b9b8ad', -1.13, 2.445, -.257, 3.58, .045, .63, false);
@@ -307,7 +300,7 @@ export function courtyardOffices(town, lamps, plants, { brick, glass }) {
   const alleyWall = groupAt(b, half, 0, depth / 2, -Math.PI / 2);
   const alleyWindows = rowsOfOfficeWindows(depth, floors);
   cladOfficeWall(alleyWall, depth, base, height, alleyWindows, windowGlass, 710);
-  lightOfficeRows(alleyWall, alleyWindows, floorLights, 0);
+  lightOfficeRows(alleyWall, alleyWindows, floorLights);
   box(alleyWall, '#d7d5cb', 0, height + .029, .024, depth + .018, .078, .131, false);
   officeRibbon(alleyWall, clearGlass, 0, 1.335, -.021, depth - .16, 1.94, 8, 1);
   box(alleyWall, '#b4b2a8', 0, .20, -.018, depth, .34, .19, false);
@@ -327,8 +320,8 @@ export function cafeFacade(town, lamps, plants, { cafeBrick, stone, glass }) {
   const yBase = 4.03;
   for (let row = 0; row < 7; row++) {
     const y = yBase + row * .962;
-    officeRibbon(entry, glass, .59, y, -.681, 3.86, .936, 5, row % 3);
-    if (row % 2 === 0) lamps.circuit('cafe-building-' + row).window(entry, .59 + (row % 3 - 1) * .772, y, -.711, .728, .895);
+    const lights = row % 2 === 0 ? lamps.circuit('cafe-building-' + row) : null;
+    officeRibbon(entry, glass, .59, y, -.681, 3.86, .936, 5, row % 3, lights);
   }
   for (const x of [-1.38,2.56]) box(entry, '#6b5949', x, 7.13, -.692, .064, 7.08, .066, false);
   for (const [x,y] of [[-3.10,5.47],[-3.11,8.32],[3.61,5.01],[3.53,7.58],[3.51,10.1]]) {
@@ -337,6 +330,8 @@ export function cafeFacade(town, lamps, plants, { cafeBrick, stone, glass }) {
   box(entry, '#55463c', ...canopy.center, ...canopy.size, false);
   box(entry, '#58463b', .44, 3.571, -.735, 4.05, .733, .14, false);
   face(entry, textPanel('SWEET SCENTS', '#58463b', '#f4e0be', 158, 24), 1.12, 3.653, -.820, 2.54, .293);
+  const cafeLetters = textPanel('SWEET SCENTS', 'transparent', '#fff7e7', 158, 24).map;
+  lamps.circuit('cafe-sign', 'sign').sign(entry, cafeLetters, 1.12, 3.653, -.820, 2.54, .293);
   face(entry, textPanel('coffee & cake', '#58463b', '#efdcbd', 110, 20), 1.15, 3.427, -.820, 1.55, .14);
   const lobby = groupAt(entry, 5.45, 0, -.05);
   box(lobby, '#5b5347', 0,1.61,.57,1.45,3.18,1.2,false);
@@ -348,10 +343,9 @@ export function cafeFacade(town, lamps, plants, { cafeBrick, stone, glass }) {
   box(entry, '#5a5146', 5.42,3.328,-.06,1.62,.251,.69,false);
   const nextShop=groupAt(entry,-6.02,0,.16);
   box(nextShop,'#d1c5af',0,1.57,.91,2.64,3.12,1.92,false);
-  officeRibbon(nextShop,glass,0,1.47,-.10,2.52,2.29,2,1);
+  officeRibbon(nextShop,glass,0,1.47,-.10,2.52,2.29,2,1,lamps.circuit('corner-shop'));
   box(nextShop,'#5b5246',0,2.78,-.150,2.64,.259,.614,false);
   box(nextShop,'#cbbda4',0,3.12,-.051,2.73,.18,.89,false);
-  lamps.circuit('corner-shop').window(nextShop,.56,1.46,-.142,1.13,1.97);
   for (const x of [-4.41,4.41]) {
     box(entry, stone, x, 1.58, .023, .25, 3.14, .21, false);
     entrance.sconce(entry, x, 2.45, -.13, .036);
@@ -399,10 +393,10 @@ function brickLane(town, lamps, { brick, stone, glass }, grille) {
       for (let column = 0; column < 5; column++) {
         const px = (column - 2) * width / 5;
         if (row === 0 && column === 2) continue;
-        pane(g, glass[(column + row) % 2], px, y, -.040, column % 2 ? 1.11 : .90, .87, { split: true });
+        const lights = (2 * column + row) % 7 === 4 ? lamps.circuit('brick-' + x + '-' + row) : null;
+        pane(g, glass[(column + row) % 2], px, y, -.040, column % 2 ? 1.11 : .90, .87, { split: true, lights });
         box(g, '#d7b99c', px, y + .525, -.048, (column % 2 ? 1.11 : .90) + .15, .071, .098, false);
         if (row > 0 && (column + row * 2) % 4 === 0) fanUnit(g, grille, px + .25, y - .568);
-        if ((2 * column + row) % 7 === 4) lamps.circuit('brick-' + x + '-' + row).window(g, px, y, -.095, .87, .73);
       }
     }
     pane(g, glass[0], -.04, 1.033, -.073, .89, 1.83, { split: true, sill: false });
@@ -412,15 +406,11 @@ function brickLane(town, lamps, { brick, stone, glass }, grille) {
     const corner = groupAt(g,width/2+.012,0,2.73,-Math.PI/2);
     for(let row=0;row<levels;row++) for(const px of [-1.62,.41,1.91]){
       const y=1.22+row*pitch;
-      pane(corner,glass[row%3],px,y,-.055,.91,.83,{split:true});
+      const lights = row % 2 === 0 && px === -1.62 ? lamps.circuit('brick-return-' + x + '-' + row) : null;
+      pane(corner,glass[row%3],px,y,-.055,.91,.83,{split:true,lights});
       if (row > 0 && px === .41) fanUnit(corner,grille,px,y-.57);
-      if(row % 2 === 0 && px===-1.62) lamps.circuit('brick-return-'+x+'-'+row).window(corner,px,y,-.104,.82,.71);
     }
   }
-  const sign = groupAt(town, -7.37, 0, 10.00, -.23);
-  rod(sign, '#726e62', [0,.11,0],[0,2.57,0], .046, 6, false);
-  box(sign, '#695142', -.375, 2.02, 0, .700, .913, .049, false);
-  face(sign, textPanel('COFFEE', '#57463a', '#fae3b7', 66, 34), -.375, 2.025, -.032, .64, .66);
   box(town, '#c9b7a0', -6.12, .438, 8.34, .16, .88, 3.02, false);
   box(town, '#e1d0b8', -6.12, .888, 8.34, .21, .068, 3.11, false);
 }
@@ -444,7 +434,8 @@ function balconyTower(town, lamps, { brick, glass }, grille) {
     for(let row=0;row<floors;row++){
       const y=1.34+row*1.52;
       box(wing,'#e5ccb1',0,y-.587,-.352,6.49,.145,.79,false);
-      officeRibbon(wing,glass,-.17,y+.045,-.173,3.54,1.04,3,row%3);
+      const lights = row % 3 !== 1 ? lamps.circuit('apartments-' + direction + '-' + row) : null;
+      officeRibbon(wing,glass,-.17,y+.045,-.173,3.54,1.04,3,row%3,lights);
       for(const x of [-2.46,2.48]){
         const glassCircle=cylinder(wing,'#4e6f73',x,y+.016,-.152,.485,.078,16,.485,false);
         glassCircle.rotation.x=Math.PI/2;
@@ -458,7 +449,6 @@ function balconyTower(town, lamps, { brick, glass }, grille) {
       }
       box(wing,'#cfbd9e',0,y-.123,-.804,6.35,.044,.057,false);
       if(row%2===0) fanUnit(wing,grille,-1.68,y-.342);
-      if(row%3!==1) lamps.circuit('apartments-'+direction+'-'+row).window(wing, -.17+(row%3-1)*1.18, y+.045,-.206,1.116,.99);
     }
   }
 }

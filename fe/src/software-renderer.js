@@ -358,7 +358,9 @@ export class SoftwareRenderer {
     }
     const matrix = mesh.matrixWorld.elements;
     const same = entry.worldMatrix.length && matrix.every((value, i) => value === entry.worldMatrix[i]);
-    const smooth = Boolean(entry.normals && mesh.material.isMeshLambertMaterial && !mesh.material.flatShading);
+    const material = mesh.material;
+    const smooth = Boolean(entry.normals && (material.isMeshLambertMaterial || material.userData.streetFacade)
+      && !material.flatShading);
     if (!same || entry.lightVersion !== this.lightVersion || entry.positionVersion !== entry.positions.version
       || entry.smooth !== smooth || (smooth && entry.normalVersion !== entry.normals.version)) {
       entry.smooth = smooth;
