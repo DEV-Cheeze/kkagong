@@ -134,7 +134,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
             frameShade = sunSample.shade * visibleSun;
           }
         }
-        if (hasTabletopShadows && !glassFoot) tableShade = sampleTabletopShadow(tabletopShadows, worldX, worldY, worldZ);
+        if (hasTabletopShadows && !glassFoot && !(style & 16)) tableShade = sampleTabletopShadow(tabletopShadows, worldX, worldY, worldZ);
         if (w > 1) lift = exteriorLift;
         inside = u >= 0 && u <= 1 && v >= 0 && v <= 1 && w >= 0 && w <= 1;
         if (inside) {

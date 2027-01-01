@@ -285,10 +285,15 @@ function paintNotebookAvatar(target, member) {
   scene?.paintAvatarPreview(target, member.activity, member.avatar, 1);
 }
 const cheerInbox = get('cheer-inbox-toggle');
+const cheerInboxAnchor = get('cheer-inbox-anchor');
+const cheerNoteHint = get('cheer-note-hint');
 const cheerNotes = attachCheerNotes({
   accountId: () => guest?.userId ?? null,
   nickname: () => session.nickname,
-  onStack: unread => { get('cheer-inbox-anchor').hidden = !unread; },
+  onStack: unread => {
+    cheerInboxAnchor.hidden = !unread;
+    scene?.setCheerNote(unread);
+  },
   onSend: (...args) => presence.sendCheerNote(...args),
   announce,
   beforeRead() {
@@ -1243,6 +1248,12 @@ if (guestError) {
     canSelectSeat,
     onSeatMarker: showSeatMarker,
     onGuest: selectGuest,
+    onCheerNote: () => cheerNotes.openInbox(),
+    onCheerNoteHover: point => positionPin(cheerNoteHint, point && {
+      x: Math.max(-.8, Math.min(.8, point.x)),
+      y: Math.max(-.88, Math.min(.84, point.y))
+    }),
+
     menuBoardButton,
     onMenuBoard: showMenuBoard,
     onOrderMenu: openCoffeeMenu,
@@ -1262,6 +1273,7 @@ if (guestError) {
     tableProp: tableStyle.prop,
     tablePropColor: tableStyle.propColor
   });
+  scene.setCheerNote(!cheerInboxAnchor.hidden);
   if (!scene.seats.some(seat => seat.id === session.seat)) {
     session.seated = false;
     session.seat = scene.selection.id;
