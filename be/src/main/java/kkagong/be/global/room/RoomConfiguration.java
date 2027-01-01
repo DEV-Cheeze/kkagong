@@ -8,7 +8,7 @@ public class RoomConfiguration {
 
   @Bean
   public RoomSettings settings(){
-    return new RoomSettings(20);
+    return new RoomSettings(RoomSettings.DEFAULT_SEAT_COUNT);
   }
 
 }

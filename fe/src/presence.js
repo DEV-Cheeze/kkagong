@@ -287,7 +287,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoff
   async function updateSeat() {
     if (updatingSeat || !assignment || !pendingSeat) return;
     const seatNumber = getSeats().indexOf(pendingSeat.seat) + 1;
-    if (!seatNumber || seatNumber > 20) return finishSeat(false, '카페 좌석 정보를 확인해 주세요.');
+    if (!seatNumber) return finishSeat(false, '카페 좌석 정보를 확인해 주세요.');
     if (assignment.seatIndex === seatNumber - 1) return finishSeat(true);
     updatingSeat = true;
     const requested = pendingSeat;

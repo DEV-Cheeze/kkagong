@@ -21,12 +21,16 @@ export function buildCafeSeating(parent, leafMaterials) {
   const seats = [];
   const east = -Math.PI / 2;
   const west = Math.PI / 2;
+  const [rightX, rightZ] = cafeTableCenters.right;
+  const rightFrontZ = rightZ + 1.80;
+  const rightBenchX = 4.20;
+  const rightChairX = 2 * rightX - rightBenchX;
 
   const benchEntries = [
-    ['window', 'window-bench', '창가 벤치', -4.20, 3.06, 2.57],
+    ['window', 'window-bench', '창가 벤치', -4.20, 3.06, 1.76],
     ['wall', 'lower-bench', '왼쪽 테이블 벤치', -4.20, -.60, .86],
-    ['long', 'counter-bench', '카운터 옆 벤치', 4.20, -2.35, 2.66],
-    ['right', 'right-bench', '오른쪽 벽 벤치', 4.20, 2.54, 1.96]
+    ['long', 'counter-bench', '카운터 옆 벤치', 4.20, -2.35, 1.76],
+    ['right', 'right-bench', '오른쪽 벽 벤치', rightBenchX, rightZ, .98]
   ];
 
   const tabletops = new Map();
@@ -35,7 +39,7 @@ export function buildCafeSeating(parent, leafMaterials) {
     { id: 'wall', radius: .70, chairs: [['wall-a', '왼쪽 벽 A', -1.99, -.71, east]] },
     { id: 'counter', radius: .58, chairs: [['counter-a', '카운터 앞 A', -3.42, -3.63, 0], ['counter-b', '카운터 앞 B', -3.42, -1.86, Math.PI]] },
     { id: 'long', radius: 1.27, depth: 1.93, chairs: [['long-a', '긴 테이블 A', 2.03, -2.66, west], ['long-b', '긴 테이블 B', 2.03, -1.78, west]] },
-    { id: 'right', radius: .76, chairs: [['right-a', '오른쪽 벽 A', 2.01, 1.99, west], ['right-b', '오른쪽 벽 B', 3.05, 3.10, Math.PI]] },
+    { id: 'right', radius: .76, chairs: [['right-a', '오른쪽 벽 A', rightChairX, rightZ, west]] },
     { id: 'entry', radius: .55, chairs: [['entry-a', '입구 A', -1.00, 5.10, west], ['entry-b', '입구 B', .74, 5.10, east]] }
   ]) {
     const [x, z] = cafeTableCenters[conf.id];
@@ -49,6 +53,17 @@ export function buildCafeSeating(parent, leafMaterials) {
   }
   for (const [tableId, ...entry] of benchEntries) {
     for (const seat of bench(parent, ...entry)) seats.push({ ...seat, tabletop: tabletops.get(tableId) });
+  }
+
+  const rightFrontTable = placeTable(parent, rightX, rightFrontZ, .76);
+  const rightFrontChair = {
+    id: 'right-b', name: '오른쪽 벽 B', x: rightChairX, z: rightFrontZ,
+    heading: west, height: .58, kind: 'chair', tabletop: rightFrontTable
+  };
+  seats.push(rightFrontChair);
+  chair(parent, rightFrontChair, true);
+  for (const seat of bench(parent, 'right-front-bench', '오른쪽 벽 벤치', rightBenchX, rightFrontZ, .98)) {
+    seats.push({ ...seat, tabletop: rightFrontTable });
   }
 
   for (const [seed, x, z, size, pot] of [
