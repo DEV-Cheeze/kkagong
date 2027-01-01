@@ -66,6 +66,7 @@ function readState() {
       autoStart: saved.autoStart === true,
       browserPhase: saved.browserPhase === true,
       customSettings: saved.customSettings === true,
+      startGuide: typeof saved.startGuide === 'boolean' ? saved.startGuide : undefined,
       lastCompletedInterval: saved.lastCompletedInterval
     };
   } catch {
@@ -112,7 +113,7 @@ function buildChimeControls(container) {
   return { phase, volume, level, button, volumeLabel, volumeButton };
 }
 
-export function attachTimer({ onActivity, announce, stomp, onError }) {
+export function attachTimer({ onActivity, announce, stomp, onError, firstVisit = false }) {
   const get = id => document.getElementById(id);
   const dockCycleMeter = get('dock-cycle-meter');
   const dockCycleMarks = [...dockCycleMeter.children];
@@ -140,6 +141,9 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   const buttonsFor = action => [...document.querySelectorAll('[data-timer-action="' + action + '"]')];
   const actions = { start: buttonsFor('start'), pause: buttonsFor('pause'), stop: buttonsFor('stop'), skip: buttonsFor('skip') };
   const state = readState();
+  const dock = get('timer-dock');
+  const otherDockActions = dock.querySelector('.dock-extra-actions');
+  state.startGuide ??= firstVisit && !state.end && state.remaining === state.total && !state.count;
   const history = createFocusHistory();
   const cupHistory = createFocusHistory('kkagong-server-focus-segment:');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -342,6 +346,12 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     const end = next ? state.end + next.duration : state.end;
     const total = next ? next.duration : state.total;
     const running = end > now;
+    const startedFirstFocus = state.startGuide && running && shownPhase === 'focus';
+    const revealActions = startedFirstFocus && dock.hasAttribute('data-start-guide') && !reducedMotion.matches;
+    if (startedFirstFocus) {
+      state.startGuide = false;
+      save();
+    }
     const remaining = end ? Math.max(0, end - now) : state.remaining;
     const seconds = Math.ceil(remaining / 1000);
     if (seconds !== lastSeconds) {
@@ -363,9 +373,10 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       lastMeterRemaining = remaining;
     }
     const paused = serverManaged ? remote?.status === 'PAUSED' : !running && state.remaining < state.total;
+    const intro = state.startGuide && shownPhase === 'focus' && !running && !paused;
     const blocked = busy || expired || (serverManaged && !remote);
     const skipUnavailable = serverManaged && isFocusReady();
-    const signature = [shownPhase, end, running, paused, blocked, skipUnavailable, serverManaged, state.count, state.sound].join(',');
+    const signature = [shownPhase, end, running, paused, blocked, skipUnavailable, serverManaged, state.count, state.sound, intro].join(',');
     if (signature === lastControls) return;
     lastControls = signature;
     for (const label of nodes.phaseLabels) setText(label, phase.label);
@@ -373,8 +384,18 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     for (const label of nodes.statuses) setText(label, status);
     const startLabel = paused ? '계속' : '시작';
     for (const label of nodes.startLabels) setText(label, startLabel);
-    setAttribute(nodes.dockStart, 'aria-label', startLabel);
-    setAttribute(nodes.dockStart, 'data-tooltip', startLabel);
+    if (intro) dock.removeAttribute('data-start-reveal');
+    dock.toggleAttribute('data-start-guide', intro);
+    otherDockActions.inert = intro;
+    if (revealActions) {
+      dock.setAttribute('data-start-reveal', '');
+      const animations = otherDockActions.getAnimations({ subtree: true });
+      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+        dock.removeAttribute('data-start-reveal');
+      });
+    }
+    setAttribute(nodes.dockStart, 'aria-label', intro ? '집중 시작하기' : startLabel);
+    setAttribute(nodes.dockStart, 'data-tooltip', intro ? '집중 시작하기' : startLabel);
     for (const button of actions.start) button.disabled = blocked || running;
     for (const button of actions.pause) button.disabled = blocked || !running;
     for (const button of actions.stop) button.disabled = blocked || !running && !paused;
@@ -660,6 +681,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     paint();
   });
   setInterval(refresh, 250);
+  if (state.startGuide) save();
   refresh();
   return {
     openSettings,

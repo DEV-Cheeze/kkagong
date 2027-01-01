@@ -1204,7 +1204,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const timer = attachTimer({
-  announce, stomp, onError: reportError,
+  announce, stomp, onError: reportError, firstVisit: !session.nickname,
   onActivity(next, end, focusActive) {
     activity = next;
     activityEnd = end;
