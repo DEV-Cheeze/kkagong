@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -85,8 +86,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.AfterReturningAdvice;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -198,8 +202,11 @@ class RoomStompIntegrationTest {
   @Autowired
   private SimpUserRegistry userRegistry;
 
-  @MockitoSpyBean
+  @Autowired
   private GuestStompSessionRegistry sessionRegistry;
+
+  @Autowired
+  private HandledDisconnectProbe disconnectProbe;
 
   @Autowired
   private GuestSessionRecoveryService recoveryService;
@@ -279,6 +286,7 @@ class RoomStompIntegrationTest {
         http.close();
       }
     } finally {
+      disconnectProbe.clear();
       guestIdsWithFixtures.forEach(roomManager::removeParticipation);
       focusIdsWithFixtures.forEach(id -> {
         // 미정산분을 조회한 타이머도 고정 시각까지 정산해 종료 훅의 저장 대상에 다시 들어가지 않게 한다.
@@ -3061,15 +3069,7 @@ class RoomStompIntegrationTest {
   }
 
   private BlockingQueue<SessionDisconnectEvent> observeHandledDisconnects(GuestSession guest) {
-    BlockingQueue<SessionDisconnectEvent> handledDisconnects = new LinkedBlockingQueue<>();
-    String guestName = Long.toString(guest.guestId());
-    doAnswer(invocation -> {
-      invocation.callRealMethod();
-      handledDisconnects.add(invocation.getArgument(0, SessionDisconnectEvent.class));
-      return null;
-    }).when(sessionRegistry).onDisconnected(argThat(event -> event.getUser() != null
-        && guestName.equals(event.getUser().getName())));
-    return handledDisconnects;
+    return disconnectProbe.observe(Long.toString(guest.guestId()));
   }
 
   private ApplicationListener<ApplicationEvent> observeLastDisconnects(GuestSession guest,
@@ -3449,9 +3449,46 @@ class RoomStompIntegrationTest {
   static class FixedClockConfig {
 
     @Bean
+    static HandledDisconnectProbe handledDisconnectProbe() {
+      return new HandledDisconnectProbe();
+    }
+
+    @Bean
     @Primary
     RoomTestClock roomTestClock() {
       return new RoomTestClock(new AtomicReference<>(NOW), ZoneOffset.UTC);
+    }
+  }
+
+  private static final class HandledDisconnectProbe implements BeanPostProcessor {
+
+    private final Map<String, BlockingQueue<SessionDisconnectEvent>> observations = new ConcurrentHashMap<>();
+
+    @Override
+    public Object postProcessAfterInitialization(Object bean, String beanName) {
+      if (!(bean instanceof GuestStompSessionRegistry)) {
+        return bean;
+      }
+      // STOMP 스레드가 실행 중인 레지스트리를 테스트마다 다시 스텁하지 않는다.
+      var proxy = new ProxyFactory(bean);
+      proxy.setProxyTargetClass(true);
+      proxy.addAdvice((AfterReturningAdvice) (result, method, args, target) -> {
+        if (args.length == 1 && args[0] instanceof SessionDisconnectEvent event && event.getUser() != null) {
+          var events = observations.get(event.getUser().getName());
+          if (events != null) {
+            events.add(event);
+          }
+        }
+      });
+      return proxy.getProxy();
+    }
+
+    BlockingQueue<SessionDisconnectEvent> observe(String guestName) {
+      return observations.computeIfAbsent(guestName, ignored -> new LinkedBlockingQueue<>());
+    }
+
+    void clear() {
+      observations.clear();
     }
   }
 
