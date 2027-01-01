@@ -349,7 +349,7 @@ function icePieces(parent, withLemon) {
     const cube = addMesh(piece, roundedIce(size), materials.ice, 0, 0, 0, false);
     cube.rotation.set(.32, 0, -.26);
     cube.renderOrder = 20;
-    return { piece, turn, rise };
+    return { piece, turn, rise, size };
   });
 }
 
@@ -364,7 +364,7 @@ function floatingLemon(parent) {
   return slice;
 }
 
-export function createCoffeeCup(parent, kind) {
+export function createCoffeeCup(parent, kind, { prepareIce = false } = {}) {
   materials ??= initializeMaterials();
   const model = groupAt(parent);
   model.scale.setScalar(.7);
@@ -375,8 +375,9 @@ export function createCoffeeCup(parent, kind) {
   const clearance = hot ? .0026 : .0012;
   const body = groupAt(model);
   (hot ? ceramicDetails : glassDetails)(body);
+  let straw;
   if (!hot) {
-    const straw = addMesh(model, strawGeometry, ceramicMaterial('#cdbc9f'), ...strawStart.toArray(), false);
+    straw = addMesh(model, strawGeometry, ceramicMaterial('#cdbc9f'), ...strawStart.toArray(), false);
     straw.name = 'straw';
     straw.quaternion.copy(strawAngle);
   }
@@ -413,10 +414,21 @@ export function createCoffeeCup(parent, kind) {
   let level = bottom;
   let radius = base;
   let wasMoving = false;
+  let visibleIce = prepareIce ? 0 : ice.length;
   model.visible = false;
 
   return {
     model, body,
+    pourHeight: full * model.scale.y,
+    iceCount: ice.length,
+    iceScoopHeight: hot ? undefined : (bottom + height) * model.scale.y + .086,
+    setIceCount(count) { visibleIce = count; },
+    iceLanding(index, point) {
+      const { piece, size } = ice[index];
+      // Return the landing point in world coordinates for the barista's ice animation.
+      model.localToWorld(point.set(piece.position.x, .048 + index * .006, piece.position.z));
+      return size * model.scale.y * .93;
+    },
     animate(sample, now, time, camera, motion, stir = 0) {
       if (!model.visible) return false;
       const fraction = remainingCoffee(sample, now) / fullCupMs;
@@ -426,6 +438,7 @@ export function createCoffeeCup(parent, kind) {
       const ripplePhase = phase * 1.21;
       const rippleHeight = .0018 + .0038 * stir;
       const filled = fraction > .001;
+      if (straw && prepareIce) straw.visible = fraction >= .98;
       surface.visible = liquid.visible = filled;
       if (back) back.visible = filled;
       if (fraction !== fill || motion || wasMoving) {
@@ -453,12 +466,14 @@ export function createCoffeeCup(parent, kind) {
       }
       wasMoving = motion;
       for (const [i, { piece, turn, rise }] of ice.entries()) {
+        piece.visible = i < visibleIce;
         const bob = motion ? Math.sin(phase + i * 1.6) * .0034 + Math.sin(phase * 3.7 + i * 1.6) * .009 * stir : 0;
         piece.position.y = Math.max(.048 + i * .006, level + rise + bob);
         piece.rotation.y = turn + tipX * 2;
         piece.scale.setScalar(.62 + .38 * fraction);
       }
       if (lemon) {
+        lemon.visible = !prepareIce || filled;
         const afloat = THREE.MathUtils.smoothstep(level - bottom, .008, .039);
         const x = -radius * (.32 + tipX * .3);
         const z = radius * (.08 + tipZ * .4);

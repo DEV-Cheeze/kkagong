@@ -1,3 +1,4 @@
+import { createSpeechTyper } from './speech-text.js';
 import { attachCheerNotes } from './cheer-notes.js';
 import { attachTimer } from './timer.js';
 import { attachFocusTimer } from './focus-timer.js';
@@ -55,6 +56,13 @@ const viewport = get('scene-viewport');
 const pin = get('seat-pin');
 const menuBoardButton = get('menu-board-order');
 const presenceLabels = get('presence-labels');
+const baristaBubble = get('barista-speech');
+const baristaAnnouncement = get('barista-announcement');
+const baristaTyper = createSpeechTyper(get('barista-speech-text'), get('barista-speech-remainder'));
+const localBaristaGuest = Symbol('local barista guest');
+let baristaMessage;
+let greetedByBarista = false;
+let baristaFarewellTimer;
 const visitorPins = new Map();
 const guests = new Map();
 const occupiedSeats = new Set();
@@ -324,9 +332,7 @@ presence = attachCafePresence({
   getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
   getCoffee: () => session.seated && session.order ? coffeeSample() : null,
   onCheerNote: cheerNotes.receive,
-  onCoffeeOrder({ nickname, drink }) {
-    announce(nickname + ': ' + t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[drink]) }));
-  },
+  onBarista: interaction => scene?.requestBarista(interaction),
   onMembers(members, online, serverTime) {
     guests.clear();
     occupiedSeats.clear();
@@ -574,6 +580,7 @@ window.addEventListener('pageshow', updateSocialLinkStatus);
 window.addEventListener('storage', updateSocialLinkStatus);
 onLanguageChange(updateSocialLinkStatus);
 closeSocialLink.addEventListener('click', () => socialLinkDialog.close());
+socialLinkDialog.addEventListener('close', () => scene?.invalidate());
 socialLinkDialog.addEventListener('cancel', event => {
   if (closeSocialLink.disabled) event.preventDefault();
 });
@@ -700,12 +707,18 @@ const visit = attachVisit({
     refreshProfile();
     updateRoomControls();
     presence.shareCoffeeOrder(choice);
-    announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
+    if (inMyRoom()) announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
+    else {
+      greetOnCafeEntry();
+      scene?.requestBarista({ type: 'order', drink: choice, nickname: session.nickname, guestKey: localBaristaGuest });
+    }
     if (!session.seated) requestAnimationFrame(() => canvas.focus({ preventScroll: true }));
   },
   onSolo() { moveSpace('my-room'); }
 });
 get('visit-dialog').addEventListener('close', () => {
+  greetOnCafeEntry();
+  scene?.invalidate();
   if (session.nickname && (inMyRoom() || session.order)) {
     bulletin.enter().then(startTutorialWhenReady);
   }
@@ -748,6 +761,15 @@ function moveSpace(next) {
     session.seated = false;
   }
   scene.setSpace(next, session.seat);
+  clearTimeout(baristaFarewellTimer);
+  if (solo) {
+    greetedByBarista = false;
+    showBaristaSpeech({ type: 'farewell', nickname: session.nickname });
+    baristaFarewellTimer = setTimeout(() => showBaristaSpeech(null), 4600);
+  } else {
+    showBaristaSpeech(null);
+    greetOnCafeEntry();
+  }
   outdoorClock.refresh();
   spaceSwitcher.setSpace(next);
   refreshProfile();
@@ -921,6 +943,45 @@ function positionPin(element, point) {
   const y = Math.round((.5 - point.y / 2) * viewport.clientHeight);
   element.style.transform = 'translate(' + x + 'px,' + y + 'px) translate(-50%,-106%)';
 }
+
+function typeBaristaSpeech(speech, animate = true) {
+  const message = speech.type === 'order' ? '{name}님, 주문하신 {drink} 나왔습니다!'
+    : speech.type === 'welcome' ? '{name}님, 어서 오세요!' : '{name}님, 안녕히 가세요!';
+  const text = t(message, { name: speech.nickname, drink: t(coffeeMenu[speech.drink] ?? '') });
+  baristaAnnouncement.textContent = text;
+  baristaTyper.show(text, animate);
+}
+
+function canBaristaRespond() {
+  return !stage.inert && !get('visit-dialog').open && !socialLinkDialog.open;
+}
+
+function greetOnCafeEntry() {
+  if (!scene || inMyRoom() || greetedByBarista || !session.nickname || !session.order) return;
+  greetedByBarista = true;
+  scene.requestBarista({ type: 'welcome', nickname: session.nickname, guestKey: localBaristaGuest, entryWelcome: true });
+}
+
+function showBaristaSpeech(speech, point) {
+  if (speech !== baristaMessage) {
+    baristaMessage = speech;
+    if (speech) typeBaristaSpeech(speech, true);
+    else {
+      baristaTyper.cancel();
+      baristaAnnouncement.textContent = '';
+    }
+  }
+  baristaBubble.hidden = !speech;
+  if (!speech) return;
+  const anchored = point && point.z >= -1 && point.z <= 1 && Math.abs(point.x) < .78 && Math.abs(point.y) < .8;
+  baristaBubble.toggleAttribute('data-anchored', Boolean(anchored));
+  if (anchored) positionPin(baristaBubble, point);
+  else baristaBubble.style.transform = '';
+}
+
+onLanguageChange(() => {
+  if (baristaMessage) typeBaristaSpeech(baristaMessage, false);
+});
 
 function showVisitorMarkers(markers, hovered) {
   const connected = new Set();
@@ -1127,7 +1188,10 @@ function beginVisit() {
     visit.begin(socialSignup ? 'profile' : 'start', missingSession ? '로그인 세션을 확인하지 못했어요. 다시 시작해 주세요.' : undefined);
   } else if (!session.nickname) visit.begin();
   else if (!inMyRoom() && !session.order) visit.begin('menu');
-  else bulletin.enter().then(startTutorialWhenReady);
+  else {
+    greetOnCafeEntry();
+    bulletin.enter().then(startTutorialWhenReady);
+  }
 }
 
 window.addEventListener('guest-access-changed', ({ detail }) => {
@@ -1149,6 +1213,8 @@ if (guestError) {
     menuBoardButton,
     onMenuBoard: showMenuBoard,
     onOrderMenu: openCoffeeMenu,
+    onBaristaSpeech: showBaristaSpeech,
+    canBaristaRespond,
     onZoom: showZoom,
     onMarker: showMarker,
     onVisitors: showVisitorMarkers,
