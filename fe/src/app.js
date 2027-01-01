@@ -359,6 +359,9 @@ presence = attachCafePresence({
     return scene.tablePropBlocked ? 'NONE' : sharedTableProp(scene.tableProp, scene.tablePropColor);
   },
   onCheerNote: cheerNotes.receive,
+  onCoffeeOrder({ nickname, drink }) {
+    announce(nickname + ': ' + t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[drink]) }));
+  },
   onBarista: interaction => scene?.requestBarista(interaction),
   onMembers(members, online, serverTime) {
     guests.clear();
@@ -736,8 +739,8 @@ const visit = attachVisit({
     refreshProfile();
     updateRoomControls();
     presence.shareCoffeeOrder(choice);
-    if (inMyRoom()) announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
-    else {
+    announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
+    if (!inMyRoom()) {
       greetOnCafeEntry();
       scene?.requestBarista({ type: 'order', drink: choice, nickname: session.nickname, guestKey: localBaristaGuest });
     }
