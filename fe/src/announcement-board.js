@@ -19,6 +19,8 @@ function createByline(post) {
 function applyPost(post, data) {
   post.likes = data.likeCount;
   post.liked = data.likedByMe;
+  if (data.viewCount !== undefined) post.views = data.viewCount;
+  if (data.readByMe !== undefined) post.read = data.readByMe;
   if (data.body !== undefined) post.message = data.body;
 }
 
@@ -49,7 +51,8 @@ export function attachAnnouncementBoard({ onOpen }) {
 
   function paintCounts(entry) {
     const post = entry.post;
-    const viewText = t('조회 {count}', { count: countLabel(null) });
+    const viewText = t('조회 {count}', { count: countLabel(post.views ?? null) });
+    entry.title.style.fontWeight = post.read === false ? 'bold' : '';
     const likeCount = countLabel(post.likes);
     entry.stats.textContent = viewText + ' · ' + t('좋아요 {count}', { count: likeCount });
     if (activePost !== post) return;
@@ -107,6 +110,11 @@ export function attachAnnouncementBoard({ onOpen }) {
       if (detailRequest !== request) return;
       applyPost(post, data);
       get('bulletin-message').textContent = post.message;
+      const read = await api(`/notices/${post.id}/read`, { method: 'PUT', signal: request.signal }).catch(() => null);
+      if (detailRequest === request && read) {
+        post.views = read.viewCount;
+        post.read = read.readByMe;
+      }
     } catch {
       if (detailRequest === request) setText(get('bulletin-message'), '공지를 불러오지 못했어요.');
     } finally {
@@ -169,7 +177,7 @@ export function attachAnnouncementBoard({ onOpen }) {
         date.append(...createByline(post));
         stats.className = 'bulletin-post-counts';
         button.append(title, date, stats);
-        const entry = { post, date, stats };
+        const entry = { post, date, stats, title };
         entries.set(post.id, entry);
         paintCounts(entry);
         button.addEventListener('click', () => showPost(post, button));

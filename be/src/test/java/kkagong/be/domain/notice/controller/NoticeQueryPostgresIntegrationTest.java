@@ -61,6 +61,7 @@ class NoticeQueryPostgresIntegrationTest {
   private static final String PATH = "/api/v1/notices";
   private static final String DETAIL_PATH = PATH + "/{noticeId}";
   private static final String LIKE_PATH = DETAIL_PATH + "/like";
+  private static final String READ_PATH = DETAIL_PATH + "/read";
   private static final String BLOCKED_IP = "192.0.2.31";
   private static final String TITLE = "운영 공지";
   private static final String BODY = "서비스 이용에 참고해 주세요.";
@@ -291,6 +292,78 @@ class NoticeQueryPostgresIntegrationTest {
     assertLikeChange(HttpMethod.PUT, noticeId, sharedRoomRestricted, 2, true);
     assertLikeChange(HttpMethod.DELETE, noticeId, sharedRoomRestricted, 1, false);
     assertThat(likeOwners(noticeId)).containsExactly(restricted.guestId());
+  }
+
+  @Test
+  void countsConcurrentReadsOnceAndIncludesAnonymousBrowsers() throws Exception {
+    long noticeId = insertNotice(TITLE, NoticeStatus.PUBLISHED, PUBLISHED_AT);
+    var reader = signUp("공지 읽은 게스트");
+    var other = signUp("공지 안 읽은 게스트");
+
+    mvc.perform(get(DETAIL_PATH, noticeId).cookie(reader.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.viewCount").value(0))
+        .andExpect(jsonPath("$.data.readByMe").value(false));
+    mvc.perform(request(HttpMethod.HEAD, DETAIL_PATH, noticeId)).andExpect(status().isOk())
+        .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+
+    assertConcurrentReads(noticeId, reader.cookie(), 1);
+    var browser = mvc.perform(get(DETAIL_PATH, noticeId)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.viewCount").value(1))
+        .andExpect(jsonPath("$.data.readByMe").value(nullValue()))
+        .andReturn().getResponse().getCookie("noticeViewer");
+    assertThat(browser).isNotNull();
+    assertThat(browser.isHttpOnly()).isTrue();
+    assertConcurrentReads(noticeId, browser, 2);
+
+    mvc.perform(request(HttpMethod.PUT, READ_PATH, noticeId).cookie(reader.cookie(), browser))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.viewCount").value(2))
+        .andExpect(jsonPath("$.data.readByMe").value(true));
+    mvc.perform(request(HttpMethod.PUT, READ_PATH, noticeId).cookie(browser))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.data.viewCount").value(2))
+        .andExpect(jsonPath("$.data.readByMe").value(nullValue()));
+    mvc.perform(get(PATH).cookie(reader.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notices[0].viewCount").value(2))
+        .andExpect(jsonPath("$.data.notices[0].readByMe").value(true));
+    mvc.perform(get(DETAIL_PATH, noticeId).cookie(other.cookie())).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.viewCount").value(2))
+        .andExpect(jsonPath("$.data.readByMe").value(false));
+    mvc.perform(get(PATH)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.notices[0].readByMe").value(nullValue()));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notice_read WHERE notice_id = ?", Long.class, noticeId))
+        .isEqualTo(2L);
+  }
+
+  @Test
+  void rejectsReadsWithoutAnIdentityOrPublishedNoticeAndAppliesRestrictions() throws Exception {
+    long noticeId = insertNotice(TITLE, NoticeStatus.PUBLISHED, PUBLISHED_AT);
+    long draftId = insertNotice("미게시 공지", NoticeStatus.DRAFT, null);
+    var restricted = signUp("읽음 제한 게스트");
+    insertRestriction(restricted.guestId(), GuestSanctionType.FULL_SERVICE_RESTRICTION);
+    blockTestIp();
+
+    mvc.perform(request(HttpMethod.PUT, READ_PATH, noticeId)).andExpect(status().isBadRequest());
+    var browser = new Cookie("noticeViewer", UUID.randomUUID().toString());
+    mvc.perform(request(HttpMethod.PUT, READ_PATH, draftId).cookie(browser)).andExpect(status().isNotFound());
+    mvc.perform(request(HttpMethod.PUT, READ_PATH, noticeId).cookie(browser).with(fromAddress(BLOCKED_IP)))
+        .andExpect(status().isForbidden());
+    mvc.perform(request(HttpMethod.PUT, READ_PATH, noticeId).cookie(restricted.cookie()))
+        .andExpect(status().isForbidden());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notice_read", Long.class)).isZero();
+  }
+
+  private void assertConcurrentReads(long noticeId, Cookie cookie, int expectedCount) throws Exception {
+    var startTogether = new CyclicBarrier(2);
+    Callable<Void> tabRequest = () -> {
+      startTogether.await(5, SECONDS);
+      mvc.perform(request(HttpMethod.PUT, READ_PATH, noticeId).cookie(cookie))
+          .andExpect(status().isOk()).andExpect(jsonPath("$.data.viewCount").value(expectedCount));
+      return null;
+    };
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      for (var result : executor.invokeAll(List.of(tabRequest, tabRequest), 10, SECONDS)) {
+        result.get();
+      }
+    }
   }
 
   private void assertConcurrentLikeChanges(HttpMethod method, long noticeId, GuestSession guest,

@@ -17,7 +17,9 @@ public record NoticeListResponse(
       String title,
       Instant firstPublishedAt,
       long likeCount,
-      @JsonInclude(JsonInclude.Include.ALWAYS) Boolean likedByMe
+      @JsonInclude(JsonInclude.Include.ALWAYS) Boolean likedByMe,
+      long viewCount,
+      @JsonInclude(JsonInclude.Include.ALWAYS) Boolean readByMe
   ) {
   }
 }
