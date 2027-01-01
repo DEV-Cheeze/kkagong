@@ -460,6 +460,8 @@ export const english = {
   "매니저": "Manager",
   "운영 콘솔의 시연 기능을 사용하려면 자바스크립트를 켜 주세요.": "Enable JavaScript to use the Admin Console demo.",
   "시스템 언어": "System language",
+  "시스템 기본값": "System default",
+  "언어": "Language",
   "흑갈색": "Espresso",
   "밤색": "Chestnut",
   "밀크티색": "Milk tea",

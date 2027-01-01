@@ -310,7 +310,8 @@
           </div>
           <div class="settings-row settings-section">
             <label for="system-language">시스템 언어</label>
-            <select id="system-language">
+            <select id="system-language" data-language-select>
+              <option value="system">시스템 기본값</option>
               <option value="ko" lang="ko">한국어</option>
               <option value="en" lang="en">English</option>
             </select>
@@ -1514,9 +1515,18 @@
             <svg class="icon pixel-glyph avatar-selection-mark" aria-hidden="true"><use href="#task-check-glyph"/></svg>
           </button>
         </div>
-        <label class="nickname-field" for="nickname">닉네임
-          <input id="nickname" name="nickname" required maxlength="16" autocomplete="nickname">
-        </label>
+        <div class="visit-profile-fields">
+          <label for="nickname">닉네임
+            <input id="nickname" name="nickname" required maxlength="16" autocomplete="nickname">
+          </label>
+          <label for="profile-language">언어
+            <select id="profile-language" data-language-select>
+              <option value="system">시스템 기본값</option>
+              <option value="ko" lang="ko">한국어</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </label>
+        </div>
         <p id="visit-profile-error" role="alert" hidden></p>
         <div class="visit-actions">
           <button type="submit" class="pixel-button pixel-primary" id="profile-next">음료 고르기</button>

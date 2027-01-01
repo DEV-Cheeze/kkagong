@@ -6,12 +6,23 @@ const textBindings = new WeakMap();
 const attributeBindings = new WeakMap();
 const listeners = new Set();
 
-function normalizeLanguage(value) {
-  return value === 'en' ? 'en' : 'ko';
+function languagePreference(value) {
+  return value === 'en' || value === 'ko' ? value : 'system';
 }
 
-let language = 'ko';
-try { language = normalizeLanguage(localStorage.getItem(preference)); } catch {}
+function resolveLanguage(choice) {
+  if (choice !== 'system') return choice;
+  const locales = navigator.languages?.length ? navigator.languages : [navigator.language];
+  for (const locale of locales) {
+    const code = locale?.split('-')[0].toLowerCase();
+    if (code === 'ko' || code === 'en') return code;
+  }
+  return 'en';
+}
+
+let choice = 'system';
+try { choice = languagePreference(localStorage.getItem(preference)); } catch {}
+let language = resolveLanguage(choice);
 
 export function getLanguage() {
   return language;
@@ -121,26 +132,36 @@ function refreshMarkup() {
 }
 
 export function initializeLanguage() {
-  const selector = document.getElementById('system-language');
+  const selectors = document.querySelectorAll('[data-language-select]');
   document.documentElement.lang = language;
   bindMarkup(document.documentElement);
-  if (selector) selector.value = language;
+  for (const selector of selectors) selector.value = choice;
 
   function apply(value) {
-    const next = normalizeLanguage(value);
+    choice = languagePreference(value);
+    for (const selector of selectors) selector.value = choice;
+    const next = resolveLanguage(choice);
     if (next === language) return;
     language = next;
     document.documentElement.lang = next;
-    if (selector) selector.value = next;
     refreshMarkup();
     for (const listener of listeners) listener();
   }
 
-  selector?.addEventListener('change', () => {
-    try { localStorage.setItem(preference, normalizeLanguage(selector.value)); } catch {}
-    apply(selector.value);
-  });
+  for (const selector of selectors) {
+    selector.addEventListener('change', () => {
+      const value = languagePreference(selector.value);
+      try {
+        if (value === 'system') localStorage.removeItem(preference);
+        else localStorage.setItem(preference, value);
+      } catch {}
+      apply(value);
+    });
+  }
   window.addEventListener('storage', event => {
-    if (event.key === preference) apply(event.newValue);
+    if (event.key === preference || event.key === null) apply(event.newValue);
+  });
+  window.addEventListener('languagechange', () => {
+    if (choice === 'system') apply(choice);
   });
 }

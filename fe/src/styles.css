@@ -90,7 +90,7 @@ button:disabled { cursor: default; }
   box-shadow: inset 0 1px #715744, 2px 3px #2d211b42; font: .81rem/1.35 var(--pixel);
   white-space: pre-line; overflow-wrap: anywhere; user-select: none; pointer-events: none;
 }
-select, .nickname-field input {
+select, .visit-profile-fields input {
   min-height: 39px; min-width: 0; padding: 5px 9px; border: 1px solid var(--edge);
   border-radius: 2px; background: #fbf3e4; font-size: .9rem;
 }
@@ -522,8 +522,9 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
   color: #67432c; box-shadow: 0 2px #c29965; shape-rendering: crispEdges;
 }
 .avatar-button[aria-pressed="true"] .avatar-selection-mark { display: block; }
-.nickname-field { display: grid; gap: 5px; color: var(--wood); font: .9rem/1.4 var(--pixel); }
-.nickname-field input {
+.visit-profile-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.visit-profile-fields label { display: grid; gap: 5px; color: var(--wood); font: .9rem/1.4 var(--pixel); }
+.visit-profile-fields :is(input, select) {
   width: 100%; border-radius: 0; color: var(--ink); font-size: .95rem;
   box-shadow: inset 0 2px #ecdbc2;
 }
