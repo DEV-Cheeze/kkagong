@@ -286,3 +286,8 @@
   .profile-index, .profile-chart-bookmark { transition: none; }
   .profile-notebook[data-calendar] .profile-calendar-leaf { animation: none; }
 }
+
+.profile-notebook[data-props] .profile-pages > .profile-info,
+.profile-notebook[data-props] #self-focus-page { visibility: hidden; }
+.profile-prop-bookmark { --flag-tip: #d7ab83; --flag-highlight: #f6d4a9; top: 89px; }
+.profile-prop-bookmark[aria-expanded="true"] { --flag-tip: #c58f65; }

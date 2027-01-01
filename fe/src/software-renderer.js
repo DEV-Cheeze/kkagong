@@ -298,6 +298,7 @@ export class SoftwareRenderer {
       settings.counterFinish = material.userData.counterFinish;
       settings.cafeContactShadow = material.userData.cafeContactShadow;
       settings.smoothLighting = material.userData.smoothLighting;
+      settings.propContour = material.userData.propContour;
       settings.glassFresnel = material.userData.glassFresnel;
       settings.glassReflection = material.userData.glassReflection;
       settings.glassFoot = material.userData.glassFoot;
@@ -597,7 +598,7 @@ export class SoftwareRenderer {
           if (selectionPixels) selectionPixels[pixel] = style.selected;
         }
         if (!colors || !style.colorWrite) continue;
-        if (smoothLightingPixels && style.depthWrite) smoothLightingPixels[pixel] = style.smoothLighting ? 1 : 0;
+        if (smoothLightingPixels && style.depthWrite) smoothLightingPixels[pixel] = (style.smoothLighting ? 1 : 0) | (style.propContour ? 2 : 0);
         if (ceramicShadowPixels && style.depthWrite) {
           ceramicShadowPixels[pixel] = style.ceramicShadow
             ? Math.round(255 * (f * a.ceramicShadow + s * b.ceramicShadow + t * c.ceramicShadow)) : 0;
@@ -803,7 +804,7 @@ export class SoftwareRenderer {
         if (object.material.userData.ceramicShadow) hasCeramicShadow = true;
         if (object.castShadow && !object.material.transparent) shadowCasters?.push(object);
         if (object.frustumCulled && !this.viewFrustum.intersectsObject(object)) return;
-        if (object.material.userData.smoothLighting) hasSmoothLighting = true;
+        if (object.material.userData.smoothLighting || object.material.userData.propContour) hasSmoothLighting = true;
         if (object.material.transparent) transparent.push(object);
         else if (!object.material.depthWrite) backdrop.push(object);
         else opaque.push(object);

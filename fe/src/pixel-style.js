@@ -16,6 +16,7 @@ export const inkStyle = {
 };
 export const riverInkBand = { below: .05, above: .32 };
 export const streetInkBand = { bottom: -.08, top: .085, frontZ: room.frontZ + .30 };
+export const propContourStyle = { start: .012, span: .034 };
 export const cloudInk = { color: [.55, .65, .77], strength: .76 };
 
 export function paintPixelEdges(colors, depth, width, height, perspective, grade = [1, 1, 1], camera,
@@ -74,7 +75,9 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       const down = depth[below + x];
       let bend = Math.max(left + right, up + down) - 2 * distance;
       const source = colors[index];
-      const smoothLighting = smoothLightingPixels?.[index];
+      const style = smoothLightingPixels?.[index] ?? 0;
+      const smoothLighting = Boolean(style & 1);
+      const propContour = Boolean(style & 2);
       let r = source & 255;
       let g = (source >>> 8) & 255;
       let b = (source >>> 16) & 255;
@@ -207,8 +210,8 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         g *= 1 - shade * ceramicShadowTint[1];
         b *= 1 - shade * ceramicShadowTint[2];
       }
-      const threshold = start + (perspective ? distance * .0028 : 0);
-      const edge = Math.min(1, Math.max(0, (bend - threshold) / span));
+      const threshold = (propContour ? propContourStyle.start : start) + (perspective ? distance * .0028 : 0);
+      const edge = Math.min(1, Math.max(0, (bend - threshold) / (propContour ? propContourStyle.span : span)));
       const mix = edge * edge * (3 - 2 * edge) * strength;
       const ink = inside ? .12 + .88 * exposure : 1;
       colors[index] = (source & 0xff000000) |

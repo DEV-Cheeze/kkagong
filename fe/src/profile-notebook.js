@@ -20,7 +20,7 @@ function periodEnd(today, day) {
   return today - Math.floor((today - Math.min(day ?? today, today)) / daysPerPage) * daysPerPage;
 }
 
-export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpen }) {
+export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, propPicker, onOpen }) {
   const get = id => document.getElementById(id);
   const toggle = get('self-profile-toggle');
   const dialog = get('self-notebook');
@@ -40,6 +40,9 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   const historyPage = get('self-focus-page');
   const historyHeading = get('self-focus-heading');
   const calendarPage = get('self-calendar-page');
+  const propsPage = get('self-props-page');
+  const propsToggle = get('self-props-toggle');
+  const propsHeading = get('prop-preview-heading');
   const calendarToggle = get('focus-calendar-toggle');
   const previous = get('focus-period-prev');
   const next = get('focus-period-next');
@@ -97,13 +100,19 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   }
 
   function setPages(state) {
-    const history = state !== 'profile';
+    const history = state === 'history' || state === 'calendar';
+    const props = state === 'props';
     const dates = state === 'calendar';
-    dialog.toggleAttribute('data-spread', history);
+    dialog.toggleAttribute('data-spread', history || props);
+    dialog.toggleAttribute('data-props', props);
     dialog.toggleAttribute('data-calendar', dates);
-    showPage(profilePage, !dates && (!history || !narrow.matches));
+    showPage(profilePage, !props && !dates && (!history || !narrow.matches));
     showPage(historyPage, history);
     showPage(calendarPage, dates);
+    showPage(propsPage, props);
+    propsToggle.setAttribute('aria-expanded', String(props));
+    if (props) propPicker.open();
+    else propPicker.close();
     index.setAttribute('aria-expanded', String(history));
     setAttribute(index, 'aria-label', history ? '집중 기록 접기' : '집중 기록 펼치기');
     calendarToggle.setAttribute('aria-expanded', String(dates));
@@ -259,7 +268,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     get('self-focus-note').hidden = !profile.focusIncomplete;
     get('self-coffee').textContent = profile.coffeeName ? t(profile.coffeeName) : '–';
     get('self-current-task').textContent = profile.task || t('선택한 할 일이 없어요.');
-    if (dialog.hasAttribute('data-spread')) paintHistory(today, now);
+    if (dialog.hasAttribute('data-spread') && !dialog.hasAttribute('data-props')) paintHistory(today, now);
     if (dialog.hasAttribute('data-calendar')) calendar.render(today, now, selectedDay);
   }
 
@@ -291,7 +300,15 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     tick = setInterval(refresh, 1000);
   });
   index.addEventListener('click', () => {
-    if (!cancelTurn) turnHistory(!dialog.hasAttribute('data-spread'));
+    if (cancelTurn) return;
+    if (dialog.hasAttribute('data-props')) setPages('history');
+    else turnHistory(!dialog.hasAttribute('data-spread'));
+  });
+  propsToggle.addEventListener('click', () => {
+    if (cancelTurn) return;
+    const opening = !dialog.hasAttribute('data-props');
+    setPages(opening ? 'props' : 'profile');
+    (opening ? propsHeading : propsToggle).focus({ preventScroll: true });
   });
   calendarToggle.addEventListener('click', () => {
     if (!cancelTurn) turnCalendar(!dialog.hasAttribute('data-calendar'));
@@ -323,6 +340,6 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   motion.addEventListener('change', settleTurn);
   narrow.addEventListener('change', () => {
     settleTurn();
-    if (dialog.open) setPages(dialog.hasAttribute('data-calendar') ? 'calendar' : dialog.hasAttribute('data-spread') ? 'history' : 'profile');
+    if (dialog.open && !dialog.hasAttribute('data-props')) setPages(dialog.hasAttribute('data-calendar') ? 'calendar' : dialog.hasAttribute('data-spread') ? 'history' : 'profile');
   });
 }
