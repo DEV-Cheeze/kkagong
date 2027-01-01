@@ -142,6 +142,9 @@
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px;
   padding-block: 4px; border-bottom: 1px solid #bea177; font-size: .86rem;
 }
+.timer-option-label { display: grid; gap: 3px; }
+.timer-option-label small { color: var(--muted); font-size: .73rem; line-height: 1.3; }
+.timer-notification-feedback { margin-top: 5px; color: var(--clay); font-size: .78rem; line-height: 1.35; }
 .book-heading + .timer-option-row { border-top: 1px solid #bea177; }
 .timer-option-key { flex: 0 0 66px; }
 .timer-option-key .cassette-key[aria-pressed="true"] {

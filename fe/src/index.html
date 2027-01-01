@@ -832,6 +832,17 @@
                 </div>
               </div>
               <div class="timer-option-row">
+                <div class="timer-option-label">
+                  <span id="timer-notification-heading">브라우저 알림</span>
+                  <small id="timer-notification-note">설정 후 저장하지 않아도 적용돼요.</small>
+                </div>
+                <div class="cassette-bank sound-effects timer-option-key">
+                  <button type="button" id="timer-browser-notifications" class="cassette-key"
+                    aria-labelledby="timer-notification-heading" aria-describedby="timer-notification-note timer-notification-feedback" aria-pressed="false">꺼짐</button>
+                </div>
+              </div>
+              <p class="timer-notification-feedback" id="timer-notification-feedback" role="status" hidden></p>
+              <div class="timer-option-row">
                 <span id="timer-sound-heading">타이머 소리</span>
                 <div class="cassette-bank sound-effects timer-option-key">
                   <button type="button" id="sound-toggle" class="cassette-key" aria-labelledby="timer-sound-heading" aria-pressed="true">켜짐</button>
