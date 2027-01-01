@@ -108,6 +108,7 @@ const lighting = {
   intensity: get('lamp-intensity'), intensityValue: get('lamp-intensity-value')
 };
 const arrowKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowLeft']);
+const panKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 const PREFERENCES = 'sweetsants-room-v1';
 const NOTE = 'sweetsants-notebook-v1';
 const previousBenchSeats = new Map([
@@ -1186,13 +1187,13 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     scene.zoomBy(event.key === '-' ? 1 / 1.18 : 1.18);
   }
-  if (arrowKeys.has(event.code)) {
+  if (arrowKeys.has(event.code) || (view === 'iso' && panKeys.has(event.code))) {
     event.preventDefault();
     scene.setKey(event.code, true);
   }
 });
 document.addEventListener('keyup', event => {
-  if (arrowKeys.has(event.code)) scene?.setKey(event.code, false);
+  if (arrowKeys.has(event.code) || panKeys.has(event.code)) scene?.setKey(event.code, false);
 });
 window.addEventListener('blur', () => scene?.clearKeys());
 document.addEventListener('visibilitychange', () => {
