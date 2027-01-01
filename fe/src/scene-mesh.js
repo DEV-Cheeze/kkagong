@@ -4,6 +4,8 @@ import { mergeGeometries } from './vendor/BufferGeometryUtils.js';
 const unitBox = new THREE.BoxGeometry();
 const yAxis = new THREE.Vector3(0, 1, 0);
 const materials = new Map();
+const outlinedMaterials = new WeakMap();
+const solidColors = new WeakSet();
 const depthOffsetMaterials = new WeakMap();
 const cylinderGeometries = new Map();
 
@@ -31,7 +33,11 @@ function canvasTexture(width, height, draw) {
 
 function material(color) {
   if (typeof color !== 'string') return color;
-  if (!materials.has(color)) materials.set(color, new THREE.MeshLambertMaterial({ color, flatShading: true }));
+  if (!materials.has(color)) {
+    const solid = new THREE.MeshLambertMaterial({ color, flatShading: true });
+    materials.set(color, solid);
+    solidColors.add(solid);
+  }
   return materials.get(color);
 }
 
@@ -103,6 +109,25 @@ function groupAt(parent, x = 0, y = 0, z = 0, yaw = 0) {
 export function tagOutlineMeshes(group, id) {
   group.traverse(mesh => {
     if (mesh.isMesh) mesh.userData.outlineId = id;
+  });
+}
+
+export function tagPropContours(group, { staticModel = false } = {}) {
+  group.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    const { material } = mesh;
+    if (!(material.isMeshLambertMaterial || material.isMeshStandardMaterial) || material.transparent ||
+      !material.depthWrite || material.userData.independentExposure || material.userData.ceramicShadow ||
+      material.userData.propContour) return;
+    // Preserve material references on moving parts while keeping cached colors local to outlined props.
+    if (staticModel || solidColors.has(material)) {
+      if (!outlinedMaterials.has(material)) {
+        const outlined = material.clone();
+        outlined.userData.propContour = true;
+        outlinedMaterials.set(material, outlined);
+      }
+      mesh.material = outlinedMaterials.get(material);
+    } else material.userData.propContour = true;
   });
 }
 

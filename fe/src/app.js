@@ -6,7 +6,8 @@ import { fullCupMs } from './coffee-state.js';
 import { formatClock, isRainWeather, normalizeCloudAmount, seoulClock, validWeather } from './atmosphere.js';
 import { readLampSettings, restoreLampSettings } from './cafe-lighting.js';
 import { attachOutdoorClock } from './outdoor-clock.js';
-import { readPersonalStyle } from './personal-style.js';
+import { readPersonalStyle, sharedTableProp } from './personal-style.js';
+import { attachPropPicker } from './prop-picker.js';
 import { attachTasks } from './task-list.js';
 import { attachWeatherMenu } from './weather-menu.js';
 import { attachRoomAudio } from './room-audio.js';
@@ -118,6 +119,7 @@ let presence;
 let refreshFocusAudio;
 let activity = 'idle';
 let activityEnd = 0;
+let focusSessionActive = false;
 let joinedAt = 0;
 let checkingSeat = false;
 let view = 'iso';
@@ -159,7 +161,8 @@ const session = {
   lighting: restoreLampSettings(preferences?.lighting),
   cameraHeight: cameraHeight.input.valueAsNumber
 };
-const tableProp = readPersonalStyle(preferences?.style).prop;
+const tableStyle = readPersonalStyle(preferences?.style);
+const propPlacementBlocked = '테이블 위 물건과 겹쳐 소품을 놓을 수 없어요.';
 if (order && session.orderPlacedAt !== preferences?.orderPlacedAt) persist();
 
 attachButtonTooltips();
@@ -303,7 +306,27 @@ const guestNotebook = attachGuestNotebook({
   fallbackFocus: canvas
 });
 const focusStats = createFocusStats(isGuest, reportError);
+const propPicker = attachPropPicker({
+  current: () => ({ ...tableStyle, placed: scene?.seated && !scene.tablePropBlocked && tableStyle.prop !== 'none' }),
+  onPreview(prop, color, signal) {
+    scene?.prepareTableProp(prop, color, signal).catch(failure => console.warn(failure));
+  },
+  async onApply(prop, color = tableStyle.propColor, signal) {
+    if (signal.aborted) return;
+    if (prop !== 'none' && !hasSeat()) return '자리에 앉은 뒤 소품을 놓을 수 있어요.';
+    if (prop === 'laptop' && scene?.focusSessionActive) {
+      await scene.prepareTableProp(prop, color, signal).catch(failure => console.warn(failure));
+      if (signal.aborted) return;
+    }
+    if (!scene?.setTableProp(prop, color)) return propPlacementBlocked;
+    tableStyle.prop = prop;
+    tableStyle.propColor = color;
+    persist();
+    announce(prop === 'none' ? '테이블의 소품을 치웠어요.' : '선택한 소품을 테이블에 놓았어요.');
+  }
+});
 attachProfileNotebook({
+  propPicker,
   getProfile() {
     const summary = focusStats.summary();
     const today = focusDay();
@@ -331,6 +354,10 @@ presence = attachCafePresence({
   isInCafe: () => Boolean(scene && !inMyRoom() && session.nickname && session.order),
   getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
   getCoffee: () => session.seated && session.order ? coffeeSample() : null,
+  getTableProp(seatId) {
+    if (!scene?.seated || inMyRoom() || scene.selection.id !== seatId) return undefined;
+    return scene.tablePropBlocked ? 'NONE' : sharedTableProp(scene.tableProp, scene.tablePropColor);
+  },
   onCheerNote: cheerNotes.receive,
   onCoffeeOrder({ nickname, drink }) {
     announce(nickname + ': ' + t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[drink]) }));
@@ -393,7 +420,9 @@ function showRoomClock() {
 
 function persist() {
   try {
-    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides }));
+    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides,
+      style: { ...preferences?.style, prop: tableStyle.prop, propColor: tableStyle.propColor }
+    }));
   } catch {
     // Room controls remain available with in-memory preferences.
   }
@@ -1150,11 +1179,12 @@ document.addEventListener('visibilitychange', () => {
 
 const timer = attachTimer({
   announce, stomp, onError: reportError,
-  onActivity(next, end) {
+  onActivity(next, end, focusActive) {
     activity = next;
     activityEnd = end;
+    focusSessionActive = focusActive;
     if (scene) {
-      scene.setActivity(activity);
+      scene.setActivity(activity, focusSessionActive);
       scene.setCoffeeAmount(coffeeSample());
       presence.updateCoffee();
     }
@@ -1223,9 +1253,14 @@ if (guestError) {
     onVisitors: showVisitorMarkers,
     onSpaceGap: spaceSwitcher.setGap,
     onBlind: showBlindControl,
+    onTablePropBlocked() {
+      if (!propPicker.showPlacementFeedback(propPlacementBlocked)) reportError(propPlacementBlocked);
+    },
+    onTablePropChange() { presence.updateTableProp(); },
     spaceHeadroom: spaceSwitcher.headroom,
     seated: false,
-    tableProp
+    tableProp: tableStyle.prop,
+    tablePropColor: tableStyle.propColor
   });
   if (!scene.seats.some(seat => seat.id === session.seat)) {
     session.seated = false;
@@ -1244,7 +1279,7 @@ if (guestError) {
   outdoorClock.refresh();
   scene.setLampSettings(session.lighting);
   scene.setFirstHeightOffset(session.cameraHeight / 100);
-  scene.setActivity(activity);
+  scene.setActivity(activity, focusSessionActive);
   activateGuest();
   refreshProfile();
   updateRoomControls();

@@ -32,6 +32,16 @@ export function captureCasters(groups, canCast, alphaTest = false) {
   return meshes;
 }
 
+export function serializeCasters(casters) {
+  return casters.map(({ world, indices, alpha }) => ({ world, indices, alpha: alpha && { ...alpha, uv: alpha.uv.array } }));
+}
+
+export function restoreCasterUvs(casters) {
+  for (const { alpha } of casters) {
+    if (alpha) alpha.uv = new THREE.BufferAttribute(alpha.uv, 2);
+  }
+}
+
 export function projectShadowTile(matrix, region, light, right, up) {
   const { center, width, height } = region;
   return matrix.set(

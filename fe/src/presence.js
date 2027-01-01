@@ -1,3 +1,4 @@
+import { readSharedTableProp } from './personal-style.js';
 import { api } from './api.js';
 import { remainingCoffee } from './coffee-state.js';
 import { guestProfile, roomDrinkId, roomDrinkType } from './guest-api.js';
@@ -14,8 +15,10 @@ function visitor(participant, seats) {
   return {
     id: participant.participationId, seat: seats[participant.seatIndex],
     nickname: profile.nickname, avatar: profile.avatar, drink: profile.order,
+    ...readSharedTableProp(participant.tableProp),
     drinkMs: coffee?.remainingMs, drinkAt: coffeeReceivedAt,
     drinkUntil: coffee ? coffeeReceivedAt + coffee.drainingMs : 0,
+    focused: timer?.phase === 'FOCUS' && (timer.status === 'RUNNING' || timer.status === 'PAUSED'),
     activity: timer?.status !== 'RUNNING' ? 'idle' : timer.phase === 'FOCUS' ? 'focus' : 'break',
     joinedAt: Date.parse(participant.visitStartedAt), focusMs: participant.visitFocusMs ?? 0
   };
@@ -25,8 +28,14 @@ function taskList(tasks, count) {
   return { items: tasks.map(task => task.title), more: Math.max(0, count - tasks.length) };
 }
 
-export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoffee, onCoffeeOrder = () => {}, onCheerNote, onMembers,
-  onSeatResult, onSeatLost, onGuest, onGuestPending, onNotice, onError, onBarista = () => {} }) {
+export function attachCafePresence({
+  stomp, isGuest, isInCafe, getSeats, getCoffee,
+  getTableProp = () => undefined,
+  onCoffeeOrder = () => {},
+  onCheerNote, onMembers,
+  onSeatResult, onSeatLost, onGuest, onGuestPending, onNotice, onError,
+  onBarista = () => {}
+}) {
   let assignment;
   let room;
   let membershipVersion = 0;
@@ -69,6 +78,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoff
     clearTimeout(roomRetry);
     clearGuest();
     clearTimeout(room?.coffeeRetry);
+    clearTimeout(room?.propRetry);
     room?.unsubscribe();
     room = null;
     onMembers([], null);
@@ -104,7 +114,66 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoff
     onMembers(members, current.members.size);
     report('connected');
     syncCoffee(current);
+    syncTableProp(current);
     flushCoffeeOrders();
+  }
+
+  async function syncTableProp(current = room) {
+    if (!current || current !== room || !confirmed || !assignment || !stomp.connected
+      || current.loading) return;
+    const { participationId, seatIndex } = assignment;
+    const member = current.members.get(participationId);
+    if (!member || member.seatIndex !== seatIndex || !Object.hasOwn(member, 'tableProp')) return;
+    const tableProp = getTableProp(getSeats()[seatIndex]);
+    if (!tableProp) return;
+    const previous = current.propIntent;
+    if (previous?.participationId !== participationId || previous.seatIndex !== seatIndex
+      || previous.tableProp !== tableProp) {
+      current.propIntent = { participationId, seatIndex, tableProp, resolved: false };
+      clearTimeout(current.propRetry);
+      current.propRetry = null;
+    }
+    const intent = current.propIntent;
+    // An update made in another tab should not be overwritten by replaying a completed choice.
+    if (intent.resolved || current.propRequest || current.propRetry) return;
+    if (tableProp === member.tableProp) {
+      intent.resolved = true;
+      return;
+    }
+
+    current.propRequest = true;
+    let reload = false;
+    let saved = false;
+    try {
+      await api(rooms + '/me/table-prop', {
+        method: 'PATCH', body: { participationId, tableProp, expectedRevision: current.revision }
+      });
+      intent.resolved = true;
+      current.propSyncFailed = false;
+      saved = true;
+      reload = current.members.get(participationId)?.tableProp !== tableProp;
+    } catch (error) {
+      if (room !== current) return;
+      if (error.code === 'ROOM_STATE_CHANGED') reload = true;
+      else if (error.code === 'ROOM_PARTICIPATION_CHANGED') {
+        await readMembership().catch(() => {});
+        reload = true;
+      } else {
+        if (!current.propSyncFailed) onError('다른 이용자에게 소품을 공유하지 못했어요.');
+        current.propSyncFailed = true;
+        if (!error.status || error.status >= 500) {
+          current.propRetry = setTimeout(() => {
+            current.propRetry = null;
+            syncTableProp(current);
+          }, 2500);
+        }
+      }
+    } finally {
+      current.propRequest = false;
+    }
+    if (room !== current) return;
+    if (reload) loadRoom(current);
+    else if (saved) syncTableProp(current);
   }
 
   async function syncCoffee(current = room) {
@@ -427,6 +496,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoff
   });
   return {
     updateCoffee() { syncCoffee(); flushCoffeeOrders(); },
+    updateTableProp() { syncTableProp(); },
     shareCoffeeOrder(drink) {
       const drinkType = roomDrinkType(drink);
       if (!isGuest() || !isInCafe() || !drinkType) return;
