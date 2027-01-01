@@ -18,6 +18,13 @@ const backWall = room.backZ + .084;
 const focusHeights = [1.73, 2.09, 1.71, 1.55, 1.87, 1.52];
 const floorFocus = [.05, .91, .33, 1.45, .29, 1.12];
 
+const counterAisleFixtures = {
+  1: { target: [-1.78, .038, -2.68], spread: .43 },
+  2: { target: [-.55, .038, -1.01], spread: .40 },
+  3: { target: [2.35, .038, -.22], spread: .40 },
+  4: { target: [-1.17, .038, .08], spread: .34 }
+};
+
 export const cafeTableCenters = {
   window: [-2.95, 2.9],
   wall: [-2.96, -.72],
@@ -27,10 +34,16 @@ export const cafeTableCenters = {
   entry: [-.12, 5.11]
 };
 
-const tableFixtures = [
-  { 1: 'counter', 2: 'wall', 4: 'window' },
-  { 5: 'entry' },
-  { 2: 'long', 4: 'right' }
+// Aim the existing rails beside the tables and along the counter aisle.
+function besideTable(id, offsetX, offsetZ) {
+  const [x, z] = cafeTableCenters[id];
+  return [x + offsetX, .038, z + offsetZ];
+}
+
+const seatingRailAims = [
+  { 1: besideTable('counter', 1.24, -.46), 2: besideTable('wall', 1.36, .55), 4: [-3.84, .038, 1.57] },
+  { 5: besideTable('window', 2.05, -.52) },
+  { 2: besideTable('long', -.77, 1.45), 4: besideTable('right', -1.34, .43) }
 ];
 
 function makeFixture(mount, target, power, spread) {
@@ -50,14 +63,15 @@ export const ceilingLamps = railsX.flatMap((x, row) =>
   [-5.07, -3.32, -1.67, .38, 2.27, 4.61].map((z, index) => {
     const at = z + row * .13;
     const mount = [x, 3.328 + ceilingRise, at];
-    const table = cafeTableCenters[tableFixtures[row][index]];
-    if (table) return makeFixture(mount, [table[0], .945, table[1]], row === 1 ? .84 : .98, .40);
+    const seatingAim = seatingRailAims[row][index];
+    if (seatingAim) return makeFixture(mount, seatingAim, row === 1 ? .84 : .98, .33);
     const sway = (index % 2 ? -.30 : .59) * (row === 2 ? -1 : 1);
+    const aisle = row === 1 ? counterAisleFixtures[index] : undefined;
     const target = row === 1
-      ? [floorFocus[index], .038, at + .52]
+      ? aisle?.target ?? [floorFocus[index], .038, at + .52]
       : [row === 0 ? leftWall : rightWall, focusHeights[index], at + sway];
     const power = row === 1 ? (index % 2 ? .43 : .51) : (index % 2 ? .65 : .91);
-    return makeFixture(mount, target, power, row === 1 ? .34 : .34 + (index % 3) * .055);
+    return makeFixture(mount, target, power, row === 1 ? aisle?.spread ?? .34 : .34 + (index % 3) * .055);
   })
 ).concat(
   [-3.23, -1.41, .37, 2.14, 3.51].map((x, index) =>

@@ -5,6 +5,7 @@ import { chair } from './furniture/cafe-chair.js';
 import { buildPlant } from './furniture/cafe-potted-plant.js';
 import { buildCounterShelf } from './furniture/cafe-counter-shelf.js';
 import { buildDisplayCase } from './furniture/cafe-display-case.js';
+import { spillDisplayLight } from './furniture/cafe-display-lighting.js';
 import { buildCafeSeating } from './cafe-seating.js';
 import { ceilingLamps, ceilingRise, counterRailZ, railsX, rearLampMount, room } from './cafe-lighting.js';
 import { bakeCafeFloorShadow } from './cafe-floor-shadow.js';
@@ -883,7 +884,11 @@ function buildCounter(parent, backWall, leafMaterials) {
 
   const { x, y, z, width: displayWidth, depth: displayDepth, height } = dessertDisplay;
   const stack = groupAt(g, x, y, z);
-  buildDisplayCase(stack, { x: 0, y: 0, z: 0, width: displayWidth, depth: displayDepth, height });
+  const displayLights = buildDisplayCase(stack, { x: 0, y: 0, z: 0, width: displayWidth, depth: displayDepth, height });
+  spillDisplayLight(displayLights, {
+    width: displayWidth, glassFront: displayDepth / 2 - .015,
+    counterFront: front - z, floorY: .005 - dessertSurface
+  });
   buildBakeryDisplay(stack, {
     ...bakeryDisplay, x: bakeryDisplay.x - x, y: bakeryDisplay.y - y, z: bakeryDisplay.z - z
   });
@@ -901,7 +906,7 @@ function buildCounter(parent, backWall, leafMaterials) {
   });
   const shadows = bakeCounterShadows([goods], [stack], [prep, shelf]);
   buildRearPrep(parent);
-  return { speaker, menuBoard, shadows };
+  return { speaker, menuBoard, shadows, displayLights };
 }
 
 export function createCafeMap(scene) {
@@ -915,10 +920,12 @@ export function createCafeMap(scene) {
     ['#354a3c','#50694b','#6f8a63'],
     ['#2e4636','#425d3e','#7f965c']
   ].map(colors => mapped(leafTexture(colors), '#ffffff', { alphaTest: .5, side: THREE.DoubleSide }));
-  const { speaker, menuBoard, shadows } = buildCounter(furnishings, walls.back.full, leafMaterials);
+  const { speaker, menuBoard, shadows, displayLights } = buildCounter(furnishings, walls.back.full, leafMaterials);
   interior.cafeCounterShadows = shadows;
   const seats = buildCafeSeating(furnishings, leafMaterials).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
   interior.roomFloorShadow = bakeCafeFloorShadow(furnishings, Object.values(walls).map(wall => wall.full));
+  // Keep the display lights and their targets attached while batching the static furniture meshes.
+  interior.attach(displayLights);
   batch(furnishings, [...seats, menuBoard]);
   for (const { full, cut } of Object.values(walls)) {
     batch(full);

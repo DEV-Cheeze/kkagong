@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { box, groupAt, horizontalPlane, offsetMeshDepth, plane, roundedBlock } from '../scene-mesh.js';
+import { lightDisplayShelves } from './cafe-display-lighting.js';
 import { buildCroissant } from './bakery/croissant.js';
 import { buildVanillaMadeleine } from './bakery/vanilla-madeleine.js';
 import { buildBerryMousse } from './desserts/berry-mousse.js';
@@ -195,5 +196,5 @@ export function buildDisplayCase(parent, { x, y, z, width, depth, height }) {
     chilledDesserts(display, decks[1].y),
     decorativeShelf(display, decks[2].y)
   ];
-  return { display, stock, hardware, decks, height };
+  return lightDisplayShelves(display, stock, hardware, decks, height);
 }
