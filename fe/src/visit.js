@@ -190,6 +190,7 @@ export function attachVisit({ getProfile, canChooseEntry, onSocialLogin, onChoos
   });
 
   onLanguageChange(() => {
+    if (nickname.validity.customError) nickname.setCustomValidity(t('닉네임을 입력해 주세요.'));
     for (const input of drinkInputs) input.labels[0].querySelector('.coffee-menu-lettering').alt = menuName(coffees[input.value]);
     const lettering = drinkName.querySelector('.coffee-menu-lettering');
     if (lettering) lettering.alt = menuName(coffees[coffee]);
