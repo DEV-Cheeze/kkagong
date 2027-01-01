@@ -51,14 +51,19 @@ export function attachButtonTooltips() {
     }
     lastX = x;
     lastY = y;
-    const badge = control.hasAttribute('data-tooltip-badge');
+    const badgeStyle = control.dataset.tooltipBadge;
+    const badge = badgeStyle !== undefined;
     if (active !== control || tooltip.textContent !== name) {
       const parent = control.closest('dialog[open]') ?? document.body;
       if (tooltip.parentElement !== parent) parent.append(tooltip);
       active = control;
       tooltip.textContent = name;
-      tooltip.toggleAttribute('data-tooltip-badge', badge);
-      if (badge) tooltip.style.setProperty('--badge-position', control.style.backgroundPosition);
+      if (badge) {
+        tooltip.dataset.tooltipBadge = badgeStyle;
+        tooltip.style.setProperty('--badge-position', control.style.backgroundPosition);
+      } else delete tooltip.dataset.tooltipBadge;
+      if (badgeStyle === 'streak') tooltip.dataset.streakTier = control.dataset.streakTier;
+      else delete tooltip.dataset.streakTier;
       tooltip.hidden = false;
       width = tooltip.offsetWidth;
       height = tooltip.offsetHeight;

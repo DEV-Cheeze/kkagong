@@ -344,6 +344,7 @@ export const english = {
   "무작위 재생": "Shuffle",
   "모두 끄기": "Turn all off",
   "타이머 알림음": "Timer alert",
+  "스트릭 {level}단계": "Streak tier {level}",
   "까공 타이머": "Kkagong Timer",
   "브라우저 알림": "Browser notifications",
   "설정 후 저장하지 않아도 적용돼요.": "Changes apply without saving.",
