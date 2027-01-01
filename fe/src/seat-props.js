@@ -1,10 +1,10 @@
-import { Group, MathUtils } from './vendor/three.module.min.js';
+import { Group } from './vendor/three.module.min.js';
 import { batch, box, cup as smallCup, cupSides, cylinder, groupAt } from './cafe-map.js';
 import { createCoffeeCup } from './coffee-models.js';
 import { coffeeDetails, validCoffee } from './coffee-menu.js';
 import { tabletopProps } from './props/tabletop-props.js';
 import { propColorFor } from './personal-style.js';
-import { laptopLayout, tabletopSeatAnchorZ } from './props/laptop-layout.js';
+import { laptopLayout } from './props/laptop-layout.js';
 import { tabletopPropArea, overlapsCup, overlapsCupBox, overlapsTabletopAreas, overlapsTabletopBox } from './props/tabletop-collision.js';
 import { tagPropContours } from './scene-mesh.js';
 
@@ -16,36 +16,21 @@ function tumbler(parent) {
   box(parent, '#536960', .016, .256, -.012, .041, .010, .027);
 }
 
-function frontDrinkSpot(seat) {
+function drinkPlacement(seat, placement) {
+  if (placement) return { ...placement, yaw: placement.yaw ?? seat.heading, scale: placement.scale ?? 1 };
+  // Keep the existing drink position and orientation when no prop is equipped.
   const top = seat.tabletop;
-  // Leave room for the saucer even when the cup is rotated.
-  const edgeInset = .17;
-  const halfWidth = Math.max(0, top.surfaceSize[0] / 2 - edgeInset);
-  const halfDepth = Math.max(0, top.surfaceSize[1] / 2 - edgeInset);
-  const anchorZ = tabletopSeatAnchorZ(seat);
-  let dx = MathUtils.clamp(seat.x - top.x, -halfWidth, halfWidth);
-  const halfEndDepth = Math.max(0, halfDepth - (top.straightLength ?? 0) / 2);
-  let dz = MathUtils.clamp(seat.z - anchorZ, -halfEndDepth, halfEndDepth);
-  if (!top.depth && halfWidth > 0 && halfEndDepth > 0) {
-    // Inset the rounded edge along the viewing axis to keep the cup in front of the chair.
-    if (Math.abs(Math.sin(seat.heading)) > Math.abs(Math.cos(seat.heading))) {
-      const limit = halfWidth * Math.sqrt(Math.max(0, 1 - (dz / halfEndDepth) ** 2));
-      dx = MathUtils.clamp(dx, -limit, limit);
-    } else {
-      const limit = halfEndDepth * Math.sqrt(Math.max(0, 1 - (dx / halfWidth) ** 2));
-      dz = MathUtils.clamp(dz, -limit, limit);
-    }
-  }
-  return { x: top.x + dx, z: anchorZ + dz };
-}
-
-function drinkPlacement(seat, placement, faceSeat = false) {
-  const { x, z, yaw, scale = 1 } = placement ?? seat.tabletop.drinkSpot ?? frontDrinkSpot(seat);
-  const dx = seat.x - x;
-  const dz = seat.z - z;
-  // The bottom of the latte art is along the cup's local +Z axis.
-  const seatYaw = dx || dz ? Math.atan2(dx, dz) : seat.heading + Math.PI;
-  return { x, z, yaw: yaw ?? (faceSeat ? seatYaw : seat.heading), scale };
+  const dx = seat.x - top.x, dz = seat.z - top.z;
+  const distance = Math.hypot(dx, dz) || 1;
+  const nearX = dx / distance, nearZ = dz / distance;
+  const baseZ = top.depth ? top.z + Math.max(-.58, Math.min(.58, dz * .66)) : top.z;
+  const near = (top.radius ?? .64) * .59;
+  const side = .045;
+  return {
+    x: top.drinkSpot?.x ?? top.x + nearX * near - nearZ * side,
+    z: top.drinkSpot?.z ?? (top.depth ? baseZ + nearX * side : baseZ + nearZ * near + nearX * side),
+    yaw: seat.heading, scale: 1
+  };
 }
 
 function place(model, seat, { x, z, yaw = seat.heading, scale = 1 }, surfaceOffset = .003) {
@@ -141,7 +126,7 @@ export function createTableDrink(parent, cups = createTableDrinkPool()) {
           batch(root);
         }
       }
-      place(root, seat, drinkPlacement(seat, placement, coffeeDetails(order)?.temperature === 'hot'));
+      place(root, seat, drinkPlacement(seat, placement));
     },
     hitDistance(raycaster) {
       if (!root.visible) return Infinity;

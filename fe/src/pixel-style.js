@@ -16,13 +16,15 @@ export const inkStyle = {
 };
 export const riverInkBand = { below: .05, above: .32 };
 export const streetInkBand = { bottom: -.08, top: .085, frontZ: room.frontZ + .30 };
+import { avatarDisplayTint } from './props/display-light.js';
+
 export const propContourStyle = { start: .012, span: .034 };
 export const cloudInk = { color: [.55, .65, .77], strength: .76 };
 
 export function paintPixelEdges(colors, depth, width, height, perspective, grade = [1, 1, 1], camera,
   daylightStrength = 1, lamps = defaultLampAppearance, exposure = 1, flash = 0, exteriorLift = 0, sunlight, sunShadow,
   surfaceNormals, riverLevel = Infinity, cloudPixels, hasStreet = false, streetSunlight, streetSurfaceTags,
-  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, smoothLightingPixels) {
+  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, smoothLightingPixels, avatarDisplayPixels) {
   const { color, paletteStep, span } = inkStyle;
   const { start, strength } = perspective ? inkStyle.first : inkStyle.iso;
   const { fill, exteriorInfluence } = trackLightColor;
@@ -214,10 +216,16 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       const edge = Math.min(1, Math.max(0, (bend - threshold) / (propContour ? propContourStyle.span : span)));
       const mix = edge * edge * (3 - 2 * edge) * strength;
       const ink = inside ? .12 + .88 * exposure : 1;
-      colors[index] = (source & 0xff000000) |
-        ((r + (color[0] * ink - r) * mix) | 0) |
-        (((g + (color[1] * ink - g) * mix) | 0) << 8) |
-        (((b + (color[2] * ink - b) * mix) | 0) << 16);
+      r += (color[0] * ink - r) * mix;
+      g += (color[1] * ink - g) * mix;
+      b += (color[2] * ink - b) * mix;
+      const screen = avatarDisplayPixels?.[index] ?? 0;
+      if (screen) {
+        r = Math.min(255, r + avatarDisplayTint[0] * screen);
+        g = Math.min(255, g + avatarDisplayTint[1] * screen);
+        b = Math.min(255, b + avatarDisplayTint[2] * screen);
+      }
+      colors[index] = (source & 0xff000000) | (r | 0) | ((g | 0) << 8) | ((b | 0) << 16);
     }
   }
 }

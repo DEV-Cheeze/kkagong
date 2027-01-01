@@ -18,6 +18,7 @@ function visitor(participant, seats) {
     ...readSharedTableProp(participant.tableProp),
     drinkMs: coffee?.remainingMs, drinkAt: coffeeReceivedAt,
     drinkUntil: coffee ? coffeeReceivedAt + coffee.drainingMs : 0,
+    focused: timer?.phase === 'FOCUS' && (timer.status === 'RUNNING' || timer.status === 'PAUSED'),
     activity: timer?.status !== 'RUNNING' ? 'idle' : timer.phase === 'FOCUS' ? 'focus' : 'break',
     joinedAt: Date.parse(participant.visitStartedAt), focusMs: participant.visitFocusMs ?? 0
   };

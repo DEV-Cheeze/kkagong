@@ -5,6 +5,7 @@ import { streetSunlightShader } from './street-sunlight.js';
 import { createStreetReflection, shadeWetAsphalt } from './street-reflection.js';
 import { createStreetLightEffects, streetLightEffectsShader } from './street-light-effects.js';
 import { createStreetGlassUniforms, shadeStreetGlass, updateStreetGlass } from './street-glass.js';
+import { avatarDisplayLightShader, avatarDisplayTint } from './props/display-light.js';
 import { createDisplaySpillPass } from './props/display-spill-pass.js';
 import { StaticDrawRanges } from './static-draw-ranges.js';
 import { roomFloorShadowShader } from './cafe-floor-shadow.js';
@@ -114,7 +115,9 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   const surfaceNormal = ceramicShadow ? 'normal * (.5 * (1.0 - vCeramicShadow)) + .5' : 'normal * .5 + .5';
   // Nonzero red without normal alpha marks visible pixels of the selected guest.
   // Two full components distinguish cloud coverage from any encoded unit normal.
-  const surface = selected ? guestMarker
+  const displayLight = material.userData.displayLight;
+  const surface = displayLight ? 'vec4(' + (selected ? '1.0' : '0.0') + ', avatarLight, 1.0, .125)'
+    : selected ? guestMarker
     : material.cloudOutline ? 'vec4(gl_FragColor.a, 1.0, 1.0, 1.0)'
     : material.userData.glassFoot ? 'vec4(0.0, 0.0, .75, 1.0)'
     : receivesSun ? 'vec4(' + surfaceNormal + ', ' + surfaceAlpha + ')' : 'vec4(0.0)';
@@ -130,6 +133,19 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   material.onBeforeCompile = shader => {
     if (asphalt || puddle) shadeWetAsphalt(shader, streetUniforms, Boolean(puddle));
     if (streetGlass) shadeStreetGlass(shader, streetGlassUniforms, streetGlass === 'lit');
+    if (displayLight) {
+      shader.uniforms.displayLight = displayLight;
+      shader.fragmentShader = avatarDisplayLightShader + shader.fragmentShader.replace('#include <map_fragment>', `
+        #include <map_fragment>
+        float avatarLight = 0.0;
+        #ifdef USE_MAP
+          if (dot(displayLight, vec4(1.0)) > 0.0) {
+            vec3 color = sRGBTransferOETF(texture2D(map, vMapUv)).rgb;
+            avatarLight = avatarDisplayAmount(vMapUv, max(color.r, max(color.g, color.b)));
+          }
+        #endif
+      `);
+    }
     if (ceramicShadow) {
       shader.vertexShader = 'attribute float ceramicShadow;\nvarying float vCeramicShadow;\n'
         + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCeramicShadow = ceramicShadow;');
@@ -464,6 +480,10 @@ const fragmentShader = `
       }
       rgb = mix(rgb, strokeColor * inkExposure, ink);
     }
+    vec4 avatar = texture2D(frameSurface, vUv);
+    if (abs(avatar.a - .125) < .012 && avatar.b > .98) {
+      rgb = min(vec3(1.0), rgb + vec3(${avatarDisplayTint.join(', ')}) * avatar.g);
+    }
     gl_FragColor = vec4(rgb, source.a);
   }
 `;
@@ -711,6 +731,55 @@ export class WebGLPixelRenderer {
     bounds.set(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight);
   }
 
+  prepareSurface(object, selected) {
+    const { material } = object;
+    const shadows = material.riverShadows ?? null;
+    const previous = this.surfaceMaterials.get(material);
+    if (previous?.shadows === shadows && previous.selected === selected) return;
+    writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeWindowOnly, this.glassLights,
+      this.streetReflection.uniforms, this.streetGlassUniforms);
+    this.surfaceMaterials.set(material, { shadows, selected });
+  }
+
+  async prepareTableProp(scene, camera, { prop, replacing }, signal) {
+    const { renderer, context } = this;
+    const { model } = prop;
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const cancelled = () => signal?.aborted || context.isContextLost() || !model.parent;
+    await nextFrame();
+    if (cancelled()) return;
+
+    const textures = new Set();
+    model.traverse(object => {
+      if (!object.isMesh) return;
+      this.prepareSurface(object, false);
+      if (object.material.map) textures.add(object.material.map);
+    });
+    for (const texture of textures) {
+      if (cancelled()) return;
+      renderer.initTexture(texture);
+      await nextFrame();
+    }
+    if (cancelled()) return;
+
+    // Link the programs with the same framebuffer and lights as the equipped model.
+    const target = renderer.getRenderTarget();
+    const wasVisible = model.visible;
+    const replacedVisibility = replacing?.visible;
+    model.visible = true;
+    if (replacing) replacing.visible = false;
+    let prepared;
+    try {
+      renderer.setRenderTarget(this.target);
+      prepared = renderer.compileAsync(scene, camera);
+    } finally {
+      renderer.setRenderTarget(target);
+      model.visible = wasVisible;
+      if (replacing) replacing.visible = replacedVisibility;
+    }
+    await prepared;
+  }
+
   render(scene, camera, outlined, modelOutline) {
     if (this.context.isContextLost()) return;
     glassLightLevels(this.glassLights.glassLight.value, this.roomDaylight, this.sunTransmission, this.lampAppearance, this.flash);
@@ -759,13 +828,7 @@ export class WebGLPixelRenderer {
       if (material.userData.displaySpill) this.displayGlows.push(object);
       if (material.cloudOutline) hasClouds = true;
       if (material.userData.streetSurface) hasStreet = true;
-      const shadows = material.riverShadows ?? null;
-      const selected = object === outlined;
-      const previous = this.surfaceMaterials.get(material);
-      if (previous?.shadows === shadows && previous.selected === selected) return;
-      writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeWindowOnly, this.glassLights,
-        this.streetReflection.uniforms, this.streetGlassUniforms);
-      this.surfaceMaterials.set(material, { shadows, selected });
+      this.prepareSurface(object, object === outlined);
     });
     this.uniforms.hasClouds.value = hasClouds;
     this.uniforms.hasStreet.value = hasStreet;

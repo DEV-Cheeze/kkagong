@@ -119,6 +119,7 @@ let presence;
 let refreshFocusAudio;
 let activity = 'idle';
 let activityEnd = 0;
+let focusSessionActive = false;
 let joinedAt = 0;
 let checkingSeat = false;
 let view = 'iso';
@@ -307,10 +308,16 @@ const guestNotebook = attachGuestNotebook({
 const focusStats = createFocusStats(isGuest, reportError);
 const propPicker = attachPropPicker({
   current: () => ({ ...tableStyle, placed: scene?.seated && !scene.tablePropBlocked && tableStyle.prop !== 'none' }),
-  onPreview(prop, color) { scene?.prepareTableProp(prop, color); },
-  onApply(prop, color = tableStyle.propColor, signal) {
+  onPreview(prop, color, signal) {
+    scene?.prepareTableProp(prop, color, signal).catch(failure => console.warn(failure));
+  },
+  async onApply(prop, color = tableStyle.propColor, signal) {
     if (signal.aborted) return;
     if (prop !== 'none' && !hasSeat()) return '자리에 앉은 뒤 소품을 놓을 수 있어요.';
+    if (prop === 'laptop' && scene?.focusSessionActive) {
+      await scene.prepareTableProp(prop, color, signal).catch(failure => console.warn(failure));
+      if (signal.aborted) return;
+    }
     if (!scene?.setTableProp(prop, color)) return propPlacementBlocked;
     tableStyle.prop = prop;
     tableStyle.propColor = color;
@@ -1169,11 +1176,12 @@ document.addEventListener('visibilitychange', () => {
 
 const timer = attachTimer({
   announce, stomp, onError: reportError,
-  onActivity(next, end) {
+  onActivity(next, end, focusActive) {
     activity = next;
     activityEnd = end;
+    focusSessionActive = focusActive;
     if (scene) {
-      scene.setActivity(activity);
+      scene.setActivity(activity, focusSessionActive);
       scene.setCoffeeAmount(coffeeSample());
       presence.updateCoffee();
     }
@@ -1268,7 +1276,7 @@ if (guestError) {
   outdoorClock.refresh();
   scene.setLampSettings(session.lighting);
   scene.setFirstHeightOffset(session.cameraHeight / 100);
-  scene.setActivity(activity);
+  scene.setActivity(activity, focusSessionActive);
   activateGuest();
   refreshProfile();
   updateRoomControls();
