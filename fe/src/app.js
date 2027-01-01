@@ -126,6 +126,7 @@ let joinedAt = 0;
 let checkingSeat = false;
 let view = 'iso';
 let viewBeforeReport;
+let viewBeforeTutorial;
 let preferences;
 try {
   preferences = JSON.parse(localStorage.getItem(PREFERENCES));
@@ -174,8 +175,13 @@ const tutorial = attachCafeTutorial({
   inMyRoom,
   trackMenuBoard(listener) {
     if (listener) {
+      viewBeforeTutorial ??= view;
       selectView('iso');
       scene.restoreView();
+    } else if (viewBeforeTutorial) {
+      const previous = viewBeforeTutorial;
+      viewBeforeTutorial = undefined;
+      selectView(previous);
     }
     scene?.trackMenuBoard(listener);
   }
