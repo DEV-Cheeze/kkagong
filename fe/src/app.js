@@ -15,6 +15,7 @@ import { attachCafePresence } from './presence.js';
 import { attachRoomNotices } from './room-notices.js';
 import { attachAnnouncementBoard } from './announcement-board.js';
 import { attachReports } from './reports.js';
+import { attachAdCarousel } from './ad-carousel.js';
 import { attachGuestNotebook } from './guest-notebook.js';
 import { attachProfileNotebook } from './profile-notebook.js';
 import { attachButtonTooltips } from './button-tooltips.js';
@@ -244,6 +245,7 @@ const bulletin = attachAnnouncementBoard({
     scene?.clearKeys();
   }
 });
+const adCarousel = attachAdCarousel();
 const tasks = attachTasks({
   isGuest,
   onError: reportError,
@@ -458,6 +460,7 @@ function updateRoomControls() {
   }
   timerStack.hidden = !seated;
   roomStatus.hidden = !scene;
+  updateAdVisibility();
   setAttribute(roomStatus, 'aria-label', solo ? '마이룸 현황' : '카페 현황');
   roomOnlineGroup.hidden = solo || !ordered;
   get('report-toggle').hidden = solo;
@@ -465,6 +468,11 @@ function updateRoomControls() {
   setText(get('space-shortcut'), solo ? '카페로 돌아가기' : '혼자 집중');
   updateCanvasLabel();
   dock.hidden = !notebook.hidden;
+}
+
+function updateAdVisibility() {
+  const inCafe = Boolean(scene && !inMyRoom() && !focusSessionActive);
+  adCarousel.setVisible({ room: inCafe && hasSeat(), bulletin: inCafe });
 }
 
 function updateCanvasLabel() {
@@ -1201,6 +1209,7 @@ const timer = attachTimer({
     activity = next;
     activityEnd = end;
     focusSessionActive = focusActive;
+    updateAdVisibility();
     if (scene) {
       scene.setActivity(activity, focusSessionActive);
       scene.setCoffeeAmount(coffeeSample());

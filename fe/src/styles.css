@@ -361,12 +361,13 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 
 .room-status {
   position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); z-index: 3;
-  display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 24px); padding: 4px 8px;
-  background: #fff0d7; color: var(--ink); font-size: .79rem; white-space: nowrap;
+  display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px;
+  width: max-content; max-width: calc(100% - 24px); color: var(--ink); font-size: .79rem;
 }
+.room-status-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: #fff0d7; white-space: nowrap; }
 .room-status time { font-size: .95rem; font-variant-numeric: tabular-nums; }
 .room-weather, .room-online { display: flex; align-items: center; gap: 3px; }
-.room-status .icon { width: 17px; height: 17px; }
+.room-status-row .icon { width: 17px; height: 17px; }
 .room-online { gap: 6px; padding-left: 3px; }
 .presence-dot {
   position: relative; width: 7px; height: 7px; margin-inline: 2px; flex: none;
@@ -552,9 +553,10 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
   .room-status { bottom: max(9px, env(safe-area-inset-bottom)); left: max(11px, env(safe-area-inset-left)); }
 }
 @media (max-width: 560px) {
-  .room-status { font-size: .72rem; gap: 5px; padding-inline: 6px; }
+  .room-status { font-size: .72rem; }
+  .room-status-row { gap: 5px; padding-inline: 6px; }
   .room-status time { font-size: .85rem; }
-  .room-status .icon { width: 14px; height: 14px; }
+  .room-status-row .icon { width: 14px; height: 14px; }
   .room-online { gap: 3px; padding-left: 1px; }
 }
 @media (max-width: 330px) {
