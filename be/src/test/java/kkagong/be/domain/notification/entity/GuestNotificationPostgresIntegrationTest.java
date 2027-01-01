@@ -8,6 +8,7 @@ import jakarta.persistence.PersistenceContext;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 import kkagong.be.domain.guest.entity.Guest;
 import kkagong.be.domain.notification.enums.GuestNotificationType;
@@ -18,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -67,15 +69,19 @@ class GuestNotificationPostgresIntegrationTest {
   }
 
   @Test
-  void storesAllNotificationTypesAndExpiresExactlyNinetyDaysAfterCreation() {
+  void storesPersonalNotificationTypesAndExpiresExactlyNinetyDaysAfterCreation() {
     assertThat(jdbc.queryForObject("SELECT success FROM flyway_schema_history WHERE version = '32'", Boolean.class))
         .isTrue();
     var transaction = new TransactionTemplate(transactionManager);
+    var personalTypes = List.of(
+        GuestNotificationType.INQUIRY_RECEIVED, GuestNotificationType.INQUIRY_ANSWERED,
+        GuestNotificationType.REPORT_RECEIVED, GuestNotificationType.REPORT_RESOLVED,
+        GuestNotificationType.SANCTION_APPLIED, GuestNotificationType.SANCTION_RELEASED);
     long guestId = transaction.execute(ignored -> {
       // 일광 절약 시간 전환을 지나도 보관 기간은 UTC 기준으로 계산한다.
       jdbc.execute("SET LOCAL TIME ZONE 'America/New_York'");
       var guest = persistGuest("알림 수신자");
-      for (var type : GuestNotificationType.values()) {
+      for (var type : personalTypes) {
         entityManager.persist(new GuestNotification(guest, type, 1L, CREATED_AT));
       }
       return guest.getGuestId();
@@ -86,7 +92,7 @@ class GuestNotificationPostgresIntegrationTest {
           SELECT n FROM GuestNotification n WHERE n.guest.guestId = :guestId
           """, GuestNotification.class).setParameter("guestId", guestId).getResultList();
       assertThat(notifications).extracting(GuestNotification::getType)
-          .containsExactlyInAnyOrder(GuestNotificationType.values());
+          .containsExactlyInAnyOrderElementsOf(personalTypes);
       assertThat(notifications).allSatisfy(notification -> {
         assertThat(notification.getReadAt()).isNull();
         assertThat(notification.getExpiresAt()).isEqualTo(CREATED_AT.plus(90, ChronoUnit.DAYS));
@@ -97,6 +103,14 @@ class GuestNotificationPostgresIntegrationTest {
         INSERT INTO guest_notification (guest_id, type, source_id, created_at)
         VALUES (?, 'REPORT_RECEIVED', 1, ?)
         """, guestId, CREATED_AT.atOffset(ZoneOffset.UTC)))).isInstanceOf(DuplicateKeyException.class);
+
+    // 공지 알림은 V43 공용 테이블에만 저장되므로 개인 알림 테이블은 이를 거부한다.
+    assertThatThrownBy(() -> transaction.executeWithoutResult(ignored -> jdbc.update("""
+        INSERT INTO guest_notification (guest_id, type, source_id, created_at)
+        VALUES (?, 'NOTICE_PUBLISHED', 1, ?)
+        """, guestId, CREATED_AT.atOffset(ZoneOffset.UTC))))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("guest_notification_type");
   }
 
   @Test
