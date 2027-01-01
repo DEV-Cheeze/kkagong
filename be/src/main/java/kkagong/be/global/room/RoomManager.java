@@ -10,6 +10,7 @@ import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
+import kkagong.be.global.room.RoomParticipant.TableProp;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -96,9 +97,38 @@ public class RoomManager {
 
     // 빈자리 확인과 배정 교체를 하나의 락에서 완료해 이동 전 자리를 바로 비운다.
     RoomParticipant moved = new RoomParticipant(current.participationId(), current.guestId(),
-        current.roomId(), seatIndex, current.joinedAt());
+        current.roomId(), seatIndex, current.joinedAt(), TableProp.NONE, current.coffee());
     participantsByGuestId.put(current.guestId(), moved);
     return moved;
+  }
+
+  public synchronized Optional<RoomParticipant> updateTableProp(long guestId, UUID participationId,
+      long expectedRevision, TableProp tableProp) {
+    RoomParticipant current = findParticipation(guestId)
+        .filter(seated -> participationId.equals(seated.participationId()))
+        .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+    if (current.tableProp() == tableProp) {
+      return Optional.empty();
+    }
+    // Placement uses the same room state that the client used to check for overlaps.
+    if (tableProp != TableProp.NONE && requireRoom(current.roomId()).getRevision() != expectedRevision) {
+      throw new ErrorException(ErrorCode.ROOM_STATE_CHANGED);
+    }
+    RoomParticipant updated = new RoomParticipant(current.participationId(), current.guestId(),
+        current.roomId(), current.seatIndex(), current.joinedAt(), tableProp, current.coffee());
+    participantsByGuestId.put(guestId, updated);
+    return Optional.of(updated);
+  }
+
+  public synchronized RoomParticipant updateCoffee(long guestId, UUID participationId,
+      RoomCoffee coffee) {
+    RoomParticipant current = findParticipation(guestId)
+        .filter(seated -> participationId.equals(seated.participationId()))
+        .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+    RoomParticipant updated = new RoomParticipant(current.participationId(), current.guestId(),
+        current.roomId(), current.seatIndex(), current.joinedAt(), current.tableProp(), coffee);
+    participantsByGuestId.put(guestId, updated);
+    return updated;
   }
 
   private boolean isSeatOccupied(long roomId, int seatIndex) {

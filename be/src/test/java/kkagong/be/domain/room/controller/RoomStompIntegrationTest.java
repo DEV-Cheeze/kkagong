@@ -1538,6 +1538,141 @@ class RoomStompIntegrationTest {
   }
 
   @Test
+  void announcesRepeatCoffeeOrdersToTheRoomWithoutChangingItsRevision() throws Exception {
+    GuestSession owner = signUp("CoffeeOwner");
+    GuestSession viewer = signUp("CoffeeViewer");
+    long roomId = roomManager.generateRoom().getRoomId();
+    var seat = new RoomParticipant(UUID.randomUUID(), owner.guestId(), roomId, 0, NOW);
+    roomManager.addParticipation(seat);
+    roomManager.addParticipation(new RoomParticipant(UUID.randomUUID(), viewer.guestId(), roomId, 1, NOW));
+    JsonFrames viewerEvents = subscribeToRoom(openSession(viewer), roomId);
+    long revision = getData(roomStateUrl(roomId), viewer).path("revision").asLong();
+    String order = ROOM_MEMBERSHIP_URL + "/coffee-orders?participationId=" + seat.participationId()
+        + "&drinkType=Americano_ICE";
+
+    assertThat(send("POST", order, null, null).statusCode()).isEqualTo(401);
+    assertThat(send("POST", order, null, viewer).statusCode()).isEqualTo(409);
+    for (int attempt = 0; attempt < 2; attempt++) {
+      assertNoContent(send("POST", order, null, owner));
+      JsonNode event = viewerEvents.next("coffee order");
+      assertThat(event.path("type").asString()).isEqualTo("CAFE_COFFEE_ORDERED");
+      assertThat(event.path("roomId").asLong()).isEqualTo(roomId);
+      assertThat(event.path("data").path("participationId").asString()).isEqualTo(seat.participationId().toString());
+      assertThat(event.path("data").path("nickname").asString()).isEqualTo("CoffeeOwner");
+      assertThat(event.path("data").path("drinkType").asString()).isEqualTo("Americano_ICE");
+    }
+    assertThat(getData(roomStateUrl(roomId), viewer).path("revision").asLong()).isEqualTo(revision);
+  }
+
+  @Test
+  void sharesTablePropsInRoomEventsAndSnapshots() throws Exception {
+    GuestSession owner = signUp("PropOwner");
+    GuestSession viewer = signUp("PropViewer");
+    long roomId = roomManager.generateRoom().getRoomId();
+    var seat = new RoomParticipant(UUID.randomUUID(), owner.guestId(), roomId, 0, NOW);
+    var viewerSeat = new RoomParticipant(UUID.randomUUID(), viewer.guestId(), roomId, 1, NOW);
+    roomManager.addParticipation(seat);
+    roomManager.addParticipation(viewerSeat);
+    JsonFrames viewerEvents = subscribeToRoom(openSession(viewer), roomId);
+    String url = ROOM_MEMBERSHIP_URL + "/table-prop";
+    String selection = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", 0, "tableProp", "LAPTOP_WHITE"));
+
+    assertThat(send("PATCH", url, selection, null).statusCode()).isEqualTo(401);
+    assertThat(send("PATCH", url, selection, viewer).statusCode()).isEqualTo(409);
+    assertNoContent(send("PATCH", url, selection, owner));
+    JsonNode placed = viewerEvents.next("shared laptop");
+    assertThat(roomMemberUpdateData(placed, seat).path("tableProp").asString())
+        .isEqualTo("LAPTOP_WHITE");
+    JsonNode snapshot = getData(roomStateUrl(roomId), viewer);
+    assertThat(findPublicParticipant(snapshot, owner.guestId()).path("tableProp").asString())
+        .isEqualTo("LAPTOP_WHITE");
+
+    String staleSelection = objectMapper.writeValueAsString(Map.of(
+        "participationId", viewerSeat.participationId(), "expectedRevision", 0,
+        "tableProp", "LAPTOP_BLACK"));
+    assertThat(send("PATCH", url, staleSelection, viewer).statusCode()).isEqualTo(409);
+
+    String clear = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", placed.path("revision").asLong(), "tableProp", "NONE"));
+    assertNoContent(send("PATCH", url, clear, owner));
+    JsonNode cleared = viewerEvents.next("removed laptop");
+    assertThat(roomMemberUpdateData(cleared, seat).path("tableProp").asString()).isEqualTo("NONE");
+
+    String tablet = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", cleared.path("revision").asLong(), "tableProp", "TABLET_WHITE"));
+    assertNoContent(send("PATCH", url, tablet, owner));
+    JsonNode tabletEvent = viewerEvents.next("shared white tablet");
+    assertThat(roomMemberUpdateData(tabletEvent, seat).path("tableProp").asString()).isEqualTo("TABLET_WHITE");
+    assertThat(findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("tableProp").asString()).isEqualTo("TABLET_WHITE");
+
+    String replace = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", tabletEvent.path("revision").asLong(), "tableProp", "LAPTOP_GOLD"));
+    assertNoContent(send("PATCH", url, replace, owner));
+    JsonNode goldEvent = viewerEvents.next("gold laptop");
+    assertThat(roomMemberUpdateData(goldEvent, seat)
+        .path("tableProp").asString()).isEqualTo("LAPTOP_GOLD");
+    assertThat(findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("tableProp").asString()).isEqualTo("LAPTOP_GOLD");
+    JsonNode latest = goldEvent;
+    for (String tableProp : List.of("LAPTOP_SILVER", "TABLET_SILVER", "TABLET_ROSE_GOLD",
+        "WORKBOOK", "NOTEBOOK", "LEGAL_PAD", "BOOK_RED", "BOOK_YELLOW", "BOOK_GREEN", "BOOK_BLUE")) {
+      String propSelection = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+          "expectedRevision", latest.path("revision").asLong(), "tableProp", tableProp));
+      assertNoContent(send("PATCH", url, propSelection, owner));
+      latest = viewerEvents.next("shared " + tableProp);
+      assertThat(roomMemberUpdateData(latest, seat).path("tableProp").asString()).isEqualTo(tableProp);
+      assertThat(findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+          .path("tableProp").asString()).isEqualTo(tableProp);
+    }
+
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 3), owner).statusCode())
+        .isEqualTo(200);
+    assertThat(roomMemberUpdateData(viewerEvents.next("moved with clean table"), seat)
+        .path("tableProp").asString()).isEqualTo("NONE");
+  }
+
+  @Test
+  void sharesCoffeeProgressAcrossEventsAndRoomSnapshots() throws Exception {
+    GuestSession owner = signUp("CupOwner");
+    GuestSession viewer = signUp("CupPeer");
+    long roomId = roomManager.generateRoom().getRoomId();
+    var seat = new RoomParticipant(UUID.randomUUID(), owner.guestId(), roomId, 0, NOW);
+    roomManager.addParticipation(seat);
+    roomManager.addParticipation(new RoomParticipant(UUID.randomUUID(), viewer.guestId(), roomId, 1, NOW));
+    JsonFrames viewerEvents = subscribeToRoom(openSession(viewer), roomId);
+    String url = ROOM_MEMBERSHIP_URL + "/coffee";
+    String running = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "remainingMs", 900_000, "drainingMs", 600_000));
+
+    assertThat(send("PATCH", url, running, null).statusCode()).isEqualTo(401);
+    assertThat(send("PATCH", url, running, viewer).statusCode()).isEqualTo(409);
+    assertNoContent(send("PATCH", url, running, owner));
+    JsonNode shared = roomMemberUpdateData(viewerEvents.next("running coffee"), seat).path("coffee");
+    assertThat(shared.path("remainingMs").asLong()).isEqualTo(900_000);
+    assertThat(shared.path("drainingMs").asLong()).isEqualTo(600_000);
+
+    roomTestClock.set(NOW.plusSeconds(30));
+    JsonNode elapsed = findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("coffee");
+    assertThat(elapsed.path("remainingMs").asLong()).isEqualTo(870_000);
+    assertThat(elapsed.path("drainingMs").asLong()).isEqualTo(570_000);
+
+    String paused = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "remainingMs", 870_000, "drainingMs", 0));
+    assertNoContent(send("PATCH", url, paused, owner));
+    JsonNode stopped = roomMemberUpdateData(viewerEvents.next("paused coffee"), seat).path("coffee");
+    assertThat(stopped.path("drainingMs").asLong()).isZero();
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 3), owner).statusCode()).isEqualTo(200);
+    roomTestClock.set(NOW.plusSeconds(60));
+    JsonNode still = findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("coffee");
+    assertThat(still.path("remainingMs").asLong()).isEqualTo(870_000);
+    assertThat(still.path("drainingMs").asLong()).isZero();
+  }
+
+  @Test
   void onlyOneGuestCanMoveToTheSameFreeSeat() throws Exception {
     GuestSession first = signUp("좌석동시선택첫째");
     GuestSession second = signUp("좌석동시선택둘째");

@@ -142,7 +142,9 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.DELETE, "/api/v1/todos/{todoId}").authenticated()
             .requestMatchers(HttpMethod.GET, "/api/v1/rooms/me").authenticated()
             .requestMatchers(HttpMethod.HEAD, "/api/v1/rooms/me").authenticated()
-            .requestMatchers(HttpMethod.PATCH, "/api/v1/rooms/me/seat").authenticated()
+            .requestMatchers(HttpMethod.PATCH, "/api/v1/rooms/me/seat", "/api/v1/rooms/me/table-prop",
+                "/api/v1/rooms/me/coffee").authenticated()
+            .requestMatchers(HttpMethod.POST, "/api/v1/rooms/me/coffee-orders").authenticated()
             .requestMatchers(HttpMethod.DELETE, "/api/v1/rooms/me").authenticated()
             // 방 상태의 GET과 HEAD는 쿠키 인증을 거친 뒤 컨트롤러에서 방 배정을 확인한다.
             .requestMatchers(HttpMethod.GET, "/api/v1/rooms/{roomId}/state", PARTICIPANT_PROFILE_PATH).authenticated()

@@ -2,8 +2,11 @@ package kkagong.be.domain.room.controller;
 
 import jakarta.validation.Valid;
 import java.util.UUID;
+import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.guest.service.GuestSessionRecoveryService;
+import kkagong.be.domain.room.dto.request.RoomCoffeeRequest;
 import kkagong.be.domain.room.dto.request.RoomSeatSelectionRequest;
+import kkagong.be.domain.room.dto.request.RoomTablePropRequest;
 import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
 import kkagong.be.domain.room.dto.response.RoomParticipantProfileResponse;
 import kkagong.be.domain.room.dto.response.RoomStateResponse;
@@ -17,8 +20,10 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -45,6 +50,31 @@ public class RoomController {
     // 화면의 좌석 번호는 1부터 시작하고 기존 방 상태의 seatIndex는 0부터 시작한다.
     return ApiResponse.ok(roomService.selectSeat(guestId, request.participationId(),
         request.seatNumber().intValueExact() - 1));
+  }
+
+  @PatchMapping("/me/table-prop")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void updateTableProp(@AuthenticationPrincipal Long guestId,
+      @Valid @RequestBody RoomTablePropRequest request) {
+    recoveryService.expireGraceIfDue(guestId);
+    roomService.updateTableProp(guestId, request.participationId(), request.expectedRevision(),
+        request.tableProp());
+  }
+
+  @PatchMapping("/me/coffee")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void updateCoffee(@AuthenticationPrincipal Long guestId,
+      @Valid @RequestBody RoomCoffeeRequest request) {
+    recoveryService.expireGraceIfDue(guestId);
+    roomService.updateCoffee(guestId, request.participationId(), request.remainingMs(), request.drainingMs());
+  }
+
+  @PostMapping("/me/coffee-orders")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void announceCoffeeOrder(@AuthenticationPrincipal Long guestId,
+      @RequestParam("participationId") UUID participationId, @RequestParam("drinkType") DrinkType drinkType) {
+    recoveryService.expireGraceIfDue(guestId);
+    roomService.announceCoffeeOrder(guestId, participationId, drinkType);
   }
 
   @DeleteMapping("/me")
