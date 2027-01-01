@@ -1,3 +1,4 @@
+import { loadDessertLabelFont } from './furniture/desserts/display-dish.js';
 import { t } from './localization.js';
 import * as THREE from './vendor/three.module.min.js';
 import { canvasTexture, createCafeMap, defaultSeatId, groupAt, plane, storefrontOpenings } from './cafe-map.js';
@@ -192,6 +193,7 @@ function highestPoint(entries, camera) {
 }
 
 export async function createScene(options) {
+  await loadDessertLabelFont();
   const [woman, man] = await Promise.all([
     loadImage('sweetsants-woman-sprites.png'), loadImage('sweetsants-man-sprites.png')
   ]);

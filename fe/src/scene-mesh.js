@@ -4,6 +4,7 @@ import { mergeGeometries } from './vendor/BufferGeometryUtils.js';
 const unitBox = new THREE.BoxGeometry();
 const yAxis = new THREE.Vector3(0, 1, 0);
 const materials = new Map();
+const depthOffsetMaterials = new WeakMap();
 const cylinderGeometries = new Map();
 
 function randomFrom(seed) {
@@ -44,6 +45,20 @@ function addMesh(parent, geometry, color, x, y, z, shadow = true) {
   mesh.castShadow = shadow;
   mesh.receiveShadow = shadow;
   parent.add(mesh);
+  return mesh;
+}
+
+export function offsetMeshDepth(mesh, units) {
+  const material = mesh.material;
+  if (!depthOffsetMaterials.has(material)) depthOffsetMaterials.set(material, new Map());
+  const offsets = depthOffsetMaterials.get(material);
+  if (!offsets.has(units)) {
+    const offset = material.clone();
+    offset.polygonOffset = true;
+    offset.polygonOffsetUnits = units;
+    offsets.set(units, offset);
+  }
+  mesh.material = offsets.get(units);
   return mesh;
 }
 
@@ -171,4 +186,4 @@ function horizontalPlane(parent, material, x, y, z, width, depth) {
   return mesh;
 }
 
-export { addMesh, batch, box, canvasTexture, cylinder, groupAt, horizontalPlane, lathe, mapped, plane, randomFrom, rod, roundedBlock };
+export { addMesh, batch, box, canvasTexture, cylinder, groupAt, horizontalPlane, lathe, mapped, plane, randomFrom, rod, roundedBlock, roundedShape };

@@ -9,7 +9,15 @@ import { buildCafeSeating } from './cafe-seating.js';
 import { ceilingLamps, ceilingRise, counterRailZ, railsX, rearLampMount, room } from './cafe-lighting.js';
 import { bakeCafeFloorShadow } from './cafe-floor-shadow.js';
 import { cafeRearInterior, cafeRoomInterior, shadeCafeBeam, shadeCafeCeilings, shadeCafeWall, shadeRoomTrim } from './cafe-room-shadows.js';
-import { bakeCounterShadows, counterTop, prepTop } from './counter-lighting.js';
+import { bakeCounterShadows, prepTop } from './counter-lighting.js';
+import { bakeryDisplay, counterTop, dessertDisplay } from './cafe-counter-layout.js';
+import { addCafeCounterPanel, buildCafeCounterSection } from './furniture/cafe-counter.js';
+import { buildBakeryDisplay } from './furniture/cafe-bakery-display.js';
+import { buildEspressoMachine } from './furniture/cafe-espresso-machine.js';
+import { buildCoffeeGrinder } from './furniture/cafe-coffee-grinder.js';
+import { buildCafeNapkinBox } from './furniture/cafe-counter-napkin-box.js';
+import { buildCafeStrawHolder } from './furniture/cafe-counter-straw-holder.js';
+import { buildCafeTeaJar } from './furniture/cafe-counter-tea-jar.js';
 import { counterReflectionLayer } from './counter-mirror.js';
 import { shadeCeramicCup } from './ceramic-shadows.js';
 
@@ -64,24 +72,6 @@ function oakTexture(base, lines, seed) {
     for (let i = 0; i < 95; i++) {
       ctx.fillStyle = lines[Math.floor(random() * lines.length)];
       ctx.fillRect(Math.floor(random() * 40), Math.floor(random() * 64), 1, 2 + Math.floor(random() * 17));
-    }
-  });
-}
-
-function counterOak(base, seed) {
-  const random = randomFrom(seed);
-  return canvasTexture(48, 64, ctx => {
-    ctx.fillStyle = base;
-    ctx.fillRect(0, 0, 48, 64);
-    const wash = ctx.createLinearGradient(0, 0, 48, 0);
-    wash.addColorStop(0, '#70523a16');
-    wash.addColorStop(.25 + random() * .38, '#f0d3b52b');
-    wash.addColorStop(1, '#70523a12');
-    ctx.fillStyle = wash;
-    ctx.fillRect(0, 0, 48, 64);
-    for (let i = 0; i < 8; i++) {
-      ctx.fillStyle = i % 3 ? '#855e3d10' : '#f0d4b717';
-      ctx.fillRect(Math.floor(random() * 48), Math.floor(random() * 40), 1, 18 + Math.floor(random() * 24));
     }
   });
 }
@@ -786,16 +776,11 @@ function buildRearPrep(parent) {
 
 function countertopDisplay(parent) {
   const surface = 1.183;
-  const napkins = groupAt(parent, -1.938, surface, -4.480);
-  box(napkins, '#252f29', 0, .129, 0, .492, .246, .347);
-  box(napkins, '#4a5140', .17, .160, -.017, .15, .246, .322);
-  box(napkins, '#232622', 0, .258, -.027, .451, .043, .286);
-  box(napkins, '#ded0ae', -.015, .285, .025, .335, .054, .237);
-  box(napkins, '#ffefd1', -.014, .311, .035, .327, .018, .232);
-  box(napkins, '#f5e7c8', -.015, .218, .177, .180, .173, .030);
-  box(napkins, '#d8c8a6', -.020, .142, .196, .137, .037, .015);
+  const counterProps = groupAt(parent);
+  buildCafeNapkinBox(groupAt(counterProps, -1.924, surface, -4.412, -.07));
+  buildCafeStrawHolder(groupAt(counterProps, -2.054, surface, -4.730));
 
-  const bell = groupAt(parent, -1.793, surface, -4.876);
+  const bell = groupAt(counterProps, -1.793, surface, -4.876);
   box(bell, '#272925', 0, .042, 0, .270, .076, .243);
   box(bell, '#5b6056', 0, .082, 0, .251, .028, .223);
   cylinder(bell, '#33332b', 0, .108, .020, .102, .035, 10, .116);
@@ -834,24 +819,14 @@ function countertopDisplay(parent) {
   const id = 'counter-menu-board';
   tagOutlineMeshes(board, id);
 
-  const browns = ['#544037', '#644634', '#513d31', '#68503b'];
-  for (let i = 0; i < browns.length; i++) {
-    const jar = groupAt(parent, -.978 + i * .239, surface, -4.555);
-    jar.scale.set(.88, 1, .86);
-    const height = .279 + (i % 2) * .017;
-    cylinder(jar, '#665745', 0, .019, 0, .127, .039, 10, .119);
-    cylinder(jar, browns[i], 0, height * .49, 0, .110, height - .045, 10, .105);
-    const shell = lathe(jar, glassware, [
-      [.119, .028], [.128, .053], [.127, height - .011], [.114, height + .006]
-    ], 0, 0, 0, 10, false);
-    shell.renderOrder = 2;
-    cylinder(jar, '#7b6f57', 0, height + .013, 0, .125, .035, 10);
-    cylinder(jar, '#c7bda0', 0, height + .035, 0, .118, .016, 10);
-    box(jar, '#e3d9bd', 0, .117, .127, .171, .099, .012);
-    box(jar, '#7c6f59', -.014, .136, .135, .107, .014, .011);
-    box(jar, '#a09476', .012, .110, .136, .113, .008, .010);
-    box(jar, '#a19277', -.070, .220, .107, .025, .069, .013);
-    box(jar, '#a99271', .076, .222, .091, .023, .046, .018);
+  const teaJars = [
+    { blend: 'mint', x: -.957, z: -4.727, height: .364, yaw: -.14, seed: 619 },
+    { blend: 'earlGrey', x: -.613, z: -4.733, height: .350, yaw: .09, seed: 247 },
+    { blend: 'hibiscus', x: -.914, z: -4.413, height: .265, yaw: -.07, seed: 583 },
+    { blend: 'chamomile', x: -.569, z: -4.437, height: .278, yaw: .17, seed: 911 }
+  ];
+  for (const { x, z, yaw, ...jar } of teaJars) {
+    buildCafeTeaJar(groupAt(counterProps, x, surface, z, yaw), jar);
   }
 
   // Keep a pick volume where the clipboard will be after the counter is batched.
@@ -874,52 +849,6 @@ function counterSlab(parent, x, surface, z, width, depth) {
   top.receiveShadow = true;
 }
 
-function finishCounterSection(parent, woods, left, right, surface, front, depth) {
-  const x = (left + right) / 2;
-  const width = right - left;
-  const z = front - depth / 2;
-  const bottom = .107;
-  const top = surface - .061;
-  const panels = Math.round(width / 1.30);
-  const panelWidth = (width - .080) / panels;
-  for (let i = 0; i < panels; i++) {
-    const at = x + (i - (panels - 1) / 2) * panelWidth;
-    box(parent, woods[i % woods.length], at, (bottom + top) / 2, front - .043, panelWidth - .032, top - bottom, .042);
-  }
-  const end = left === counterTop.left ? left + .039 : right - .039;
-  box(parent, woods[1], end, (bottom + top) / 2, z, .042, top - bottom, depth - .081);
-  box(parent, '#886446', x, surface - .079, z, width - .023, .033, depth - .029);
-  counterSlab(parent, x, surface, z, width, depth);
-  box(parent, '#c59970', x, surface - .016, front - .003, width - .016, .023, .008);
-}
-
-function displayDrink(parent, x, y, z, variant) {
-  const [body, cap] = [
-    ['#b86c43', '#eee0bc'], ['#76945a', '#d8dcb8'], ['#d0994d', '#faf0c9'],
-    ['#b97672', '#f1d8bc'], ['#746453', '#b5a17d'], ['#8b9d97', '#dedacd']
-  ][variant % 6];
-  const height = variant % 2 ? .213 : .187;
-  const drink = groupAt(parent, x, y, z);
-  cylinder(drink, '#655648', 0, .013, 0, .065, .023, 8, .058);
-  cylinder(drink, body, 0, height / 2, 0, .063, height - .031, 8);
-  cylinder(drink, body, 0, height - .008, 0, .035, .033, 8, .063);
-  cylinder(drink, cap, 0, height + .019, 0, .038, .028, 8);
-  box(drink, '#f1e3bf', 0, height * .49, .057, .087, .059, .017);
-  box(drink, body, 0, height * .49, .066, .039, .017, .009);
-  box(drink, '#f2dcb7', -.038, height * .79, .044, .013, .031, .014);
-}
-
-function displayTart(parent, x, y, z, variant) {
-  const fruit = ['#a75351', '#b17548', '#694c5b'][variant % 3];
-  cylinder(parent, '#a87749', x, y + .033, z, .098, .060, 10, .083);
-  cylinder(parent, '#dfad6f', x, y + .060, z, .100, .026, 10, .096);
-  cylinder(parent, '#f2d09a', x, y + .076, z, .077, .016, 10);
-  for (const [dx, dz] of [[-.035, .023], [.026, .035], [.002, -.033]]) {
-    cylinder(parent, fruit, x + dx, y + .093, z + dz, .024, .025, 6, .028);
-  }
-  box(parent, '#a0a06a', x + .033, y + .108, z - .019, .037, .011, .019);
-}
-
 function displayCake(parent, x, y, z, variant) {
   if (variant % 2 === 0) {
     pastry(parent, x, y, z, 1, -.14);
@@ -938,85 +867,30 @@ function displayCake(parent, x, y, z, variant) {
   box(slice, '#f3c29c', -.009, .164, .002, .024, .009, .024);
 }
 
-function stockDisplayShelf(display, width, level, stock) {
-  for (const [i, item] of stock.entries()) {
-    const itemX = (i - (stock.length - 1) / 2) * (width - .22) / stock.length;
-    const itemZ = .082 + (i % 3 - 1) * .032;
-    const top = level + .027;
-    if (item === 'tart') displayTart(display, itemX, top, itemZ, i);
-    else if (item === 'cake') displayCake(display, itemX, top, itemZ, i);
-    else if (item === 'drink') displayDrink(display, itemX, top, itemZ, i);
-    else pastry(display, itemX, top, itemZ, item === 'bun' ? 2 : 0, (i % 3 - 1) * .16);
-  }
-}
-
 function buildCounter(parent, backWall, leafMaterials) {
   const g = groupAt(parent);
-  const woods = [
-    mapped(counterOak('#c5a17b', 971)),
-    mapped(counterOak('#cba881', 632)),
-    mapped(counterOak('#c3a079', 239))
-  ];
-
   const { left, split: step, right, front, depth, displayLevel: dessertSurface, level: counterSurface } = counterTop;
   const centerZ = front - depth / 2;
   const lowerBodyTop = dessertSurface - .08;
   const upperBodyTop = counterSurface - .08;
   const width = right - left;
   box(g, ink.woodDark, 0, .072, centerZ, width - .15, .142, depth - .16);
-  box(g, '#946d4b', 0, (lowerBodyTop + .14) / 2, centerZ, width - .10, lowerBodyTop - .14, depth - .13);
-  box(g, '#946d4b', (step + right - .05) / 2, (upperBodyTop + lowerBodyTop) / 2, centerZ,
+  addCafeCounterPanel(g, 0, (lowerBodyTop + .14) / 2, centerZ, width - .10, lowerBodyTop - .14, depth - .13);
+  addCafeCounterPanel(g, (step + right - .05) / 2, (upperBodyTop + lowerBodyTop) / 2, centerZ,
     right - .05 - step, upperBodyTop - lowerBodyTop, depth - .13);
-  finishCounterSection(g, woods, left, step, dessertSurface, front, depth);
-  finishCounterSection(g, woods, step, right, counterSurface, front, depth);
+  buildCafeCounterSection(g, left, step, dessertSurface, front, depth);
+  buildCafeCounterSection(g, step, right, counterSurface, front, depth);
 
-  const stack = groupAt(g, -3.306, dessertSurface, front - .45);
-  const lowerHeight = 1.08;
-  buildDisplayCase(stack, {
-    x: 0, y: 0, z: 0, width: 2.05, depth: .79, height: lowerHeight,
-    shelves: [
-      [.074, ['croissant', 'bun', 'croissant', 'cake', 'bun', 'croissant', 'bun']],
-      [.394, ['tart', 'cake', 'tart', 'cake', 'cake', 'tart', 'cake']],
-      [.714, ['drink', 'drink', 'drink', 'drink', 'drink', 'drink']]
-    ]
-  }, stockDisplayShelf);
-  buildDisplayCase(stack, {
-    x: -.086, y: lowerHeight, z: -.065, width: 1.56, depth: .61, height: .60,
-    shelves: [
-      [.074, ['croissant', 'tart', 'bun', 'cake', 'tart']],
-      [.309, ['croissant', 'cake', 'drink', 'tart', 'drink']]
-    ]
-  }, stockDisplayShelf);
+  const { x, y, z, width: displayWidth, depth: displayDepth, height } = dessertDisplay;
+  const stack = groupAt(g, x, y, z);
+  buildDisplayCase(stack, { x: 0, y: 0, z: 0, width: displayWidth, depth: displayDepth, height });
+  buildBakeryDisplay(stack, {
+    ...bakeryDisplay, x: bakeryDisplay.x - x, y: bakeryDisplay.y - y, z: bakeryDisplay.z - z
+  });
 
   const goods = groupAt(g);
-  const espresso = groupAt(goods, 1.58, 1.19, -4.83);
-  for (const x of [-.68, .68]) for (const z of [-.30, .30]) box(espresso, ink.dark, x, .051, z, .117, .098, .115);
-  box(espresso, '#372f27', 0, .184, 0, 1.66, .23, .80);
-  box(espresso, '#5b5147', 0, .56, 0, 1.74, .66, .77);
-  box(espresso, '#adaca0', 0, .563, .385, 1.59, .518, .057);
-  box(espresso, '#c5c1af', 0, .813, .41, 1.55, .034, .036);
-  box(espresso, '#8b897d', 0, .357, .417, 1.51, .062, .031);
-  box(espresso, '#716d61', -.75, .567, .422, .034, .50, .026);
-  box(espresso, '#e9e0ce', .394, .683, .425, .548, .145, .027);
-  for (let i = 0; i < 5; i++) box(espresso, ['#857a65','#948c76','#756b58'][i % 3], .199 + .096 * i, .682, .444, .039, i % 2 ? .067 : .036, .013);
-  box(espresso, '#a78f70', -.47, .567, .427, .151, .026, .025);
-  box(espresso, '#272623', 0, .901, 0, 1.72, .067, .72);
-  box(espresso, '#e3dbc9', 0, .935, 0, 1.54, .023, .68);
-  for (let i = 0; i < 5; i++) {
-    const x = -.57 + i * .282;
-    cup(espresso, x, .949, -.113 + (i % 2) * .18, { color: '#f4e8d1', scale: .77, sides: displayCupSides });
-    if (i % 2 === 0) {
-      cup(espresso, x, 1.048, -.112, { color: '#e9dbc4', scale: .76, handle: false, sides: displayCupSides });
-    }
-  }
-  const grinder = groupAt(goods, 2.88, 1.19, -4.76);
-  box(grinder, ink.dark, 0, .036, 0, .409, .078, .402);
-  box(grinder, '#8d8d80', 0, .282, 0, .38, .46, .37);
-  box(grinder, '#c4c1ac', 0, .287, .191, .282, .383, .024);
-  box(grinder, '#514338', 0, .534, 0, .32, .066, .31);
-  cylinder(grinder, '#574a3b', 0, .686, 0, .218, .258, 8, .127);
-  cylinder(grinder, '#b2a388', 0, .804, 0, .22, .058, 8);
-  cylinder(grinder, '#3c362c', 0, .846, 0, .244, .047, 8);
+  buildEspressoMachine(groupAt(goods, 1.58, counterSurface, -4.83));
+  buildCoffeeGrinder(groupAt(goods, 2.88, counterSurface, -5.16));
 
   const menuBoard = countertopDisplay(goods);
   buildPlant(goods, leafMaterials, 231, 3.78, -4.79, .48, '#88654c', counterSurface + .002);
