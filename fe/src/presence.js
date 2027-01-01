@@ -25,7 +25,7 @@ function taskList(tasks, count) {
   return { items: tasks.map(task => task.title), more: Math.max(0, count - tasks.length) };
 }
 
-export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoffee, onCheerNote, onMembers,
+export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoffee, onCoffeeOrder = () => {}, onCheerNote, onMembers,
   onSeatResult, onSeatLost, onGuest, onGuestPending, onNotice, onError, onBarista = () => {} }) {
   let assignment;
   let room;
@@ -255,6 +255,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoff
           const drink = roomDrinkId(drinkType);
           if (typeof participationId === 'string' && participationId !== assignment?.participationId
             && typeof nickname === 'string' && drink) {
+            onCoffeeOrder({ nickname, drink });
             const order = { type: 'order', nickname, drink };
             const member = current.members.get(participationId);
             if (member) onBarista({ ...order, guestKey: member.guestId ?? participationId });
