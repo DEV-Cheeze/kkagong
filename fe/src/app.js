@@ -176,6 +176,7 @@ function hasSeat() {
 }
 
 function startTutorialWhenReady() {
+  if (get('bulletin-dialog').open) return;
   if (scene && session.nickname && hasSeat() && tutorial.start()) scene.clearKeys();
 }
 
@@ -220,6 +221,10 @@ const notices = attachRoomNotices({
   }
 });
 const bulletin = attachAnnouncementBoard({
+  stomp,
+  viewer: () => guest?.userId ?? null,
+  onEntryClose: startTutorialWhenReady,
+  onPublication: () => notices.refresh({ followUp: true }),
   onOpen() {
     closeSettingsPanels();
     tasks.close();
@@ -676,7 +681,11 @@ const visit = attachVisit({
   },
   onSolo() { moveSpace('my-room'); }
 });
-get('visit-dialog').addEventListener('close', startTutorialWhenReady);
+get('visit-dialog').addEventListener('close', () => {
+  if (session.nickname && (inMyRoom() || session.order)) {
+    bulletin.enter().then(startTutorialWhenReady);
+  }
+});
 get('open-profile').addEventListener('click', () => {
   canvas.focus({ preventScroll: true });
   visit.editProfile();
@@ -1092,7 +1101,7 @@ function beginVisit() {
     visit.begin(socialSignup ? 'profile' : 'start', missingSession ? '로그인 세션을 확인하지 못했어요. 다시 시작해 주세요.' : undefined);
   } else if (!session.nickname) visit.begin();
   else if (!inMyRoom() && !session.order) visit.begin('menu');
-  else startTutorialWhenReady();
+  else bulletin.enter().then(startTutorialWhenReady);
 }
 
 window.addEventListener('guest-access-changed', ({ detail }) => {

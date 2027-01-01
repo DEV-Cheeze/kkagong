@@ -480,7 +480,8 @@ export function noticeEditor(item) {
   return backLink('notices', '공지 목록') + heading(adminText(item ? '공지 수정' : '새 공지 등록'), '', statusControls) +
     `<section class="panel notice-editor">${times}<form class="compose-form" data-form="notice-editor">
       <label><span>${copy('공지 제목')}</span><input type="text" name="title" value="${e(item?.title)}" required></label>
-      <label><span>${copy('공지 내용')}</span><textarea name="body" rows="9" required>${e(item?.body)}</textarea></label>
+      <label><span>${copy('공지 내용')}</span><textarea name="body" rows="9" aria-describedby="notice-markdown-help" required>${e(item?.body)}</textarea></label>
+      <p class="notice-markdown-help" id="notice-markdown-help">${copy('마크다운으로 제목, 목록, 링크 등을 작성할 수 있어요.')}</p>
       <p class="form-error" role="alert" hidden></p>
       <div class="form-actions">${primary(item ? '변경 저장' : '초안 등록')}</div>
     </form></section>`;

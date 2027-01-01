@@ -15,6 +15,7 @@ export const english = {
   "공지 수정": "Edit announcement",
   "공지 제목": "Announcement title",
   "공지 내용": "Announcement body",
+  "마크다운으로 제목, 목록, 링크 등을 작성할 수 있어요.": "Use Markdown for headings, lists, and links.",
   "초안 등록": "Create draft",
   "변경 저장": "Save changes",
   "게시 내리기": "Unpublish",

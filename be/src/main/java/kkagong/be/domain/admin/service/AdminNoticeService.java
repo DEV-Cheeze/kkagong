@@ -7,11 +7,13 @@ import kkagong.be.domain.admin.dto.response.AdminNoticeListResponse;
 import kkagong.be.domain.admin.dto.response.AdminNoticeListResponse.NoticeItem;
 import kkagong.be.domain.notice.entity.Notice;
 import kkagong.be.domain.notice.enums.NoticeStatus;
+import kkagong.be.domain.notice.event.NoticePublished;
 import kkagong.be.domain.notice.repository.NoticeRepository;
 import kkagong.be.domain.notification.repository.GuestNotificationRepository;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -25,6 +27,7 @@ public class AdminNoticeService {
 
   private final NoticeRepository notices;
   private final GuestNotificationRepository notifications;
+  private final ApplicationEventPublisher events;
   private final Clock clock;
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -69,11 +72,16 @@ public class AdminNoticeService {
     // 최초 게시 시각은 잠금 안에서 한 번만 설정하고, 내림과 재게시가 기존 값을 유지하게 한다.
     switch (status) {
       case PUBLISHED -> {
+        boolean newlyPublished = notice.getStatus() != NoticeStatus.PUBLISHED;
         boolean firstPublication = notice.getFirstPublishedAt() == null;
-        notice.publish(clock.instant().truncatedTo(ChronoUnit.MICROS));
+        var publishedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        notice.publish(publishedAt);
         // 공지와 알림을 같이 커밋해 롤백 시 알림도 노출되지 않게 한다.
         if (firstPublication) {
-          notifications.saveNoticeBroadcast(noticeId, notice.getFirstPublishedAt());
+          notifications.saveNoticeBroadcast(noticeId, publishedAt);
+        }
+        if (newlyPublished) {
+          events.publishEvent(new NoticePublished(noticeId, publishedAt));
         }
       }
       case DRAFT -> notice.unpublish();
