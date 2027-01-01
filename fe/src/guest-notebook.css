@@ -54,7 +54,29 @@
   background-size: 400% 200%;
   image-rendering: pixelated;
 }
-.guest-focus-badge { flex: none; width: 28px; height: 28px; }
+.guest-focus-badge, .guest-streak-badge { flex: none; width: 28px; height: 28px; }
+.guest-streak-badge, .button-tooltip[data-tooltip-badge="streak"]::before {
+  background-image: var(--streak-image, url("./assets/streak-badges.png"));
+  background-position: var(--badge-position, 0 0);
+  background-repeat: no-repeat;
+  background-size: var(--streak-sheet-size, 500% 100%);
+  image-rendering: pixelated;
+}
+.guest-badges > :not([hidden]) ~ .guest-streak-badge { margin-inline-start: var(--streak-margin, -3px); }
+.guest-streak-badge[data-streak-tier="1"] { --streak-margin: -6px; }
+.guest-streak-badge[data-streak-tier="4"] { --streak-margin: -4px; }
+.guest-streak-badge[data-streak-tier="5"] { --streak-margin: -5px; }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.guest-streak-badge, .button-tooltip[data-tooltip-badge="streak"]):is([data-streak-tier="4"], [data-streak-tier="5"]) {
+    --streak-sheet-size: 100% 100%;
+  }
+  :is(.guest-streak-badge, .button-tooltip[data-tooltip-badge="streak"])[data-streak-tier="4"] {
+    --streak-image: url("./assets/streak-badge-gold.gif");
+  }
+  :is(.guest-streak-badge, .button-tooltip[data-tooltip-badge="streak"])[data-streak-tier="5"] {
+    --streak-image: url("./assets/streak-badge-blue.gif");
+  }
+}
 .button-tooltip[data-tooltip-badge] {
   --badge-tooltip-edge: #9b7858;
   display: grid; justify-items: center; gap: 1px; padding: 3px 8px 7px;

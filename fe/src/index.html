@@ -1160,6 +1160,7 @@
                   <img src="./assets/social-verified.png" alt="" width="20" height="20">
                 </span>
                 <span class="guest-focus-badge" id="guest-focus-badge" role="img" tabindex="0" hidden></span>
+                <span class="guest-streak-badge" id="guest-streak-badge" role="img" tabindex="0" data-tooltip-badge="streak" hidden></span>
               </span>
             </div>
             <p id="guest-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="guest-activity-label"></span></p>
@@ -1259,6 +1260,7 @@
                     <img src="./assets/social-verified.png" alt="" width="20" height="20">
                   </span>
                   <span class="guest-focus-badge" id="self-focus-badge" role="img" tabindex="0" hidden></span>
+                  <span class="guest-streak-badge" id="self-streak-badge" role="img" tabindex="0" data-tooltip-badge="streak" hidden></span>
                 </span>
               </div>
               <p id="self-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="self-activity-label"></span></p>
@@ -1268,7 +1270,10 @@
             <section class="profile-month" aria-labelledby="self-month-heading">
               <div class="profile-month-heading">
                 <h3 id="self-month-heading">이번 달 집중</h3>
-                <strong id="self-month-total"></strong>
+                <strong class="profile-month-value">
+                  <span id="self-month-total"></span>
+                  <span class="guest-streak-badge" id="self-month-streak-badge" role="img" tabindex="0" data-tooltip-badge="streak" hidden></span>
+                </strong>
               </div>
               <div class="profile-heatmap">
                 <div class="profile-heatmap-week" aria-hidden="true"><span>일</span><span>수</span><span>토</span></div>

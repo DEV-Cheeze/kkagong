@@ -4,6 +4,7 @@ import { focusDay } from './focus-history.js';
 import { statusLabels } from './guest-notebook.js';
 import { attachFocusCalendar, attachFocusHeatmap, focusDateLabel, focusLabel, focusMonth } from './profile-focus-calendar.js';
 import { paintFocusBadge } from './profile-focus-badge.js';
+import { countFocusStreak, paintStreakBadge } from './profile-streak-badge.js';
 import { copyProfilePage, curlProfilePage } from './profile-page-turn.js';
 import { taskDateFromStamp } from './task-store.js';
 
@@ -32,6 +33,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, propP
   const name = get('self-name');
   const socialBadge = get('self-social-badge');
   const focusBadge = get('self-focus-badge');
+  const streakBadge = get('self-streak-badge');
   const portrait = get('self-portrait');
   const activity = get('self-activity');
   const activityLabel = get('self-activity-label');
@@ -87,6 +89,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, propP
   const paintHeatmap = attachFocusHeatmap(get('self-focus-heatmap'), get('self-heatmap-label'), openHeatmapDay);
   const paintPreviousHeatmap = attachFocusHeatmap(get('self-prev-focus-heatmap'), get('self-prev-heatmap-label'), openHeatmapDay);
   const monthTotal = get('self-month-total');
+  const monthStreakBadge = get('self-month-streak-badge');
   const calendar = attachFocusCalendar(calendarPage, { getFocus, onSelect: selectDay });
 
   function selectDay(day) {
@@ -272,10 +275,18 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, propP
     const now = Date.now();
     const today = focusDay(now);
     const month = focusMonth(today, getFocus, now);
+    const previousMonth = focusMonth(month.first - 1, getFocus, now);
+    const todayInHistory = month.rows[today - month.first].elapsed;
+    const streak = countFocusStreak(today, day => {
+      if (day === today) return Math.max(todayInHistory, profile.todayFocus ?? 0);
+      const history = day >= month.first ? month : previousMonth;
+      return history.rows[day - history.first]?.elapsed;
+    });
     const key = [profile.avatar, profile.activity, profile.drink].join(',');
     name.textContent = profile.nickname;
     socialBadge.hidden = profile.socialVerified !== true;
     paintFocusBadge(focusBadge, month.elapsed);
+    paintStreakBadge(streakBadge, streak);
     activity.dataset.activity = profile.activity;
     activityLabel.textContent = t(statusLabels[profile.activity] ?? statusLabels.idle);
     if (avatarKey !== key) {
@@ -292,9 +303,10 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, propP
       joined.textContent = '–';
     }
     paintHeatmap(month, today);
-    paintPreviousHeatmap(focusMonth(month.first - 1, getFocus, now), today);
+    paintPreviousHeatmap(previousMonth, today);
     monthTotal.textContent = focusLabel(month.elapsed);
-    get('self-focus').textContent = focusLabel(profile.todayFocus ?? month.rows[today - month.first].elapsed, { showSeconds: false });
+    paintStreakBadge(monthStreakBadge, streak);
+    get('self-focus').textContent = focusLabel(profile.todayFocus ?? todayInHistory, { showSeconds: false });
     get('self-focus-note').hidden = !profile.focusIncomplete;
     get('self-coffee').textContent = profile.coffeeName ? t(profile.coffeeName) : '–';
     get('self-current-task').textContent = profile.task || t('선택한 할 일이 없어요.');
