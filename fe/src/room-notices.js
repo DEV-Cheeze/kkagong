@@ -91,6 +91,7 @@ export function attachRoomNotices({ onOpen, isGuest }) {
   let remoteItems = [];
   let remoteUnread = 0;
   let loading = false;
+  let refreshAgain = false;
   let selectedReport;
   let reportRequest;
   let listTop = 0;
@@ -215,8 +216,12 @@ export function attachRoomNotices({ onOpen, isGuest }) {
     }
   }
 
-  async function refresh() {
-    if (!isGuest() || loading) return;
+  async function refresh({ followUp = false } = {}) {
+    if (!isGuest()) return;
+    if (loading) {
+      refreshAgain ||= followUp;
+      return;
+    }
     loading = true;
     try {
       if (isOpen()) {
@@ -238,6 +243,10 @@ export function attachRoomNotices({ onOpen, isGuest }) {
       // Keep the previous archive and unread count until the next refresh.
     } finally {
       loading = false;
+      if (refreshAgain) {
+        refreshAgain = false;
+        refresh();
+      }
     }
   }
 

@@ -487,3 +487,5 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
   .timer-stack { width: calc(100% - 12px); }
   .timer-dock .icon-button { width: 28px; }
 }
+
+.speech-remainder { visibility: hidden; }

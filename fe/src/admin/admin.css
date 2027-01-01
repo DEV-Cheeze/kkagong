@@ -275,6 +275,7 @@ body.ops {
 .notice-filter label { display: grid; gap: 5px; width: min(100%, 210px); font-size: .83rem; }
 .notice-editor { max-width: 760px; }
 .notice-editor-times { margin-bottom: 16px; }
+.notice-markdown-help { color: var(--muted); font-size: .8rem; }
 .panel-heading {
   display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 13px;
 }

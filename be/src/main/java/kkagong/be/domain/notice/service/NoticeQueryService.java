@@ -32,7 +32,7 @@ public class NoticeQueryService {
             guestId == null ? null : row.isLikedByMe(), row.getViewCount(),
             guestId == null ? null : row.isReadByMe()));
     return new NoticeListResponse(result.getContent(), result.getNumber(), result.getSize(), result.getTotalElements(),
-        result.getTotalPages());
+        result.getTotalPages(), true);
   }
 
   @Transactional(readOnly = true)

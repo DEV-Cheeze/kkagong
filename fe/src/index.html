@@ -475,7 +475,12 @@
       <div class="bulletin-anchor" id="bulletin-anchor">
         <button type="button" class="pixel-button icon-button bulletin-toggle" id="bulletin-toggle" aria-label="공지 게시판" aria-expanded="false" aria-controls="bulletin-flyout">
           <svg class="icon pixel-glyph" aria-hidden="true"><use href="#bulletin-glyph"/></svg>
+          <span id="bulletin-badge" class="notice-badge" aria-hidden="true" hidden></span>
         </button>
+        <div class="bulletin-announcement" id="bulletin-new" aria-hidden="true" hidden>
+          <span class="bulletin-bubble"><span id="bulletin-new-text"></span><span id="bulletin-new-remainder" class="speech-remainder"></span></span>
+        </div>
+        <div class="sr-only" id="bulletin-live" role="status"></div>
         <div class="bulletin-flyout room-flyout" id="bulletin-flyout" inert>
           <section class="notice-inbox paper-panel" aria-labelledby="bulletin-heading">
             <header class="notice-heading"><h2 id="bulletin-heading">카페 공지</h2></header>
@@ -484,10 +489,15 @@
               <button type="button" class="pixel-button bulletin-retry" id="bulletin-retry" hidden>다시 불러오기</button>
               <ol class="bulletin-list" id="bulletin-list" aria-label="공지 목록"></ol>
               <article class="bulletin-post" id="bulletin-post" hidden>
-                <button type="button" id="bulletin-back" class="text-button"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg>목록</button>
+                <div class="bulletin-post-tools">
+                  <button type="button" id="bulletin-back" class="text-button"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg>목록</button>
+                  <button type="button" id="bulletin-expand" class="pixel-button icon-button" aria-label="공지 크게 보기" aria-haspopup="dialog" aria-controls="bulletin-dialog">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg>
+                  </button>
+                </div>
                 <h3 id="bulletin-title"></h3>
                 <div id="bulletin-byline" class="bulletin-byline"></div>
-                <p id="bulletin-message"></p>
+                <div class="bulletin-markdown" id="bulletin-message"></div>
                 <div class="bulletin-actions">
                   <span class="bulletin-views"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#post-views-glyph"/></svg><span id="bulletin-views"></span></span>
                   <button type="button" id="bulletin-like" class="pixel-button bulletin-like" aria-pressed="false" disabled>
@@ -840,6 +850,15 @@
     <aside class="notice-toasts" id="notice-toasts" aria-label="실시간 알림" aria-live="polite" aria-relevant="additions"></aside>
   </main>
   <div class="sr-only" id="announcement" role="status" aria-live="polite"></div>
+
+  <dialog class="dialog bulletin-dialog" id="bulletin-dialog" aria-labelledby="bulletin-title">
+    <header class="bulletin-dialog-header">
+      <span>카페 공지</span>
+      <form method="dialog">
+        <button type="submit" class="pixel-button icon-button" aria-label="닫기" autofocus><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+      </form>
+    </header>
+  </dialog>
 
   <dialog class="cafe-tutorial" id="cafe-tutorial" aria-labelledby="tutorial-title" aria-describedby="tutorial-message">
     <div class="tutorial-highlight" aria-hidden="true" hidden></div>

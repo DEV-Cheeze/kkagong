@@ -1,6 +1,9 @@
 package kkagong.be.domain.admin.controller;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -14,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import jakarta.servlet.http.Cookie;
+import java.lang.reflect.Type;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -22,6 +26,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
 import kkagong.be.domain.admin.entity.OperatorAccount;
 import kkagong.be.domain.admin.repository.OperatorAccountRepository;
 import kkagong.be.domain.admin.service.AdminNoticeService;
@@ -29,6 +34,7 @@ import kkagong.be.domain.guest.dto.request.GuestSignUpRequest;
 import kkagong.be.domain.guest.service.AuthService;
 import kkagong.be.domain.guest.service.GuestService;
 import kkagong.be.domain.notice.enums.NoticeStatus;
+import kkagong.be.domain.notice.event.NoticePublished;
 import kkagong.be.domain.notification.service.GuestNotificationCleanupScheduler;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,15 +43,25 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
+import org.springframework.messaging.simp.broker.SimpleBrokerMessageHandler;
+import org.springframework.messaging.simp.stomp.StompFrameHandler;
+import org.springframework.messaging.simp.stomp.StompHeaders;
+import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
@@ -57,10 +73,14 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.WebSocketHttpHeaders;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.messaging.WebSocketStompClient;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @EnabledIfEnvironmentVariable(named = "GUEST_DELETION_POSTGRES_URL", matches = "jdbc:postgresql:.+")
-@SpringBootTest(properties = {
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
     "spring.jpa.show-sql=false",
     "kkagong.guest.expiration-cleanup-cron=-",
     "kkagong.guest.access-ip-cleanup-cron=-",
@@ -85,6 +105,12 @@ class AdminNoticePostgresIntegrationTest {
   private static final String CREATE_BODY = """
       {"title":"  이용 공지  ", "body":"  공지 본문  "}
       """;
+
+  @LocalServerPort
+  private int port;
+
+  @Autowired
+  private SimpleBrokerMessageHandler stompBroker;
 
   @Autowired
   private MockMvc mvc;
@@ -348,6 +374,73 @@ class AdminNoticePostgresIntegrationTest {
         .andExpect(jsonPath("$.data.title").value(title))
         .andExpect(jsonPath("$.data.body").value(body))
         .andExpect(jsonPath("$.data.firstPublishedAt").value(firstPublishedAt.toString()));
+  }
+
+  @Test
+  void sendsStompAnnouncementOnlyAfterPublicationCommits() throws Exception {
+    var admin = login(ADMIN_LOGIN_ID);
+    var csrf = readCsrf(admin);
+    long noticeId = createNotice(admin, csrf, CREATE_BODY);
+    var guest = guestCookie("실시간 공지 독자");
+    var frames = new LinkedBlockingQueue<JsonNode>();
+    var headers = new WebSocketHttpHeaders();
+    headers.add(HttpHeaders.COOKIE, guest.getName() + "=" + guest.getValue());
+    var stomp = new WebSocketStompClient(new StandardWebSocketClient());
+    try {
+      var session = stomp.connectAsync("ws://localhost:" + port + "/ws-stomp", headers,
+          new StompHeaders(), new StompSessionHandlerAdapter() {}).get(5, SECONDS);
+      try {
+        session.subscribe(NoticePublished.DESTINATION, new StompFrameHandler() {
+          @Override
+          public Type getPayloadType(StompHeaders headers) {
+            return byte[].class;
+          }
+
+          @Override
+          public void handleFrame(StompHeaders headers, Object payload) {
+            frames.add(objectMapper.readTree((byte[]) payload));
+          }
+        });
+        var messageHeaders = SimpMessageHeaderAccessor.create(SimpMessageType.MESSAGE);
+        messageHeaders.setDestination(NoticePublished.DESTINATION);
+        var message = MessageBuilder.createMessage(new byte[0], messageHeaders.getMessageHeaders());
+        await().atMost(5, SECONDS).until(() ->
+            !stompBroker.getSubscriptionRegistry().findSubscriptions(message).isEmpty());
+
+        new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
+          noticeService.changeStatus(noticeId, NoticeStatus.PUBLISHED);
+          transaction.setRollbackOnly();
+        });
+        assertThat(frames.poll(250, MILLISECONDS)).as("rolled back publication").isNull();
+
+        changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+        var first = frames.poll(5, SECONDS);
+        assertThat(first).isNotNull();
+        assertThat(first.path("noticeId").asLong()).isEqualTo(noticeId);
+        assertThat(Instant.parse(first.path("publishedAt").asString())).isEqualTo(FIRST_PUBLISHED_AT);
+        mvc.perform(get(PUBLIC_PATH)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.liveUpdates").value(true));
+
+        doReturn(FIRST_PUBLISHED_AT.plusSeconds(60)).when(clock).instant();
+        changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+        changeStatus(admin, csrf, noticeId, "DRAFT").andExpect(status().isOk());
+        assertThat(frames.poll(250, MILLISECONDS)).as("unchanged status or draft").isNull();
+
+        changeStatus(admin, csrf, noticeId, "PUBLISHED").andExpect(status().isOk());
+        var republished = frames.poll(5, SECONDS);
+        assertThat(republished).isNotNull();
+        assertThat(republished.path("noticeId").asLong()).isEqualTo(noticeId);
+        assertThat(Instant.parse(republished.path("publishedAt").asString()))
+            .isEqualTo(FIRST_PUBLISHED_AT.plusSeconds(60));
+        assertThat(broadcastCount(noticeId)).isEqualTo(1L);
+      } finally {
+        if (session.isConnected()) {
+          session.disconnect();
+        }
+      }
+    } finally {
+      stomp.stop();
+    }
   }
 
   @Test
