@@ -1,5 +1,6 @@
 import { api } from './api.js';
-import { guestProfile } from './guest-api.js';
+import { remainingCoffee } from './coffee-state.js';
+import { guestProfile, roomDrinkId, roomDrinkType } from './guest-api.js';
 
 const reportTypes = {
   harassment: 'OFFENSIVE_BEHAVIOR', nickname: 'INAPPROPRIATE_NICKNAME',
@@ -9,10 +10,12 @@ const rooms = '/rooms';
 
 function visitor(participant, seats) {
   const profile = guestProfile(participant.profile);
-  const { timer } = participant;
+  const { timer, coffee, coffeeReceivedAt } = participant;
   return {
     id: participant.participationId, seat: seats[participant.seatIndex],
     nickname: profile.nickname, avatar: profile.avatar, drink: profile.order,
+    drinkMs: coffee?.remainingMs, drinkAt: coffeeReceivedAt,
+    drinkUntil: coffee ? coffeeReceivedAt + coffee.drainingMs : 0,
     activity: timer?.status !== 'RUNNING' ? 'idle' : timer.phase === 'FOCUS' ? 'focus' : 'break',
     joinedAt: Date.parse(participant.visitStartedAt), focusMs: participant.visitFocusMs ?? 0
   };
@@ -22,7 +25,7 @@ function taskList(tasks, count) {
   return { items: tasks.map(task => task.title), more: Math.max(0, count - tasks.length) };
 }
 
-export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembers,
+export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, getCoffee, onCoffeeOrder, onMembers,
   onSeatResult, onSeatLost, onGuest, onGuestPending, onNotice, onError }) {
   let assignment;
   let room;
@@ -38,6 +41,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
   let updatingSeat = false;
   let watched;
   let status;
+  const pendingOrders = [];
 
   function report(next) {
     if (status === next) return;
@@ -64,6 +68,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
   function clearRoom() {
     clearTimeout(roomRetry);
     clearGuest();
+    clearTimeout(room?.coffeeRetry);
     room?.unsubscribe();
     room = null;
     onMembers([], null);
@@ -76,6 +81,63 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       .map(member => visitor(member, seats));
     onMembers(members, current.members.size);
     report('connected');
+    syncCoffee(current);
+    flushCoffeeOrders();
+  }
+
+  async function syncCoffee(current = room) {
+    if (!current || current !== room || !confirmed || !assignment || !stomp.connected
+      || current.loading || current.coffeePending || current.coffeeRetry) return;
+    const { participationId } = assignment;
+    const member = current.members.get(participationId);
+    if (!member || !Object.hasOwn(member, 'coffee')) return;
+    const coffee = getCoffee();
+    if (!coffee) return;
+
+    const now = Date.now();
+    const ms = remainingCoffee(coffee, now);
+    const drainingMs = Math.min(ms, Math.max(0, coffee.until - now));
+    const until = drainingMs ? now + drainingMs : 0;
+    const previous = current.coffeeSample;
+    // Other clients can animate from one sample until the amount or draining period changes.
+    if (previous?.participationId === participationId
+      && Math.abs(remainingCoffee(previous, now) - ms) < 250
+      && Math.abs((previous.until > now ? previous.until : 0) - until) < 250) return;
+
+    const sent = { ms, since: now, until, participationId };
+    current.coffeePending = true;
+    try {
+      await api(rooms + '/me/coffee', {
+        method: 'PATCH', body: { participationId, remainingMs: ms, drainingMs }
+      });
+      current.coffeeSample = sent;
+    } catch (error) {
+      if (room !== current) return;
+      if (error.code === 'ROOM_PARTICIPATION_CHANGED') await readMembership().catch(() => {});
+      else if (error.status && error.status < 500) {
+        current.coffeeSample = sent;
+        onError('커피 잔량을 다른 이용자에게 공유하지 못했어요.');
+        return;
+      }
+      if (room === current) current.coffeeRetry = setTimeout(() => {
+        current.coffeeRetry = null;
+        syncCoffee(current);
+      }, 2500);
+      return;
+    } finally {
+      current.coffeePending = false;
+    }
+    syncCoffee(current);
+  }
+
+  function flushCoffeeOrders() {
+    if (!assignment || !confirmed || !stomp.connected) return;
+    const { participationId } = assignment;
+    for (const { drinkType, until } of pendingOrders.splice(0)) {
+      if (until <= Date.now()) continue;
+      api(rooms + '/me/coffee-orders', { method: 'POST', query: { participationId, drinkType } })
+        .catch(error => onError(error.message));
+    }
   }
 
   function applyRoomEvent(current, event) {
@@ -93,6 +155,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     if (event.type === 'ROOM_MEMBER_UPDATED') {
       const member = current.members.get(id);
       if (!member) return false;
+      if (Object.hasOwn(data, 'coffee')) member.coffeeReceivedAt = event.receivedAt;
       Object.assign(member, data);
       if (id === watched?.id) updateGuest(member, data);
     }
@@ -121,7 +184,10 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     try {
       const snapshot = await api(`${rooms}/${current.id}/state`);
       if (room !== current) return;
-      current.members = new Map(snapshot.participants.map(member => [member.participationId, member]));
+      const coffeeReceivedAt = Date.now();
+      current.members = new Map(snapshot.participants.map(member => [
+        member.participationId, { ...member, coffeeReceivedAt }
+      ]));
       current.revision = snapshot.revision;
       if (watched) {
         clearGuest();
@@ -161,7 +227,14 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       room = current;
       current.unsubscribe = stomp.subscribe(`/topic/rooms/${current.id}`, event => {
         if (room !== current || event.roomId !== current.id || !event.data) return;
-        current.buffer.push(event);
+        if (event.type === 'CAFE_COFFEE_ORDERED') {
+          const { participationId, nickname, drinkType } = event.data;
+          const drink = roomDrinkId(drinkType);
+          if (typeof participationId === 'string' && participationId !== assignment?.participationId
+            && typeof nickname === 'string' && drink) onCoffeeOrder({ nickname, drink });
+          return;
+        }
+        current.buffer.push({ ...event, receivedAt: Date.now() });
         drain(current);
       });
       loadRoom(current);
@@ -319,6 +392,15 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     }
   });
   return {
+    updateCoffee() { syncCoffee(); flushCoffeeOrders(); },
+    shareCoffeeOrder(drink) {
+      const drinkType = roomDrinkType(drink);
+      if (!isGuest() || !isInCafe() || !drinkType) return;
+      const now = Date.now();
+      while (pendingOrders[0]?.until <= now) pendingOrders.shift();
+      pendingOrders.push({ drinkType, until: now + 30_000 });
+      flushCoffeeOrders();
+    },
     refresh() {
       if (enabled || !isGuest() || !isInCafe()) return;
       enabled = true;
@@ -333,6 +415,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       pendingSeat = assignment = null;
       confirmed = false;
       status = null;
+      pendingOrders.length = 0;
       clearRoom();
       watched = null;
       if (isGuest()) leaving = api(rooms + '/me', { method: 'DELETE' }).catch(error => onError(error.message));

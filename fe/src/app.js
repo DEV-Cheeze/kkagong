@@ -306,6 +306,10 @@ presence = attachCafePresence({
   stomp, isGuest,
   isInCafe: () => Boolean(scene && !inMyRoom() && session.nickname && session.order),
   getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
+  getCoffee: () => session.seated && session.order ? coffeeSample() : null,
+  onCoffeeOrder({ nickname, drink }) {
+    announce(nickname + ': ' + t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[drink]) }));
+  },
   onMembers(members, online, serverTime) {
     guests.clear();
     occupiedSeats.clear();
@@ -424,6 +428,7 @@ function refreshProfile() {
   scene?.setAvatar(session.avatar, session.order || 'mug');
   if (scene) scene.setCoffeeAmount(coffeeSample());
   presence.refresh();
+  presence.updateCoffee();
 }
 
 function activateGuest() {
@@ -676,6 +681,7 @@ const visit = attachVisit({
     persist();
     refreshProfile();
     updateRoomControls();
+    presence.shareCoffeeOrder(choice);
     announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
     if (!session.seated) requestAnimationFrame(() => canvas.focus({ preventScroll: true }));
   },
@@ -864,6 +870,7 @@ function handleSeatResult({ seat: id, accepted, seated, error }) {
   session.seated = true;
   scene.setSeat(id);
   scene.setSeated(true);
+  presence.updateCoffee();
   updateRoomControls();
   persist();
   if (moved) announce(t('{name}에 앉았어요.', { name: seatLabel(seat.name) }));
@@ -1067,6 +1074,7 @@ const timer = attachTimer({
     if (scene) {
       scene.setActivity(activity);
       scene.setCoffeeAmount(coffeeSample());
+      presence.updateCoffee();
     }
   }
 });
