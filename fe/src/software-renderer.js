@@ -301,6 +301,7 @@ export class SoftwareRenderer {
       settings.cafeContactShadow = material.userData.cafeContactShadow;
       settings.smoothLighting = material.userData.smoothLighting;
       settings.propContour = material.userData.propContour;
+      settings.tabletopPaper = material.userData.tabletopPaper;
       settings.glassFresnel = material.userData.glassFresnel;
       settings.glassReflection = material.userData.glassReflection;
       settings.glassFoot = material.userData.glassFoot;
@@ -609,7 +610,8 @@ export class SoftwareRenderer {
         }
         if (!colors || !style.colorWrite) continue;
         if (avatarDisplayPixels && style.depthWrite) avatarDisplayPixels[pixel] = avatarLight;
-        if (smoothLightingPixels && style.depthWrite) smoothLightingPixels[pixel] = (style.smoothLighting ? 1 : 0) | (style.propContour ? 2 : 0);
+        if (smoothLightingPixels && style.depthWrite) smoothLightingPixels[pixel] = (style.smoothLighting ? 1 : 0) | (style.propContour ? 2 : 0)
+          | (style.tabletopPaper ? 16 : 0);
         if (ceramicShadowPixels && style.depthWrite) {
           ceramicShadowPixels[pixel] = style.ceramicShadow
             ? Math.round(255 * (f * a.ceramicShadow + s * b.ceramicShadow + t * c.ceramicShadow)) : 0;

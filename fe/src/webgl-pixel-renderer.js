@@ -21,6 +21,8 @@ import { frameShade, minFloorIncidence, minShadowIncidence, minSunIncidence, sun
 // Store the continuous-lighting flag alongside the normal in the surface target.
 const smoothLightingAlpha = .985;
 const propContourAlpha = .949;
+const tabletopPaperAlpha = .976;
+const selectedTabletopPaperAlpha = .526;
 const smoothPropContourAlpha = .941;
 
 const windowLightUniforms = [
@@ -102,13 +104,15 @@ const directionalLightFragment = THREE.ShaderChunk.lights_fragment_begin.replace
 );
 
 function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeWindowOnly, glassLights, streetUniforms, streetGlassUniforms) {
-  const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade) && material.depthWrite && !material.transparent;
+  const tabletopPaper = material.userData.tabletopPaper;
+  const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade || tabletopPaper) && material.depthWrite && !material.transparent;
   const marksModels = material.userData.outlineSlots && material.depthWrite && !material.transparent;
   const ceramicShadow = material.userData.ceramicShadow;
   const guestMarker = 'vec4(1.0, 0.0, 0.0, 0.0)';
   const surfaceAlpha = material.userData.counterFinish ? counterFinishAlpha.toFixed(2)
     : material.userData.streetLeaves ? '.54 + .38 * clamp(vMapUv.y, 0.0, 1.0)'
     : material.userData.streetSurface ? '.97'
+    : tabletopPaper ? tabletopPaperAlpha.toFixed(3)
     : material.userData.propContour ? (material.userData.smoothLighting ? smoothPropContourAlpha : propContourAlpha).toFixed(3)
     : material.userData.smoothLighting ? smoothLightingAlpha.toFixed(3) : '1.0';
   // The ceramic gradient scales the encoded normal. Its direction still receives window light.
@@ -232,7 +236,8 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
         + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvOutlineSlot = outlineSlot;');
       shader.fragmentShader = 'uniform float outlinedSlot;\nvarying float vOutlineSlot;\n' + shader.fragmentShader;
       // Preserve the lit surface normal and use alpha to identify the selected pixels.
-      const modelMarker = receivesSun ? 'vec4(normal * .5 + .5, .52)' : guestMarker;
+      const modelAlpha = tabletopPaper ? selectedTabletopPaperAlpha.toFixed(3) : '.52';
+      const modelMarker = receivesSun ? 'vec4(normal * .5 + .5, ' + modelAlpha + ')' : guestMarker;
       output = 'outlinedSlot > 0.0 && abs(vOutlineSlot - outlinedSlot) < .25 ? ' + modelMarker + ' : ' + surface;
     }
     shader.fragmentShader = 'layout(location = 1) out highp vec4 sunSurface;\nlayout(location = 2) out highp vec4 streetEmission;\n' + shader.fragmentShader.replace(
@@ -450,7 +455,8 @@ const fragmentShader = `
       float up = worldDepth(vUv + vec2(0.0, texel.y));
       vec4 surface = texture2D(frameSurface, vUv);
       bool smoothProp = abs(surface.a - ${smoothPropContourAlpha}) < .003;
-      bool propContour = smoothProp || abs(surface.a - ${propContourAlpha}) < .003;
+      bool tabletopPaper = abs(surface.a - ${tabletopPaperAlpha}) < .003 || abs(surface.a - ${selectedTabletopPaperAlpha}) < .002;
+      bool propContour = tabletopPaper || smoothProp || abs(surface.a - ${propContourAlpha}) < .003;
       bool smoothLighting = smoothProp || abs(surface.a - ${smoothLightingAlpha}) < .004;
       float inkExposure;
       vec3 position;
@@ -472,7 +478,8 @@ const fragmentShader = `
       bool glassFoot = surface.a > .95 && surface.r < .04 && surface.g < .04 && abs(surface.b - .75) < .035;
       if (!glassFoot) rgb = applyWindowSunlight(rgb, position, surface);
       rgb = applyCafeCounterShadow(rgb, position, cafeContactStrength);
-      rgb = glassFoot ? lightGlassFoot(rgb) : applyTabletopShadow(rgb, position);
+      if (glassFoot) rgb = lightGlassFoot(rgb);
+      else if (!tabletopPaper) rgb = applyTabletopShadow(rgb, position);
       if (surface.a > .98) {
         // Ignore small normal-length errors from the 8-bit render target.
         float shade = max(0.0, .993 - length(surface.xyz * 2.0 - 1.0)) * cafeContactStrength;

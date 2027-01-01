@@ -10,7 +10,8 @@ import { streetReflectionLayer } from './street-reflection.js';
 import { cafeFlashStrength, cafeStorefrontShell, ceilingLamps, defaultLampAppearance, lampAppearance, room } from './cafe-lighting.js';
 import { createAvatarFrames } from './avatar-art.js';
 import { collectDisplayEmitter, lightAvatarFromDisplays } from './props/display-light.js';
-import { createTableDrinkPool, createTableSetting } from './seat-props.js';
+import { createCheerNote, findCheerNoteSpot } from './props/cheer-note-stack.js';
+import { createTableDrinkPool, createTableSetting, tabletopOccupiedSpace } from './seat-props.js';
 import { createCafeBarista } from './cafe-barista.js';
 import { fullCupMs, remainingCoffee } from './coffee-state.js';
 import { createMyRoom } from './my-room.js';
@@ -220,7 +221,8 @@ class CafeScene {
     menuBoardButton, onMenuBoard = () => {}, onOrderMenu = () => {},
     onBaristaSpeech = () => {}, canBaristaRespond = () => true,
     onSpaceGap = () => {}, onBlind = () => {}, spaceHeadroom = () => 70, seated = true, tableProp = 'none', tablePropColor = 'black',
-    onTablePropBlocked = () => {}, onTablePropChange = () => {}
+    onTablePropBlocked = () => {}, onTablePropChange = () => {},
+    onCheerNote = () => {}, onCheerNoteHover = () => {}
   }, frames, renderer, baristaSheet) {
     this.canvas = canvas;
     this.viewport = viewport;
@@ -228,6 +230,8 @@ class CafeScene {
     this.canSelectSeat = canSelectSeat;
     this.onSeatMarker = onSeatMarker;
     this.onGuest = onGuest;
+    this.onCheerNote = onCheerNote;
+    this.onCheerNoteHover = onCheerNoteHover;
     this.onZoom = onZoom;
     this.onMarker = onMarker;
     this.onVisitors = onVisitors;
@@ -292,6 +296,8 @@ class CafeScene {
     this.displayLights = [];
     this.coffeeAmount = { ms: fullCupMs, since: 0, until: 0 };
     this.tableSetting = createTableSetting(this.world, this.tableCups);
+    this.cheerNotes = createCheerNote(this.cafe, this.map.menuBoard.slot + 1);
+    this.hasUnreadCheer = false;
     this.updateTableSetting();
     this.goalYaw = this.yaw = HOME_YAW;
     this.goalElevation = this.elevation = HOME_ELEVATION;
@@ -548,8 +554,32 @@ class CafeScene {
       cup: this.drink, prop: blocked ? 'none' : this.tableProp, propColor: this.tablePropColor
     }, this.seated);
     this.renderer.shadowMap.needsUpdate = true;
+    this.updateCheerNotePlacement();
     if (newlyBlocked) this.onTablePropBlocked();
     this.onTablePropChange();
+  }
+
+  setCheerNote(unread) {
+    if (this.hasUnreadCheer === unread) return;
+    this.hasUnreadCheer = unread;
+    this.updateCheerNotePlacement();
+    this.invalidate();
+  }
+
+  updateCheerNotePlacement() {
+    if (!this.hasUnreadCheer || !this.seated || this.space !== 'cafe') {
+      if (this.cheerNotes.place(null)) this.renderer.shadowMap.needsUpdate = true;
+      return;
+    }
+    const seat = this.selection;
+    const occupied = [tabletopOccupiedSpace(seat, this.drink, this.tablePropBlocked ? 'none' : this.tableProp)];
+    for (const guest of this.visitors.values()) {
+      if (guest.seat !== seat && guest.seat.tabletop === seat.tabletop) {
+        occupied.push(tabletopOccupiedSpace(guest.seat, guest.drink, guest.prop));
+      }
+    }
+    const spot = findCheerNoteSpot(seat, occupied);
+    if (this.cheerNotes.place(spot, seat.tabletop)) this.renderer.shadowMap.needsUpdate = true;
   }
 
   async prepareTableProp(prop, color, signal) {
@@ -665,6 +695,8 @@ class CafeScene {
     }
     if (this.seated && this.space === 'cafe' && this.tablePropBlocked === this.canPlaceProp(this.tableProp)) {
       this.updateTableSetting();
+    } else {
+      this.updateCheerNotePlacement();
     }
     this.invalidate();
   }
@@ -824,12 +856,14 @@ class CafeScene {
     const distance = drink.hitDistance(this.cast);
     if (distance === Infinity) return distance;
     if (this.roomBlocksPick(distance - .004, models.filter(model => model !== drink.model))) return Infinity;
-    if (this.player.visible) {
-      this.player.updateWorldMatrix(true, false);
-      const hits = this.cast.intersectObject(this.player, false);
-      if (hits.some(hit => hit.distance < distance && this.spriteHitIsOpaque(hit))) return Infinity;
-    }
-    return distance;
+    return this.playerBlocksPick(distance) ? Infinity : distance;
+  }
+
+  playerBlocksPick(distance) {
+    if (!this.player.visible) return false;
+    this.player.updateWorldMatrix(true, false);
+    return this.cast.intersectObject(this.player, false)
+      .some(hit => hit.distance < distance && this.spriteHitIsOpaque(hit));
   }
 
   pick(event) {
@@ -851,12 +885,25 @@ class CafeScene {
       }
       return null;
     }
+    let noteDistance = Infinity;
+    if (!this.reportPicking && this.cheerNotes.model.visible) {
+      const note = this.cheerNotes.model;
+      note.updateWorldMatrix(true, true);
+      const sheets = note.children.filter(mesh => mesh.visible);
+      const hit = this.cast.intersectObjects(sheets, false)[0];
+      if (hit && hit.distance < drinkDistance && !this.playerBlocksPick(hit.distance)) {
+        const props = [...this.tableSetting.models];
+        for (const { tableSetting } of this.visitors.values()) props.push(...tableSetting.models);
+        if (!this.roomBlocksPick(hit.distance - .001, props)) noteDistance = hit.distance;
+      }
+    }
     const sprites = [...this.visitors.values()].map(visitor => visitor.sprite).filter(sprite => sprite.visible);
     for (const sprite of sprites) sprite.updateWorldMatrix(true, false);
     for (const hit of this.cast.intersectObjects(sprites, false)) {
-      if (hit.distance >= drinkDistance) break;
+      if (hit.distance >= Math.min(drinkDistance, noteDistance)) break;
       if (this.spriteHitIsOpaque(hit)) return { guest: hit.object.userData.guest };
     }
+    if (noteDistance < drinkDistance) return { cheerNote: true };
     if (drinkDistance < Infinity) return { drink: true };
     if (this.reportPicking) return null;
     if (this.menuBoardHit()) return { menuBoard: true };
@@ -942,6 +989,7 @@ class CafeScene {
           else {
             const target = this.pick(event);
             if (target?.drink) this.stirDrink();
+            else if (target?.cheerNote) this.onCheerNote();
             else if (target?.guest) this.onGuest(target.guest);
             else if (target?.menuBoard) this.onOrderMenu();
             else this.onSeat(target?.seat ?? null);
@@ -1106,6 +1154,14 @@ class CafeScene {
     const menuVisible = menu && menu.z >= -1 && menu.z <= 1;
     this.onMenuBoard(menuVisible ? menu : null);
     const menuOutline = menuVisible && !this.menuBoardButton?.hidden ? { slot: board.slot, bounds: board.mesh } : undefined;
+    const noteOutline = target?.cheerNote ? this.cheerNotes.outline : undefined;
+    const note = noteOutline ? this.cheerNotes.model.getWorldPosition(this.markerPoint) : null;
+    if (note) {
+      note.y += .09;
+      note.project(camera);
+    }
+    this.onCheerNoteHover(note && note.z >= -1 && note.z <= 1 ? note : null);
+    const interactionOutline = noteOutline ?? menuOutline;
     const hovered = target?.guest ?? this.reportGuestFocus;
     const markers = [];
     let outlined;
@@ -1122,7 +1178,7 @@ class CafeScene {
     const seat = this.reportPicking ? null : this.previewedSeat ?? (!blind ? target?.seat : null);
     if (!seat || !this.canSelectSeat(seat)) {
       this.onSeatMarker(null);
-      return { outlined, modelOutline: menuOutline };
+      return { outlined, modelOutline: interactionOutline };
     }
     const index = this.seats.indexOf(seat);
     const picks = this.space === 'cafe' ? this.cafePicks : this.myRoomPicks;
@@ -1130,7 +1186,7 @@ class CafeScene {
     const y = seat.kind === 'bench' ? .67 : desk ? 1.49 : 1.16;
     const point = this.markerPoint.set(seat.x, y, seat.z).project(camera);
     this.onSeatMarker(seat, point.z >= -1 && point.z <= 1 ? point : null, seat === this.previewedSeat);
-    return { outlined, modelOutline: menuOutline ?? { slot: index + 1, bounds: picks[index] } };
+    return { outlined, modelOutline: interactionOutline ?? { slot: index + 1, bounds: picks[index] } };
   }
 
   riverFrame(now) {
@@ -1197,6 +1253,7 @@ class CafeScene {
     const stir = this.updateDrinkTurn(now);
     const tabletopModels = [...this.tableSetting.models];
     if (cafe) {
+      if (this.cheerNotes.model.visible) tabletopModels.push(this.cheerNotes.model);
       for (const { tableSetting } of this.visitors.values()) tabletopModels.push(...tableSetting.models);
     } else {
       tabletopModels.push(...this.myRoom.tabletopModels);

@@ -48,6 +48,7 @@ export const english = {
   "응원 문구": "Message",
   "응원 쪽지 보내기": "Send a cheer note",
   "받은 응원 쪽지": "Cheer notes",
+  "응원 쪽지 읽기": "Read cheer notes",
   "남은 쪽지 {count}장": "Notes left ({count})",
   "쪽지를 모두 읽었어요.": "You're all caught up.",
   "다음 쪽지": "Next note",

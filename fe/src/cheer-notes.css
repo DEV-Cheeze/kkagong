@@ -69,3 +69,8 @@
 .cheer-footer p { margin: 0; color: #fff3de; font-size: .8rem; text-shadow: 1px 1px #34261b; }
 .cheer-reader-next { flex: none; color: #fff3de; text-shadow: 1px 1px #34261b; }
 .cheer-reader-next:hover { background: transparent; }
+
+.button-tooltip.cheer-note-hint {
+  position: absolute;
+  z-index: 5;
+}
