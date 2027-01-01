@@ -771,6 +771,19 @@ get('space-shortcut').addEventListener('click', () => {
   moveSpace(inMyRoom() ? 'cafe' : 'my-room');
   if (!get('visit-dialog').open) canvas.focus({ preventScroll: true });
 });
+const developerCoffeeDialog = get('developer-coffee-dialog');
+const developerCoffeeMethods = developerCoffeeDialog.querySelectorAll('input[type="radio"]');
+function updateDeveloperCoffeeMethod() {
+  for (const choice of developerCoffeeMethods) {
+    get(choice.getAttribute('aria-controls')).inert = !choice.checked;
+  }
+}
+developerCoffeeDialog.addEventListener('change', updateDeveloperCoffeeMethod);
+get('open-developer-coffee').addEventListener('click', () => {
+  scene?.clearKeys();
+  updateDeveloperCoffeeMethod();
+  developerCoffeeDialog.showModal();
+});
 attachInquiry({
   onOpen() {
     closeSettingsPanels();
