@@ -9,6 +9,7 @@ import { createStreet, createWindowFlash } from './street.js';
 import { cafeFlashStrength, cafeStorefrontShell, ceilingLamps, defaultLampAppearance, lampAppearance, room } from './cafe-lighting.js';
 import { createAvatarFrames } from './avatar-art.js';
 import { createTableDrink, createTableSetting } from './seat-props.js';
+import { createCafeBarista } from './cafe-barista.js';
 import { fullCupMs, remainingCoffee } from './coffee-state.js';
 import { createMyRoom } from './my-room.js';
 import { riverFrameMs } from './river-view.js';
@@ -194,15 +195,16 @@ function highestPoint(entries, camera) {
 
 export async function createScene(options) {
   await loadDessertLabelFont();
-  const [woman, man] = await Promise.all([
-    loadImage('sweetsants-woman-sprites.png'), loadImage('sweetsants-man-sprites.png')
+  const [woman, man, barista] = await Promise.all([
+    loadImage('sweetsants-woman-sprites.png'), loadImage('sweetsants-man-sprites.png'),
+    loadImage('sweetsants-barista-sprites.png')
   ]);
   let renderer = WebGLPixelRenderer.create(options.canvas);
   if (!renderer) {
     const { SoftwareRenderer } = await import('./software-renderer.js');
     renderer = new SoftwareRenderer(options.canvas);
   }
-  return new CafeScene(options, { woman: createAvatarFrames(woman), man: createAvatarFrames(man) }, renderer);
+  return new CafeScene(options, { woman: createAvatarFrames(woman), man: createAvatarFrames(man) }, renderer, barista);
 }
 
 class CafeScene {
@@ -210,8 +212,9 @@ class CafeScene {
     canvas, viewport, onSeat, canSelectSeat = () => true, onSeatMarker = () => {},
     onGuest = () => {}, onZoom, onMarker, onVisitors = () => {},
     menuBoardButton, onMenuBoard = () => {}, onOrderMenu = () => {},
+    onBaristaSpeech = () => {}, canBaristaRespond = () => true,
     onSpaceGap = () => {}, onBlind = () => {}, spaceHeadroom = () => 70, seated = true, tableProp = 'none'
-  }, frames, renderer) {
+  }, frames, renderer, baristaSheet) {
     this.canvas = canvas;
     this.viewport = viewport;
     this.onSeat = onSeat;
@@ -224,6 +227,8 @@ class CafeScene {
     this.menuBoardButton = menuBoardButton;
     this.onMenuBoard = onMenuBoard;
     this.onOrderMenu = onOrderMenu;
+    this.onBaristaSpeech = onBaristaSpeech;
+    this.canBaristaRespond = canBaristaRespond;
     this.onSpaceGap = onSpaceGap;
     this.onBlind = onBlind;
     this.spaceHeadroom = spaceHeadroom;
@@ -238,6 +243,8 @@ class CafeScene {
     this.cafe = groupAt(this.world);
     this.map = createCafeMap(this.cafe);
     this.mapBounds = roomBounds(this.map.root);
+    this.barista = createCafeBarista(this.cafe, this.map.baristaStation, baristaSheet);
+    this.baristaPin = new THREE.Vector3();
     this.space = 'cafe';
     this.myRoom = null;
     this.lamp = defaultLampAppearance;
@@ -349,6 +356,10 @@ class CafeScene {
     }
     this.space = space;
     this.cafe.visible = !solo;
+    if (solo) {
+      this.barista.clearGuestInteractions();
+      this.onBaristaSpeech(null);
+    }
     if (this.myRoom) this.myRoom.root.visible = solo;
     this.seats = solo ? this.myRoom.seats : this.map.seats;
     this.selection = this.seats.find(seat => seat.id === cafeSeat) ?? this.seats[0];
@@ -528,6 +539,26 @@ class CafeScene {
   setCoffeeAmount(sample) {
     this.coffeeAmount = sample;
     this.invalidate();
+  }
+
+  requestBarista(interaction) {
+    if (this.space !== 'cafe') return;
+    this.barista.request(interaction);
+    this.invalidate();
+  }
+
+  updateBarista(now, camera, tilt, motion) {
+    const { loadOven: { door }, fridge: { doors: [left, right] }, iceMaker: { hatch } } = this.map.baristaStation;
+    const rotations = [door.rotation.x, left.rotation.y, right.rotation.y, hatch.rotation.x];
+    const next = this.barista.update(now, camera, tilt, motion, this.canBaristaRespond());
+    // Rebuild the renderer's shadow map when an appliance door changes position.
+    if (door.rotation.x !== rotations[0] || left.rotation.y !== rotations[1]
+      || right.rotation.y !== rotations[2] || hatch.rotation.x !== rotations[3]) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    const speech = this.barista.speech;
+    this.onBaristaSpeech(speech, speech ? this.barista.speechPosition(this.baristaPin).project(camera) : null);
+    return next;
   }
 
   setVisitors(members, serverTime) {
@@ -1095,6 +1126,7 @@ class CafeScene {
       this.lamp, cafe ? null : this.myRoom.tabletopLights);
     this.player.visible = this.seated && !isFirst;
     let animatedRoom = false;
+    let baristaAt = Infinity;
     let coffee;
     if (isFirst) {
       this.onSpaceGap(null);
@@ -1108,6 +1140,7 @@ class CafeScene {
         animatedRoom = active;
       }
       coffee = this.updateCoffee(this.first, time, canAnimate, cafe, stir);
+      if (cafe) baristaAt = this.updateBarista(now, this.first, 0, canAnimate);
       const { outlined, modelOutline } = this.projectMarkers(this.first);
       this.renderer.render(this.world, this.first, outlined, modelOutline);
     } else {
@@ -1122,6 +1155,7 @@ class CafeScene {
         animatedRoom = active;
       }
       coffee = this.updateCoffee(this.ortho, time, canAnimate, cafe, stir);
+      if (cafe) baristaAt = this.updateBarista(now, this.ortho, -.30 * this.elevation, canAnimate);
       const { outlined, modelOutline } = this.projectMarkers(this.ortho);
       this.renderer.render(this.world, this.ortho, outlined, modelOutline);
       this.markerPoint.set(x, cafe ? 1.90 : height + 1.31, z).project(this.ortho);
@@ -1129,13 +1163,19 @@ class CafeScene {
     }
     if (!settled || this.keys.size || (canAnimate && (advanceStreet || this.drinkTurn))) this.invalidate();
     else if (canAnimate && riverVisible) this.raf = requestAnimationFrame(this.riverFrame);
-    else if ((canAnimate && (animatedRoom || coffee.animated || this.conditions.sunOpacity > .012)) || (!document.hidden && coffee.draining)) {
-      const interval = animatedRoom ? ROOM_ANIMATION_MS : coffee.animated ? 68 : 140;
-      const period = !canAnimate ? 2500 : this.renderer instanceof WebGLPixelRenderer ? interval : 2 * interval;
-      this.roomAnimationTimer = setTimeout(() => {
-        this.roomAnimationTimer = 0;
-        if (!document.hidden) this.invalidate();
-      }, Math.max(12, period - (performance.now() - now)));
+    else if (!document.hidden) {
+      let nextFrame = baristaAt;
+      if ((canAnimate && (animatedRoom || coffee.animated || this.conditions.sunOpacity > .012)) || coffee.draining) {
+        const interval = animatedRoom ? ROOM_ANIMATION_MS : coffee.animated ? 68 : 140;
+        const period = !canAnimate ? 2500 : this.renderer instanceof WebGLPixelRenderer ? interval : 2 * interval;
+        nextFrame = Math.min(nextFrame, now + period);
+      }
+      if (Number.isFinite(nextFrame)) {
+        this.roomAnimationTimer = setTimeout(() => {
+          this.roomAnimationTimer = 0;
+          if (!document.hidden) this.invalidate();
+        }, Math.max(12, nextFrame - performance.now()));
+      }
     }
   }
 

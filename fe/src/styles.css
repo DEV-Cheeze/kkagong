@@ -488,4 +488,15 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
   .timer-dock .icon-button { width: 28px; }
 }
 
+.barista-speech {
+  position: absolute; z-index: 4; top: 59px; left: 50%; translate: -50% 0;
+  display: flex; align-items: center; gap: 9px;
+  width: max-content; max-width: min(80vw, 25rem);
+  color: var(--ink); font: .84rem/1.5 var(--pixel); pointer-events: none;
+}
+.barista-speech[hidden] { display: none; }
+.barista-speech[data-anchored] { top: 0; left: 0; translate: none; max-width: min(80vw, 22rem); text-align: center; }
+.barista-speech-portrait { flex: none; width: 68px; height: auto; image-rendering: pixelated; }
+.barista-speech[data-anchored] .barista-speech-portrait { display: none; }
+.barista-speech-bubble { min-width: 0; padding: 7px 10px; overflow-wrap: anywhere; }
 .speech-remainder { visibility: hidden; }

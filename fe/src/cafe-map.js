@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
-import { addMesh, batch, box, canvasTexture, cylinder, groupAt, lathe, mapped, plane, randomFrom, rod, tagOutlineMeshes } from './scene-mesh.js';
+import { addMesh, batch, box, canvasTexture, cylinder, groupAt, lathe, mapped, offsetMeshDepth, plane, randomFrom, rod, roundedBlock, tagOutlineMeshes } from './scene-mesh.js';
 import { ink, leafTexture } from './cafe-materials.js';
 import { chair } from './furniture/cafe-chair.js';
 import { buildPlant } from './furniture/cafe-potted-plant.js';
@@ -19,6 +19,11 @@ import { buildCoffeeGrinder } from './furniture/cafe-coffee-grinder.js';
 import { buildCafeNapkinBox } from './furniture/cafe-counter-napkin-box.js';
 import { buildCafeStrawHolder } from './furniture/cafe-counter-straw-holder.js';
 import { buildCafeTeaJar } from './furniture/cafe-counter-tea-jar.js';
+import { buildCafeOven, ovenWidth } from './furniture/cafe-oven.js';
+import { buildCafeCoffeeRoaster } from './furniture/cafe-coffee-roaster.js';
+import { buildCafeBeanSack } from './furniture/cafe-coffee-bean-sack.js';
+import { buildCafeIceMaker } from './furniture/cafe-prep-ice-maker.js';
+import { buildCafePrepRefrigerator } from './furniture/cafe-prep-refrigerator.js';
 import { counterReflectionLayer } from './counter-mirror.js';
 import { shadeCeramicCup } from './ceramic-shadows.js';
 
@@ -583,26 +588,6 @@ function counterShelf(parent) {
   return { shelf, speaker: speaker.localToWorld(new THREE.Vector3(0, .14, .18)) };
 }
 
-function undercounterOven(parent, x) {
-  const oven = groupAt(parent, x, .156, -.315);
-  box(oven, '#858781', 0, .458, 0, 1.08, .917, .666);
-  box(oven, '#a7aaa1', 0, .439, .337, 1.063, .835, .055);
-  box(oven, '#3e4643', 0, .385, .376, .920, .644, .039);
-  box(oven, '#59605a', 0, .378, .399, .760, .462, .018);
-  box(oven, '#353f3e', 0, .385, .411, .673, .373, .011);
-  for (const y of [.288, .375, .460]) box(oven, '#7b8375', 0, y, .422, .628, .023, .018);
-  box(oven, '#667370', -.256, .378, .427, .041, .298, .011);
-  for (const x of [-.337, .337]) box(oven, '#5a6159', x, .644, .425, .048, .040, .061);
-  box(oven, '#bcbeb2', 0, .649, .468, .716, .048, .046);
-  box(oven, '#b6b6ac', 0, .799, .367, 1.027, .155, .049);
-  box(oven, '#373e3c', -.034, .805, .395, .251, .076, .020);
-  for (const x of [-.319, .263, .410]) {
-    cylinder(oven, '#464d48', x, .803, .417, .047, .040, 10).rotation.x = Math.PI / 2;
-    box(oven, '#ccc7aa', x, .820, .440, .010, .025, .009);
-  }
-  box(oven, '#d3a970', -.036, .804, .409, .087, .017, .008);
-}
-
 function worktopMicrowave(parent, x, y, z) {
   const unit = groupAt(parent, x, y, z);
   box(unit, '#a0a59d', 0, .250, 0, .992, .458, .478);
@@ -645,26 +630,6 @@ function worktopBlender(parent, x, y, z, color, scale = 1) {
   cylinder(jug, '#9b9c8c', 0, .642, 0, .078, .023, 8);
 }
 
-function washStation(parent, { x, y, z, width, depth }) {
-  const sink = groupAt(parent, x, y, z);
-  const halfWidth = width / 2;
-  const halfDepth = depth / 2;
-  box(sink, '#737f79', 0, -.174, 0, width - .065, .034, depth - .061);
-  for (const side of [-1, 1]) {
-    box(sink, '#8a958c', side * (halfWidth - .018), -.082, 0, .044, .169, depth);
-    box(sink, '#9fa89e', 0, -.082, side * (halfDepth - .018), width, .169, .043);
-    box(sink, '#cdd2c5', side * halfWidth, .008, 0, .056, .024, depth + .058);
-    box(sink, '#c0c8bc', 0, .008, side * halfDepth, width, .026, .059);
-  }
-  cylinder(sink, '#b4bfb0', -.134, -.150, -.034, .065, .014, 10);
-  for (const side of [-1, 0, 1]) box(sink, '#535e56', -.134 + side * .023, -.141, -.034, .012, .006, .055);
-  cylinder(sink, '#8c9c92', .235, .030, -.315, .058, .056, 10);
-  addMesh(sink, roundedPipe([[.235,.041,-.315], [.235,.398,-.315], [.235,.481,-.241],
-    [.192,.485,.023], [.192,.401,.071]], .026, .085), '#bfc8bd', 0, 0, 0, false);
-  rod(sink, '#868f87', [.235,.090,-.314], [.337,.186,-.303], .016, 6, false);
-  cylinder(sink, '#869389', .192, .399, .071, .033, .042, 9);
-}
-
 function buildBackCounter(parent, backWall) {
   const front = backZ + .78;
   const prep = groupAt(parent, 0, 0, front);
@@ -673,68 +638,75 @@ function buildBackCounter(parent, backWall) {
   const width = right - left;
   const center = (left + right) / 2;
   const surface = counterTop.level;
-  const sink = { x: .57, y: surface, z: -.337, width: .95, depth: .50 };
-  const sinkLeft = sink.x - sink.width / 2;
-  const sinkRight = sink.x + sink.width / 2;
-  const wood = mapped(oakTexture('#bb9671', ['#c6a17b', '#b68d65', '#c19b74'], 2201));
+  const iceLeft = .095;
+  const iceRight = 1.045;
+  const iceX = (iceLeft + iceRight) / 2;
+  const ovenX = -2.218;
+  const ovenY = .156;
+  const ovenZ = -.315;
+  const fridgeLeft = ovenX + ovenWidth / 2 + .018;
+  const fridgeRight = iceLeft - .017;
+  const fridgeX = (fridgeLeft + fridgeRight) / 2;
   const tiles = canvasTexture(152, 32, ctx => {
-    ctx.fillStyle = '#bdb09b';
+    ctx.fillStyle = '#b2aba0';
     ctx.fillRect(0, 0, 152, 32);
     for (let x = 0; x < 152; x += 8) {
-      ctx.fillStyle = ['#e9ddc7', '#e2d5c1', '#e5d9c3'][(x / 8) % 3];
+      ctx.fillStyle = ['#e5dfd6', '#e1dbd2', '#e8e2d8'][(x / 8) % 3];
       ctx.fillRect(x, 1, 7, 30);
-      ctx.fillStyle = '#f0e5d1';
+      ctx.fillStyle = '#f1eae0';
       ctx.fillRect(x, 1, 1, 30);
     }
   });
   plane(backWall, mapped(tiles), center, 1.534, .087, width, .713).receiveShadow = true;
 
-  box(prep, '#786854', center, .088, -.341, width - .08, .16, .630);
-  for (const [a, b, top] of [[left, sinkLeft, 1.12], [sinkLeft, sinkRight, .957], [sinkRight, right, 1.12]]) {
-    box(prep, '#a88360', (a + b) / 2, (top + .126) / 2, -.358, b - a, top - .126, .664);
+  for (const [a, b] of [[left + .04, fridgeLeft], [iceRight, right - .04]]) {
+    offsetMeshDepth(box(prep, '#786854', (a + b) / 2, .088, -.341, b - a, .16, .630), 3);
   }
-  for (const [x, w, n] of [[-3.303, 1.123, 3], [-1.154, .914, 2], [-.184, .986, 1], [.908, .978, 1]]) {
+  for (const [a, b] of [[left, ovenX - ovenWidth / 2], [iceRight, right]]) {
+    addCafeCounterPanel(prep, (a + b) / 2, .631, -.358, b - a, 1.010, .664);
+  }
+  for (const [x, w, n] of [[-3.303, 1.123, 3], [(iceRight + right) / 2, right - iceRight - .026, 1]]) {
     const height = .925 / n;
     for (let i = 0; i < n; i++) {
       const y = .613 + (i - (n - 1) / 2) * height;
-      box(prep, wood, x, y, -.016, w, height - .020, .041);
+      addCafeCounterPanel(prep, x, y, -.016, w, height - .020, .041);
       box(prep, '#76634f', x, y + height / 2 - .083, .016, .232, .030, .039);
       box(prep, '#b4a38b', x, y + height / 2 - .077, .036, .217, .015, .011);
     }
   }
-  undercounterOven(prep, -2.218);
+  const fridge = buildCafePrepRefrigerator(prep, fridgeX, .004, -.035, fridgeRight - fridgeLeft);
+  const iceMaker = buildCafeIceMaker(groupAt(prep, iceX, .003, -.026), iceRight - iceLeft - .012);
+  const scoopIce = { staffX: (iceX + .042) * room.widthScale, staffZ: front + .682, heading: Math.PI };
+  const fridgeStaff = { staffZ: front + .785, heading: Math.PI };
+  const fetchMilk = { ...fridgeStaff, staffX: (fridgeX - .24) * room.widthScale };
+  const fetchAde = { ...fridgeStaff, staffX: (fridgeX + .24) * room.widthScale };
+  const oven = buildCafeOven(prep, ovenX, ovenY, ovenZ);
+  const ovenStation = {
+    ...oven,
+    staffX: (ovenX + .09) * room.widthScale,
+    landingStaffX: -3.61 * room.widthScale,
+    staffZ: front + ovenZ + 1.16,
+    heading: Math.PI,
+    landing: new THREE.Vector3(-3.73 - ovenX, surface - ovenY + .004, -.16 - ovenZ)
+  };
   const topBack = prepTop.back - front;
   const topFront = prepTop.front - front;
-  for (const [a, b] of [[prepTop.left, sinkLeft], [sinkRight, prepTop.right]]) {
-    counterSlab(prep, (a + b) / 2, surface, (topBack + topFront) / 2, b - a, topFront - topBack);
-  }
-  const near = sink.z + sink.depth / 2;
-  const far = sink.z - sink.depth / 2;
-  for (const [a, b] of [[near, topFront], [topBack, far]]) {
-    counterSlab(prep, sink.x, surface, (a + b) / 2, sink.width, b - a);
-  }
-  box(prep, '#efc69b', center, surface - .027, .044, width + .065, .039, .020);
+  counterSlab(prep, center, surface, (topBack + topFront) / 2, prepTop.right - prepTop.left, topFront - topBack);
 
   const goods = groupAt(prep);
   worktopMicrowave(goods, -2.276, surface, -.376);
   worktopBlender(goods, -1.371, surface, -.333, '#dfd7c4');
-  worktopBlender(goods, -.786, surface, -.398, '#a7aaa0', .91);
-  for (let i = 0; i < 5; i++) {
-    cylinder(goods, i % 2 ? '#e8dec6' : '#d7c7ae', -3.296, surface + .025 + i * .024, -.318, .219, .026, 13, .183);
+  const tubs = new THREE.MeshLambertMaterial({ color: '#b4afa4', transparent: true, opacity: .37, depthWrite: false });
+  for (const [column, x] of [-.79, -.51].entries()) for (let i = 0; i < 3; i++) {
+    const at = surface + .071 + i * .139;
+    roundedBlock(goods, tubs, x, at, -.510, .207, .127, .244, .018, false);
+    roundedBlock(goods, i === 1 ? '#ccc4b4' : '#a6a293', x, at + .068, -.510, .221, .017, .252, .012);
+    if (column === 0) roundedBlock(goods, '#574434', x, at - .020, -.510, .175, .078, .208, .011);
   }
-  washStation(goods, sink);
-  box(goods, '#7f8b80', -.205, surface + .026, -.294, .422, .040, .386);
-  for (let i = 0; i < 3; i++) {
-    const x = -.330 + i * .104;
-    const plate = cylinder(goods, '#e7dfca', x, surface + .183, -.295, .133, .024, 12);
-    plate.rotation.z = Math.PI / 2 - .12;
-  }
-  cylinder(goods, '#b3ad70', 1.231, surface + .109, -.503, .062, .195, 8, .073);
-  cylinder(goods, '#f1e1be', 1.231, surface + .223, -.503, .036, .052, 8);
-  box(goods, '#e5d8b7', 1.247, surface + .252, -.503, .134, .022, .042);
+  for (const [x, z, height] of [[-.99,-.156,3],[-.81,-.150,4],[-.61,-.112,3]]) paperCups(goods, x, surface, z, .077, height, '#e8ddcd');
   box(parent, '#9f9480', -.946, .015, front + .449, 4.41, .019, .488, false).receiveShadow = true;
   for (const z of [front + .224, front + .674]) box(parent, '#827a6c', -.946, .026, z, 4.39, .009, .023, false);
-  return goods;
+  return { goods, ovenStation, fridge, fetchMilk, fetchAde, iceMaker, scoopIce };
 }
 
 function buildRearPrep(parent) {
@@ -773,6 +745,26 @@ function buildRearPrep(parent) {
   paperCups(nook, -.737, 2.067, .345, .091, 4, '#d1b38d');
   paperCups(nook, -.495, 2.067, .355, .087, 6, '#e6d6b5');
   for (const [x, height] of [[-.187,.142],[.035,.174],[.254,.162],[.476,.194]]) glassCup(nook, x, 2.069, .342, .080, height);
+  const bagAnchor = groupAt(nook, .529, .009, 1.20, -.13);
+  const open = buildCafeBeanSack(bagAnchor, { open: true, scale: .97 });
+  buildCafeBeanSack(groupAt(nook, 1.011, .009, .98, .19), { scale: .88 });
+  buildCafeBeanSack(groupAt(nook, 1.043, .009, 1.52, -.22), { scale: .75 });
+  return { nook, beans: { staffX: 2.78 * room.widthScale, staffZ: backZ - .70, heading: Math.PI / 2,
+    mouth: open.model.localToWorld(open.mouth).toArray() } };
+}
+
+function buildRoastingStation(parent) {
+  const bench = groupAt(parent, 3.71, 0, -7.15);
+  bench.name = 'cafe-roasting-bench';
+  roundedBlock(bench, '#9d744d', 0, .831, .035, 1.00, .070, 1.02, .026);
+  const stand = '#3f413e';
+  for (const x of [-.43, .43]) for (const z of [-.40, .47]) box(bench, stand, x, .407, z, .058, .804, .058);
+  for (const z of [-.40, .47]) box(bench, stand, 0, .252, z, .85, .041, .039);
+  const roaster = buildCafeCoffeeRoaster(groupAt(bench, 0, .869, -.045));
+  roaster.model.scale.setScalar(.87);
+  const anchor = point => roaster.model.localToWorld(point).toArray();
+  return { ...roaster, staffX: 3.62 * room.widthScale, staffZ: -6.23, heading: Math.PI,
+    hopper: anchor(roaster.hopper), chute: anchor(roaster.chute), cooling: anchor(roaster.cooling) };
 }
 
 function countertopDisplay(parent) {
@@ -889,24 +881,76 @@ function buildCounter(parent, backWall, leafMaterials) {
     width: displayWidth, glassFront: displayDepth / 2 - .015,
     counterFront: front - z, floorY: .005 - dessertSurface
   });
-  buildBakeryDisplay(stack, {
+  const bakeryService = buildBakeryDisplay(stack, {
     ...bakeryDisplay, x: bakeryDisplay.x - x, y: bakeryDisplay.y - y, z: bakeryDisplay.z - z
   });
 
   const goods = groupAt(g);
-  buildEspressoMachine(groupAt(goods, 1.58, counterSurface, -4.83));
-  buildCoffeeGrinder(groupAt(goods, 2.88, counterSurface, -5.16));
+  const espresso = groupAt(goods, 1.58, counterSurface, -4.83);
+  const service = buildEspressoMachine(espresso);
+  const equipmentPoint = ({ position }, [x, y, z]) => [(position.x + x) * room.widthScale, position.y + y, position.z + z];
+  const grinder = groupAt(goods, 2.88, counterSurface, -5.16);
+  const grind = buildCoffeeGrinder(grinder);
 
   const menuBoard = countertopDisplay(goods);
   buildPlant(goods, leafMaterials, 231, 3.78, -4.79, .48, '#88654c', counterSurface + .002);
   const { shelf, speaker } = counterShelf(backWall);
   const prep = buildBackCounter(parent, backWall);
-  for (const group of [goods, prep]) group.traverse(mesh => {
+  for (const group of [goods, prep.goods]) group.traverse(mesh => {
     if (mesh.isMesh) mesh.layers.enable(counterReflectionLayer);
   });
-  const shadows = bakeCounterShadows([goods], [stack], [prep, shelf]);
-  buildRearPrep(parent);
-  return { speaker, menuBoard, shadows, displayLights };
+  const shadows = bakeCounterShadows([goods], [stack], [prep.goods, shelf]);
+  const storage = buildRearPrep(parent);
+  const roast = buildRoastingStation(parent);
+  const back = front - depth;
+  const aisle = back - .64;
+  const counterX = (espresso.position.x - 2.33) * room.widthScale;
+  const pickupX = (bakeryDisplay.x + bakeryService.pastries[0].position.x) * room.widthScale;
+  const dessertStaffZ = back - .28;
+  const dessertStaffX = (dessertDisplay.x + dessertDisplay.width / 2 + .26) * room.widthScale;
+  const dessertPickup = { staffX: dessertStaffX, staffZ: dessertStaffZ,
+    heading: Math.atan2(pickupX - dessertStaffX, bakeryDisplay.z + bakeryService.rearZ - dessertStaffZ) };
+  const dessertX = .25 * room.widthScale;
+  const [machineX, machineY, machineZ] = equipmentPoint(espresso, service.tray);
+  const brew = { x: counterX, z: back + .18, y: counterSurface, staffX: counterX - .05,
+    staffZ: back - .74, heading: Math.PI / 12 };
+  const baristaStation = {
+    brew,
+    stageMilk: brew,
+    stageIceDrink: brew,
+    loadIce: brew,
+    iceMaker: prep.iceMaker,
+    scoopIce: prep.scoopIce,
+    fridge: prep.fridge,
+    fetchMilk: prep.fetchMilk,
+    fetchAde: prep.fetchAde,
+    grind: {
+      staffX: grinder.position.x * room.widthScale - .10, staffZ: aisle + .30, heading: Math.PI / 12,
+      basket: equipmentPoint(grinder, grind.basket), outlet: equipmentPoint(grinder, grind.outlet),
+      display: equipmentPoint(grinder, grind.display),
+      setBeans: grind.setBeans, model: grinder
+    },
+    scoopBeans: storage.beans,
+    roastBeans: roast,
+    refillBeans: { staffX: grinder.position.x * room.widthScale - .10, staffZ: aisle + .40, heading: .12,
+      mouth: equipmentPoint(grinder, grind.mouth) },
+    storagePath: [{ x: 2.48 * room.widthScale, z: backZ + 1.21 }, { x: 2.48 * room.widthScale, z: backZ - .47 }],
+    machine: {
+      x: machineX, z: machineZ, y: machineY,
+      staffX: machineX - .12, staffZ: aisle + .29, heading: Math.PI / 12,
+      outlet: equipmentPoint(espresso, service.outlet), filter: equipmentPoint(espresso, service.filter),
+      indicator: equipmentPoint(espresso, service.indicator)
+    },
+    wipe: { x: counterX + .15, y: counterSurface, z: back + .17, staffX: counterX + .17, staffZ: aisle + .18, heading: 0 },
+    loadOven: prep.ovenStation,
+    unloadOven: prep.ovenStation,
+    bakery: bakeryService,
+    serveDessert: dessertPickup,
+    tidyDesserts: dessertPickup,
+    offerDessert: { x: dessertX, y: counterSurface + .003, z: front - .25,
+      staffX: dessertX - .09, staffZ: dessertStaffZ, heading: 0 }
+  };
+  return { speaker, menuBoard, shadows, displayLights, baristaStation };
 }
 
 export function createCafeMap(scene) {
@@ -920,12 +964,15 @@ export function createCafeMap(scene) {
     ['#354a3c','#50694b','#6f8a63'],
     ['#2e4636','#425d3e','#7f965c']
   ].map(colors => mapped(leafTexture(colors), '#ffffff', { alphaTest: .5, side: THREE.DoubleSide }));
-  const { speaker, menuBoard, shadows, displayLights } = buildCounter(furnishings, walls.back.full, leafMaterials);
+  const { speaker, menuBoard, shadows, displayLights, baristaStation } = buildCounter(furnishings, walls.back.full, leafMaterials);
   interior.cafeCounterShadows = shadows;
   const seats = buildCafeSeating(furnishings, leafMaterials).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
   interior.roomFloorShadow = bakeCafeFloorShadow(furnishings, Object.values(walls).map(wall => wall.full));
   // Keep the display lights and their targets attached while batching the static furniture meshes.
   interior.attach(displayLights);
+  // Animation needs the equipment pivots and moving contents after the furniture bake.
+  for (const station of [baristaStation.bakery, baristaStation.loadOven, baristaStation.fridge,
+    baristaStation.iceMaker, baristaStation.grind, baristaStation.roastBeans]) interior.attach(station.model);
   batch(furnishings, [...seats, menuBoard]);
   for (const { full, cut } of Object.values(walls)) {
     batch(full);
@@ -935,6 +982,7 @@ export function createCafeMap(scene) {
     root: interior,
     seats,
     speaker,
+    baristaStation,
     menuBoard: { ...menuBoard, slot: seats.length + 1 },
     setLampAppearance: ceiling.setLampAppearance,
     updateView(firstPerson, yaw, zoom) {
