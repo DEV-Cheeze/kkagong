@@ -1,4 +1,5 @@
 import { onLanguageChange, setAttribute, setText, t } from './localization.js';
+import { attachTimerNotifications } from './timer-notifications.js';
 import { attachTimerSettings, validDuration } from './timer-settings.js';
 import { createFocusHistory, focusDay } from './focus-history.js';
 import { guestSettings } from './guest-api.js';
@@ -172,6 +173,15 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     return cupHistory.elapsedSince(start, now, running);
   }
 
+  const notify = attachTimerNotifications();
+
+  function announceCompletion(phase, next, id) {
+    const message = phase !== 'focus' ? '휴식이 끝났어요. 다시 집중할 수 있어요.'
+      : next === 'long' ? '집중을 완료했어요. 긴 휴식 시간이에요.' : '집중을 완료했어요. 짧게 쉬어가세요.';
+    announce(message);
+    notify(message, id);
+  }
+
   function applyServerState(next) {
     const previous = remote;
     const now = Date.now();
@@ -199,8 +209,8 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
         if (saved.lastCompletedInterval !== previous.intervalId) state.count++;
         state.day = day;
         state.lastCompletedInterval = previous.intervalId;
-        announce(next.phase === 'long' ? '집중을 완료했어요. 긴 휴식 시간이에요.' : '집중을 완료했어요. 짧게 쉬어가세요.');
-      } else announce('휴식이 끝났어요. 다시 집중할 수 있어요.');
+      }
+      announceCompletion(previous.phase, next.phase, 'server-' + previous.intervalId);
       save();
     }
     const { phase, total, remaining, end } = next;
@@ -232,7 +242,9 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   function sync(now = Date.now()) {
     let changed = false;
     if (!usesServer() && state.end && now >= state.end) {
-      const finishedOn = localDay(state.end);
+      const finishedPhase = state.phase;
+      const finishedEnd = state.end;
+      const finishedOn = localDay(finishedEnd);
       const finishedFocus = state.phase === 'focus';
       if (finishedFocus) {
         state.count = state.day === finishedOn ? state.count + 1 : 1;
@@ -241,8 +253,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       const next = advance(finishedFocus, state.end);
       if (state.autoStart) state.end = now + state.remaining;
       if (state.sound) chime(next);
-      if (finishedFocus) announce(next === 'long' ? '집중을 완료했어요. 긴 휴식 시간이에요.' : '집중을 완료했어요. 짧게 쉬어가세요.');
-      else announce('휴식이 끝났어요. 다시 집중할 수 있어요.');
+      announceCompletion(finishedPhase, next, 'local-' + finishedPhase + '-' + finishedEnd);
       rejoinServer();
       changed = true;
     }
