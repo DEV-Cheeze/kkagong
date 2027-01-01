@@ -1,4 +1,4 @@
-import { onLanguageChange, setAttribute, setText, t } from './localization.js';
+import { cloneLocalized, onLanguageChange, setAttribute, setText, t } from './localization.js';
 import { attachTimerNotifications } from './timer-notifications.js';
 import { attachTimerSettings, validDuration } from './timer-settings.js';
 import { createFocusHistory, focusDay } from './focus-history.js';
@@ -27,6 +27,8 @@ const PHASE_CHIMES = {
   ]
 };
 const STORE = 'sweetsants-timer-v1';
+const CHIME_VOLUME_STORES = ['kkagong-timer-chime-volumes-v3', 'kkagong-timer-chime-volumes-v2', 'kkagong-timer-chime-volumes-v1'];
+const CHIME_REFERENCE_VOLUME = 25;
 const FOCUS_PER_CYCLE = 4;
 const DEFAULT_DURATIONS = Object.fromEntries(Object.entries(PHASES).map(([phase, { duration }]) => [phase, duration]));
 
@@ -71,6 +73,45 @@ function readState() {
   }
 }
 
+function readChimeVolumes() {
+  let saved;
+  let divisor = 1;
+  try {
+    for (const [index, key] of CHIME_VOLUME_STORES.entries()) {
+      const stored = localStorage.getItem(key);
+      if (stored === null) continue;
+      saved = JSON.parse(stored);
+      divisor = 2 ** index;
+      break;
+    }
+  } catch {}
+  return Object.fromEntries(Object.keys(PHASES).map(phase => {
+    const volume = saved?.[phase];
+    if (!Number.isFinite(volume)) return [phase, CHIME_REFERENCE_VOLUME];
+    const clamped = Math.min(100, Math.max(0, volume));
+    return [phase, Math.round(clamped / divisor)];
+  }));
+}
+
+function buildChimeControls(container) {
+  const template = document.getElementById('timer-chime-control-template');
+  const row = cloneLocalized(template);
+  const phase = row.querySelector('select');
+  const volume = row.querySelector('input');
+  const level = row.querySelector('output');
+  const button = row.querySelector('.timer-chime-preview');
+  const volumeButton = row.querySelector('.timer-chime-volume-button');
+  const popup = row.querySelector('.timer-chime-popover');
+  const volumeLabel = row.querySelector('label');
+  volume.id = `${container.id}-volume`;
+  popup.id = `${volume.id}-popup`;
+  volumeLabel.htmlFor = volume.id;
+  level.setAttribute('for', volume.id);
+  volumeButton.setAttribute('popovertarget', popup.id);
+  container.append(row);
+  return { phase, volume, level, button, volumeLabel, volumeButton };
+}
+
 export function attachTimer({ onActivity, announce, stomp, onError }) {
   const get = id => document.getElementById(id);
   const dockCycleMeter = get('dock-cycle-meter');
@@ -90,9 +131,10 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     summaryCount: get('today-sessions').querySelector('strong'),
     startLabels: ['timer-start-label', 'focus-screen-start-label'].map(get),
     focusSound: get('focus-timer-sound'),
-    audioPreviews: ['sound-preview', 'focus-timer-sound-preview'].map(id => ({
-      button: get(id), phase: get(id + '-phase')
-    })),
+    audioPreviews: [
+      buildChimeControls(get('timer-chime-controls')),
+      buildChimeControls(get('focus-timer-chime-controls'))
+    ],
     modes: [...document.querySelectorAll('[data-phase]')]
   };
   const buttonsFor = action => [...document.querySelectorAll('[data-timer-action="' + action + '"]')];
@@ -113,6 +155,8 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   let serverFocusStart = 0;
   let endRefreshAt = 0;
   let muted = false;
+  let previewing = false;
+  let chimeVolumes = readChimeVolumes();
 
   const usesServer = () => enabled && !state.browserPhase && !state.customSettings;
   const isFocusReady = () => remote?.phase === 'focus' && remote.status === 'READY';
@@ -143,17 +187,20 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   }
 
   function chime(phase) {
+    const volume = chimeVolumes[phase] / CHIME_REFERENCE_VOLUME;
+    if (!volume) return true;
     if (audio?.state !== 'running' || muted) return false;
     const start = audio.currentTime;
+    const baseline = .0001 * volume;
     for (const { frequency, offset, decay } of PHASE_CHIMES[phase]) {
       const when = start + offset;
       const oscillator = audio.createOscillator();
       const gain = audio.createGain();
       oscillator.type = 'sine';
       oscillator.frequency.value = frequency;
-      gain.gain.setValueAtTime(.0001, when);
-      gain.gain.exponentialRampToValueAtTime(.093, when + .026);
-      gain.gain.exponentialRampToValueAtTime(.0001, when + decay);
+      gain.gain.setValueAtTime(baseline, when);
+      gain.gain.exponentialRampToValueAtTime(.093 * volume, when + .026);
+      gain.gain.exponentialRampToValueAtTime(baseline, when + decay);
       oscillator.connect(gain).connect(audio.destination);
       oscillator.start(when);
       oscillator.stop(when + decay + .01);
@@ -468,10 +515,12 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   }
 
   function setPreviewDisabled(disabled) {
-    for (const { button } of nodes.audioPreviews) button.disabled = disabled;
+    previewing = disabled;
+    for (const { button, phase } of nodes.audioPreviews) button.disabled = previewing || !chimeVolumes[phase.value];
   }
 
   async function previewSound(phase) {
+    if (!chimeVolumes[phase]) return;
     if (muted) { onError('전체 소리가 꺼져 있어요.'); return; }
     setPreviewDisabled(true);
     try {
@@ -484,9 +533,29 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     }
   }
 
+  function paintChimeVolume({ phase, volume, level, button, volumeLabel, volumeButton }) {
+    const value = chimeVolumes[phase.value];
+    const label = PHASES[phase.value].label;
+    volume.valueAsNumber = value;
+    volume.style.setProperty('--sound-level', value + '%');
+    level.textContent = value + '%';
+    button.disabled = previewing || !value;
+    setText(volumeLabel, '{sound} 볼륨', { sound: t(label) });
+    setAttribute(volumeButton, 'aria-label', '{sound} 볼륨', { sound: t(label) });
+    setAttribute(button, 'aria-label', '{sound} 미리듣기', { sound: t(label) });
+  }
+
   nodes.focusSound.addEventListener('click', toggleSound);
-  for (const { button, phase } of nodes.audioPreviews) {
+  for (const view of nodes.audioPreviews) {
+    const { button, phase, volume } = view;
     button.addEventListener('click', () => previewSound(phase.value));
+    phase.addEventListener('change', () => paintChimeVolume(view));
+    volume.addEventListener('input', () => {
+      chimeVolumes[phase.value] = volume.valueAsNumber;
+      try { localStorage.setItem(CHIME_VOLUME_STORES[0], JSON.stringify(chimeVolumes)); } catch {}
+      for (const control of nodes.audioPreviews) if (control.phase.value === phase.value) paintChimeVolume(control);
+    });
+    paintChimeVolume(view);
   }
   function changeMode(phase) {
     const now = Date.now();
@@ -566,6 +635,10 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   });
 
   window.addEventListener('storage', event => {
+    if (CHIME_VOLUME_STORES.includes(event.key) || event.key === null) {
+      chimeVolumes = readChimeVolumes();
+      for (const view of nodes.audioPreviews) paintChimeVolume(view);
+    }
     if (event.key !== STORE) return;
     Object.assign(state, readState());
     if (usesServer() && remote) applyServerState(remote);
@@ -576,9 +649,13 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     refresh();
   });
   nodes.focusScreen.addEventListener('close', () => {
-    if (!nodes.focusScreen.open) nodes.focusFeedback.hidden = true;
+    if (!nodes.focusScreen.open) {
+      nodes.focusFeedback.hidden = true;
+      nodes.focusScreen.querySelector('.timer-chime-popover:popover-open')?.hidePopover();
+    }
   });
   onLanguageChange(() => {
+    for (const view of nodes.audioPreviews) paintChimeVolume(view);
     lastControls = '';
     paint();
   });

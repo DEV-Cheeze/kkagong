@@ -523,6 +523,7 @@ export const english = {
   "음악·환경음 설정, 재생 중": "Music and ambience, playing",
   "{sound} 음원을 재생하지 못했어요. 다시 눌러 주세요.": "Couldn't play {sound}. Try again.",
   "{sound} 볼륨": "{sound} volume",
+  "{sound} 미리듣기": "Preview {sound}",
   "{count}명 온라인": "{count} online",
   "연결 확인 중": "Reconnecting…",
   "서울 현재 시각 {time}": "Current time in Seoul: {time}",

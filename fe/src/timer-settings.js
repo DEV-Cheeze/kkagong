@@ -159,7 +159,10 @@ export function attachTimerSettings({ readSettings, onSave }) {
   function close(animate = true) {
     if (cancelTurn && animate) return true;
     const wasOpen = !form.inert;
-    if (wasOpen) for (const wheel of wheels) wheel.stop();
+    if (wasOpen) {
+      form.querySelector('.timer-chime-popover:popover-open')?.hidePopover();
+      for (const wheel of wheels) wheel.stop();
+    }
     if (wasOpen || (!animate && cancelTurn)) show(false, animate);
     return wasOpen;
   }
