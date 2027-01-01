@@ -1,11 +1,9 @@
 import * as THREE from './vendor/three.module.min.js';
+import { counterTop } from './cafe-counter-layout.js';
 import { room } from './cafe-lighting.js';
 import { captureCasters, rasterizeShadowTile } from './shadow-raster.js';
 
-export const counterTop = {
-  left: -4.445, split: -2.198, right: 4.445, front: -4.156, depth: 1.657,
-  level: 1.182, displayLevel: .786
-};
+export { counterTop };
 export const prepTop = { left: -3.977, right: 1.453, front: room.backZ + .827, back: room.backZ + .078 };
 export const counterReflectLevel = counterTop.level + .0015;
 export const counterShadowTint = [1, .96, .88];
@@ -73,7 +71,8 @@ function blur(values, region, meters) {
 }
 
 export function bakeCounterShadows(bar, display, prep) {
-  const opaque = mesh => mesh.castShadow && mesh.material.isMeshLambertMaterial && !mesh.material.transparent;
+  const opaque = mesh => mesh.castShadow && !mesh.material.transparent &&
+    (mesh.material.isMeshLambertMaterial || mesh.material.userData.counterShadow);
   const groups = { bar, display, prep };
   const casters = Object.fromEntries(Object.entries(groups).map(([id, objects]) => [id, captureCasters(objects, opaque, true)]));
   const values = new Uint8Array(atlasWidth * size);

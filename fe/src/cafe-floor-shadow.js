@@ -51,7 +51,11 @@ const opaque = mesh => mesh.material.isMeshLambertMaterial && !mesh.material.tra
 
 export function bakeCafeFloorShadow(furnishings, walls) {
   const region = { x: cafeX, z: cafeZ, width: cafeWidth, depth: cafeDepth, front: room.frontZ };
-  return bakeFloorShadow(region, 512, captureCasters([furnishings], opaque, true), captureCasters(walls, opaque));
+  // Include the new metal furniture and keep transparent display glass out of the floor bake.
+  const castsFloorShadow = mesh => opaque(mesh) ||
+    (mesh.castShadow && mesh.material.isMeshStandardMaterial && !mesh.material.transparent);
+  const furniture = captureCasters([furnishings], castsFloorShadow, true);
+  return bakeFloorShadow(region, 512, furniture, captureCasters(walls, opaque));
 }
 
 export function bakeMyRoomFloorShadow(furnishings, interior, opening) {

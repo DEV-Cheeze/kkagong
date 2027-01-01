@@ -1,14 +1,18 @@
-import { box, rod } from '../scene-mesh.js';
-import { ink } from '../cafe-materials.js';
+import { rod, roundedBlock } from '../scene-mesh.js';
+import { tableSteel, tableSurface } from './cafe-steel.js';
 
 export function buildRectangularTable(g, width, depth, topY, topThickness) {
+  const { support } = tableSteel();
+  const surfaceY = topY + topThickness / 2;
+  const slabThickness = .036;
+  const legTop = surfaceY - slabThickness + .004;
+  const extension = (legTop - .88) / (.88 - .025);
   for (const signX of [-1, 1]) for (const signZ of [-1, 1]) {
     const endX = signX * (width / 2 - .109);
     const endZ = signZ * (depth / 2 - .139);
-    rod(g, ink.metal, [endX * 1.09, .025, endZ * 1.06], [endX, .88, endZ], .038);
-    rod(g, ink.metalLight, [endX * 1.09 + .018, .045, endZ * 1.06], [endX + .017, .85, endZ], .014);
+    rod(g, support, [endX * 1.09, .025, endZ * 1.06],
+      [endX * (1 - .09 * extension), legTop, endZ * (1 - .06 * extension)], .038, 28);
   }
-  box(g, ink.tableRim, 0, .876, 0, width, .063, depth);
-  box(g, ink.tableEdge, 0, .918, 0, width + .026, .041, depth + .021);
-  box(g, ink.white, 0, topY, 0, width - .012, topThickness, depth - .014);
+  // The old edge set the outside dimensions. Keep that footprint with a single slab.
+  roundedBlock(g, tableSurface, 0, surfaceY - slabThickness / 2, 0, width + .026, slabThickness, depth + .021, .010);
 }
