@@ -352,7 +352,8 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       mode.disabled = blocked;
       mode.setAttribute('aria-pressed', String(mode.dataset.phase === shownPhase));
     }
-    onActivity(running ? (shownPhase === 'focus' ? 'focus' : 'break') : 'idle', end);
+    onActivity(running ? (shownPhase === 'focus' ? 'focus' : 'break') : 'idle', end,
+      shownPhase === 'focus' && (running || paused));
   }
 
   function refresh() {

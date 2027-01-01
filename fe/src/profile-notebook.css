@@ -18,7 +18,10 @@
   position: relative;
   height: min(456px, calc(100dvh - 48px));
 }
-.profile-info, .profile-history, .profile-calendar {
+.profile-info, .profile-turn-left { position: absolute; top: 0; left: 0; pointer-events: none; }
+.profile-notebook[data-turning="props"] .profile-props { grid-template-columns: minmax(0, 1fr) var(--turn-page-width); }
+.profile-notebook[data-turning="props-closing"] .profile-props { grid-template-columns: minmax(0, 1fr) var(--open-page); }
+.profile-history, .profile-calendar {
   min-width: 0; min-height: 0; height: 100%; max-height: none;
 }
 .profile-info { width: var(--closed-page); padding: 20px 17px 18px 28px; container: profile-paper / inline-size; }
@@ -96,12 +99,15 @@
 }
 .profile-notebook[data-spread] .profile-binding { --binding-page-width: var(--open-page); }
 .profile-leaf { position: absolute; inset: 0 0 0 auto; width: var(--open-page); visibility: hidden; }
-.profile-notebook:is([data-spread], [data-turning="history"]) #self-focus-page,
+.profile-notebook:is([data-spread], [data-turning="history"]):not([data-props]) #self-focus-page,
 .profile-notebook:is([data-calendar], [data-turning="calendar"]) .profile-calendar-leaf { visibility: visible; }
 .profile-notebook[data-calendar] #self-focus-page { left: 0; right: auto; }
 .profile-notebook[data-calendar][data-turning="calendar"] .profile-pages > .profile-info { visibility: visible; }
 .profile-notebook[data-turning="calendar"] #self-focus-page,
 .profile-notebook[data-calendar][data-turning="history"] #self-focus-page { visibility: hidden; }
+.profile-sheet:has(> .profile-turn-left) .profile-pages > .profile-info,
+.profile-notebook[data-calendar] .profile-sheet:has(> .profile-turn-left) #self-focus-page,
+.profile-notebook:is([data-turning="props"], [data-turning="props-closing"]) .profile-pages .prop-preview-page { visibility: hidden; }
 .profile-fold {
   position: absolute; left: 50%; display: block; z-index: 1; transform: translateX(-50%);
   pointer-events: none; image-rendering: pixelated;
@@ -286,3 +292,8 @@
   .profile-index, .profile-chart-bookmark { transition: none; }
   .profile-notebook[data-calendar] .profile-calendar-leaf { animation: none; }
 }
+
+.profile-notebook[data-props] .profile-pages > .profile-info,
+.profile-notebook[data-props] #self-focus-page { visibility: hidden; }
+.profile-prop-bookmark { --flag-tip: #d7ab83; --flag-highlight: #f6d4a9; top: 89px; }
+.profile-prop-bookmark[aria-expanded="true"] { --flag-tip: #c58f65; }

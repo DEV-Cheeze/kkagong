@@ -26,6 +26,7 @@
   <link rel="stylesheet" href="./guest-notebook.css">
   <link rel="stylesheet" href="./cheer-notes.css">
   <link rel="stylesheet" href="./profile-notebook.css">
+  <link rel="stylesheet" href="./prop-picker.css">
   <link rel="stylesheet" href="./focus-timer.css">
   <link rel="stylesheet" href="./cafe-tutorial.css">
   <script type="module" src="./app.js"></script>
@@ -198,6 +199,7 @@
     <symbol id="task-leaf-glyph" viewBox="0 0 16 16"><path fill="#472d23" d="M3 1h10v1h1v12h-1v1H3v-1H2V2h1zm1 2v10h8V3zM5 5h6v1H5zm0 3h6v1H5zm0 3h4v1H5z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
     <symbol id="task-record-glyph" viewBox="0 0 16 16"><path fill="#472d23" d="M3 1h10v1h1v12h-1v1H3v-1H2V2h1zm1 2v10h8V3zM5 7h2v1h1V7h1V6h2v2h-1v1H9v1H8v1H7v-1H6V9H5z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
     <symbol id="calendar-glyph" viewBox="0 0 16 16"><path d="M4 1h2v2h4V1h2v2h2v1h1v10h-1v1H2v-1H1V4h1V3h2zm-1 6v6h10V7zM5 9h2v2H5zm4 0h2v2H9z" fill-rule="evenodd"/></symbol>
+    <symbol id="table-prop-glyph" viewBox="0 0 16 16"><path d="M3 2h10v9H3zm2 2v5h6V4zM1 12h14v2H1z" fill-rule="evenodd"/></symbol>
     <symbol id="previous-glyph" viewBox="0 0 16 16"><path d="M9 3h2v2H9v2H7v2h2v2h2v2H9v-2H7V9H5V7h2V5h2z"/></symbol>
     <symbol id="next-glyph" viewBox="0 0 16 16"><path d="M5 3h2v2h2v2h2v2H9v2H7v2H5v-2h2V9h2V7H7V5H5z"/></symbol>
     <defs>
@@ -1346,11 +1348,46 @@
             <p class="profile-calendar-legend"><i aria-hidden="true"></i> 집중 기록이 있는 날</p>
           </section>
         </div>
+        <div class="profile-props" id="self-props-page" inert aria-hidden="true">
+          <section class="guest-paper prop-preview-page" aria-labelledby="prop-preview-heading">
+            <header>
+              <h2 id="prop-preview-heading" tabindex="-1">소품 미리보기</h2>
+              <p id="prop-preview-name" class="prop-note"></p>
+            </header>
+            <div class="prop-preview-stage">
+              <canvas id="prop-preview-canvas" tabindex="0" role="img" aria-label="360도 소품 미리보기" aria-describedby="prop-preview-hint" hidden></canvas>
+              <p id="prop-preview-empty" class="prop-preview-message">선택한 소품이 없어요.</p>
+              <p id="prop-preview-error" class="prop-preview-message" role="status" hidden>3D 미리보기를 열 수 없어요.</p>
+            </div>
+            <div class="prop-preview-controls" id="prop-preview-controls" hidden>
+              <div class="prop-modes" role="group" aria-label="미리보기 모드">
+                <button type="button" class="pixel-button icon-button" data-prop-mode-step="-1" aria-label="이전 미리보기 모드" disabled><span aria-hidden="true">←</span></button>
+                <span id="prop-mode-caption" aria-live="polite">자동재생</span>
+                <button type="button" class="pixel-button icon-button" data-prop-mode-step="1" aria-label="다음 미리보기 모드" disabled><span aria-hidden="true">→</span></button>
+              </div>
+              <div id="prop-options" class="prop-options" role="group" aria-label="소품 색상"></div>
+              <p id="prop-preview-hint" class="prop-note">드래그로 회전하고 휠, 두 손가락 또는 +/−로 확대·축소하세요.</p>
+            </div>
+          </section>
+          <section class="guest-paper prop-inventory-page" aria-labelledby="prop-inventory-heading">
+            <header>
+              <h2 id="prop-inventory-heading">소품 인벤토리</h2>
+              <p id="current-prop" class="prop-note"></p>
+            </header>
+            <div class="prop-list" id="prop-list" role="group" aria-labelledby="prop-inventory-heading"></div>
+            <p id="prop-placement-feedback" class="prop-placement-feedback" role="status"></p>
+            <button type="button" class="pixel-button pixel-primary" id="apply-prop" disabled>테이블에 놓기</button>
+          </section>
+        </div>
       </div>
       <div class="guest-binding profile-binding" aria-hidden="true"></div>
       <button type="button" id="self-history-toggle" class="task-index-tab profile-index"
         aria-label="집중 기록 펼치기" aria-expanded="false" aria-controls="self-focus-page">
         <svg class="icon pixel-glyph" aria-hidden="true"><use href="#focus-bars-glyph"/></svg>
+      </button>
+      <button type="button" id="self-props-toggle" class="task-index-tab profile-index profile-prop-bookmark"
+        aria-label="테이블 소품" data-tooltip="테이블 소품" aria-expanded="false" aria-controls="self-props-page">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#table-prop-glyph"/></svg>
       </button>
       <button type="button" id="self-profile-close" class="pixel-button icon-button profile-close" aria-label="내 공책 닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
     </div>
@@ -1509,5 +1546,16 @@
       </div>
     </form>
   </dialog>
+  <template id="prop-card-template">
+    <button type="button" class="prop-card" aria-pressed="false" aria-controls="prop-preview-canvas">
+      <span class="prop-card-preview" aria-hidden="true">
+        <canvas></canvas>
+        <svg class="icon prop-card-empty" hidden><use href="#minus"/></svg>
+      </span>
+      <span class="prop-card-label"></span>
+      <svg class="icon pixel-glyph prop-card-check" aria-hidden="true"><use href="#task-check-glyph"/></svg>
+    </button>
+  </template>
+
 </body>
 </html>

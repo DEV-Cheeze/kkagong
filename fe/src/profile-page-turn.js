@@ -97,7 +97,7 @@ function drawSheet(context, phase, height, span, rightEdge, recordWidth, maxRise
   context.stroke();
 }
 
-export function curlProfilePage(sheet, width, closedWidth, opening, onFinish, { previousPage, fixedSpread = false } = {}) {
+export function curlProfilePage(sheet, width, closedWidth, opening, onFinish, { previousPage, previousLeft, fixedSpread = false } = {}) {
   const height = sheet.offsetHeight;
   if (!width || !closedWidth || !height) return null;
   const maxRise = Math.max(0, Math.min(width * .16, height * .1, (window.innerHeight - height) * .32));
@@ -110,6 +110,7 @@ export function curlProfilePage(sheet, width, closedWidth, opening, onFinish, { 
   const context = canvas.getContext('2d');
   if (!context) return null;
   const front = previousPage?.front;
+  const left = previousLeft?.front;
 
   const canvasWidth = canvas.width * pixel;
   const canvasHeight = canvas.height * pixel;
@@ -118,6 +119,13 @@ export function curlProfilePage(sheet, width, closedWidth, opening, onFinish, { 
   canvas.style.height = canvasHeight + 'px';
   canvas.style.top = -margin + 'px';
   context.setTransform(1 / pixel, 0, 0, 1 / pixel, originX / pixel, margin / pixel);
+  if (left) {
+    left.classList.replace('profile-turn-front', 'profile-turn-left');
+    left.style.width = width + 'px';
+    left.style.height = height + 'px';
+    sheet.append(left);
+    left.scrollTop = previousLeft.scrollTop;
+  }
   sheet.append(canvas);
   if (front) {
     front.style.left = opening ? '50%' : '0';
@@ -135,6 +143,7 @@ export function curlProfilePage(sheet, width, closedWidth, opening, onFinish, { 
     cancelAnimationFrame(frame);
     canvas.remove();
     front?.remove();
+    left?.remove();
     sheet.style.removeProperty('--turn-book-width');
     sheet.style.removeProperty('--turn-page-width');
   }

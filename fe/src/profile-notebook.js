@@ -20,7 +20,7 @@ function periodEnd(today, day) {
   return today - Math.floor((today - Math.min(day ?? today, today)) / daysPerPage) * daysPerPage;
 }
 
-export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpen }) {
+export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, propPicker, onOpen }) {
   const get = id => document.getElementById(id);
   const toggle = get('self-profile-toggle');
   const dialog = get('self-notebook');
@@ -40,6 +40,9 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   const historyPage = get('self-focus-page');
   const historyHeading = get('self-focus-heading');
   const calendarPage = get('self-calendar-page');
+  const propsPage = get('self-props-page');
+  const propsToggle = get('self-props-toggle');
+  const propsHeading = get('prop-preview-heading');
   const calendarToggle = get('focus-calendar-toggle');
   const previous = get('focus-period-prev');
   const next = get('focus-period-next');
@@ -97,22 +100,28 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   }
 
   function setPages(state) {
-    const history = state !== 'profile';
     const dates = state === 'calendar';
-    dialog.toggleAttribute('data-spread', history);
+    const history = state === 'history' || dates;
+    const props = state === 'props';
+    dialog.toggleAttribute('data-spread', history || props);
     dialog.toggleAttribute('data-calendar', dates);
-    showPage(profilePage, !dates && (!history || !narrow.matches));
+    dialog.toggleAttribute('data-props', props);
+    showPage(profilePage, !props && !dates && (!history || !narrow.matches));
     showPage(historyPage, history);
     showPage(calendarPage, dates);
+    showPage(propsPage, props);
     index.setAttribute('aria-expanded', String(history));
     setAttribute(index, 'aria-label', history ? '집중 기록 접기' : '집중 기록 펼치기');
     calendarToggle.setAttribute('aria-expanded', String(dates));
     setAttribute(calendarToggle, 'aria-label', dates ? '집중 기록 달력 접기' : '집중 기록 달력 열기');
+    propsToggle.setAttribute('aria-expanded', String(props));
+    if (props) propPicker.open();
+    else propPicker.close();
   }
 
   function animateTurn(animate, moving, opening, then) {
-    const calendarTurn = moving === calendarPage;
-    const lockPages = calendarTurn || !opening;
+    const kind = moving === calendarPage ? 'calendar' : moving === propsPage ? 'props' : 'history';
+    const lockPages = kind !== 'history' || !opening;
     finishTurn = () => {
       cancelTurn = null;
       dialog.removeAttribute('data-turning');
@@ -122,7 +131,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     };
     cancelTurn = animate(finishTurn);
     if (cancelTurn) {
-      dialog.setAttribute('data-turning', calendarTurn ? 'calendar' : 'history');
+      dialog.dataset.turning = kind === 'props' && !opening ? 'props-closing' : kind;
       if (lockPages) pages.inert = true;
       moving.inert = true;
     } else {
@@ -144,30 +153,60 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     return closedWidth;
   }
 
+  function copyLeftPage() {
+    if (dialog.hasAttribute('data-props')) {
+      propPicker.redrawPreview();
+      return copyProfilePage(propsPage.firstElementChild);
+    }
+    return copyProfilePage(dialog.hasAttribute('data-calendar') ? historyPage.firstElementChild : profilePage);
+  }
+
   function turnHistory(opening, focusTarget = index) {
     const animate = !motion.matches && !narrow.matches;
+    const fromProps = dialog.hasAttribute('data-props');
     const leftPage = dialog.hasAttribute('data-calendar') ? historyPage.firstElementChild : profilePage;
-    const previousPage = animate && !opening ? copyProfilePage(leftPage) : null;
+    const previousPage = animate && (!opening || fromProps)
+      ? copyProfilePage(fromProps ? propsPage.lastElementChild : leftPage) : null;
+    const previousLeft = animate && fromProps ? copyLeftPage() : null;
     const closedWidth = closedBookWidth();
     const changePage = () => {
       setPages(opening ? 'history' : 'profile');
       refresh();
     };
-    if (!previousPage) changePage();
+    if (opening || !previousPage) changePage();
     animateTurn(done => animate ? curlProfilePage(sheet, historyPage.getBoundingClientRect().width, closedWidth,
-      opening, done, { previousPage }) : null, historyPage, opening, () => {
-      if (previousPage) changePage();
+      opening, done, { previousPage, previousLeft, fixedSpread: fromProps }) : null, historyPage, opening, () => {
+      if (!opening && previousPage) changePage();
       focusTarget.focus({ preventScroll: true });
     });
   }
 
+  function turnProps(opening) {
+    const animate = !motion.matches && !narrow.matches;
+    const fixedSpread = opening && dialog.hasAttribute('data-spread');
+    const rightPage = dialog.hasAttribute('data-calendar') ? calendarPage : historyPage;
+    const previousLeft = animate && fixedSpread ? copyLeftPage() : null;
+    const previousPage = animate && !opening ? copyLeftPage()
+      : previousLeft && copyProfilePage(rightPage.firstElementChild);
+    const closedWidth = closedBookWidth();
+    if (opening) setPages('props');
+    const width = propsPage.getBoundingClientRect().width / 2;
+    animateTurn(done => animate ? curlProfilePage(sheet, width, closedWidth, opening, done, { previousPage, previousLeft, fixedSpread }) : null,
+      propsPage, opening, () => {
+        if (!opening) setPages('profile');
+        (opening ? propsHeading : propsToggle).focus({ preventScroll: true });
+      });
+  }
+
   function turnCalendar(opening) {
     if (opening) calendar.openAt(selectedDay ?? focusDay());
-    const previousPage = motion.matches || narrow.matches ? null : copyProfilePage(historyPage.firstElementChild);
+    const animate = !motion.matches && !narrow.matches;
+    const previousPage = animate ? copyProfilePage(historyPage.firstElementChild) : null;
+    const previousLeft = animate ? copyLeftPage() : null;
     setPages(opening ? 'calendar' : 'history');
     refresh();
     const width = calendarPage.getBoundingClientRect().width;
-    animateTurn(done => previousPage ? curlProfilePage(sheet, width, width, opening, done, { previousPage, fixedSpread: true }) : null,
+    animateTurn(done => animate ? curlProfilePage(sheet, width, width, opening, done, { previousPage, previousLeft, fixedSpread: true }) : null,
       calendarPage, opening, () => {
         if (opening) calendar.focusDate();
         else calendarToggle.focus();
@@ -259,7 +298,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     get('self-focus-note').hidden = !profile.focusIncomplete;
     get('self-coffee').textContent = profile.coffeeName ? t(profile.coffeeName) : '–';
     get('self-current-task').textContent = profile.task || t('선택한 할 일이 없어요.');
-    if (dialog.hasAttribute('data-spread')) paintHistory(today, now);
+    if (dialog.hasAttribute('data-spread') && !dialog.hasAttribute('data-props')) paintHistory(today, now);
     if (dialog.hasAttribute('data-calendar')) calendar.render(today, now, selectedDay);
   }
 
@@ -291,7 +330,10 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
     tick = setInterval(refresh, 1000);
   });
   index.addEventListener('click', () => {
-    if (!cancelTurn) turnHistory(!dialog.hasAttribute('data-spread'));
+    if (!cancelTurn) turnHistory(index.getAttribute('aria-expanded') !== 'true');
+  });
+  propsToggle.addEventListener('click', () => {
+    if (!cancelTurn) turnProps(!dialog.hasAttribute('data-props'));
   });
   calendarToggle.addEventListener('click', () => {
     if (!cancelTurn) turnCalendar(!dialog.hasAttribute('data-calendar'));
@@ -323,6 +365,6 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, onOpe
   motion.addEventListener('change', settleTurn);
   narrow.addEventListener('change', () => {
     settleTurn();
-    if (dialog.open) setPages(dialog.hasAttribute('data-calendar') ? 'calendar' : dialog.hasAttribute('data-spread') ? 'history' : 'profile');
+    if (dialog.open && !dialog.hasAttribute('data-props')) setPages(dialog.hasAttribute('data-calendar') ? 'calendar' : dialog.hasAttribute('data-spread') ? 'history' : 'profile');
   });
 }
