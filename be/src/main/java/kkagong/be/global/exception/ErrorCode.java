@@ -73,6 +73,7 @@ public enum ErrorCode {
   ROOM_CAPACITY_REACHED(HttpStatus.CONFLICT, "공동 좌석이 가득 찼습니다. 개인 모드로 계속하거나 잠시 후 다시 시도해 주세요."),
   ROOM_ACCESS_DENIED(HttpStatus.FORBIDDEN, "현재 참여 중인 방만 조회할 수 있습니다."),
   ROOM_PARTICIPATION_CHANGED(HttpStatus.CONFLICT, "현재 방 참여 정보가 변경되었습니다."),
+  ROOM_STATE_CHANGED(HttpStatus.CONFLICT, "테이블 배치가 바뀌었어요. 최신 상태를 확인해 주세요."),
   ROOM_SEAT_OCCUPIED(HttpStatus.CONFLICT, "이미 사용 중인 좌석입니다."),
   SHARED_ROOM_RESTRICTED(HttpStatus.FORBIDDEN, "공동 카페 이용이 제한되었습니다."),
   FULL_SERVICE_RESTRICTED(HttpStatus.FORBIDDEN, "운영 정책에 따라 서비스 이용이 제한되었습니다."),

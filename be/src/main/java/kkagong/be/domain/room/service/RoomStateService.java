@@ -128,7 +128,8 @@ public class RoomStateService {
         visit.serverNow());
     return new Participant(participant.guestId(), participant.participationId(),
         participant.seatIndex(), guestProfile, timer, visit.visitStartedAt(), visit.visitFocusMs(),
-        profile.getCurrentTaskTitle());
+        profile.getCurrentTaskTitle(), participant.tableProp(),
+        participant.coffee() == null ? null : participant.coffee().snapshot(visit.serverNow()));
   }
 
   private GuestProfile toGuestProfile(ParticipantProfile profile) {
