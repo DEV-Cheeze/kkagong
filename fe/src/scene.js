@@ -309,6 +309,7 @@ class CafeScene {
     this.first = new THREE.PerspectiveCamera(65, 1, .055, 100);
     this.first.rotation.order = 'YXZ';
     this.frameTarget = new THREE.Vector3();
+    this.isoPan = new THREE.Vector2();
     this.pickPoint = new THREE.Vector2();
     this.markerPoint = new THREE.Vector3();
     this.cast = new THREE.Raycaster();
@@ -740,6 +741,7 @@ class CafeScene {
 
   restoreView() {
     this.clearKeys();
+    this.isoPan.set(0, 0);
     if (this.view === 'iso') {
       this.goalYaw = this.yaw = HOME_YAW;
       this.goalElevation = this.elevation = HOME_ELEVATION;
@@ -804,6 +806,19 @@ class CafeScene {
     const arrowX = Number(this.keys.has('ArrowRight')) - Number(this.keys.has('ArrowLeft'));
     const arrowY = Number(this.keys.has('ArrowDown')) - Number(this.keys.has('ArrowUp'));
     if (arrowX || arrowY) this.adjustLook(arrowX * dt * 176, arrowY * dt * 151);
+
+    if (this.view !== 'iso') return;
+    const panX = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA'));
+    const panY = Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS'));
+    if (!panX && !panY) return;
+    const { left, right, top, bottom } = this.ortho;
+    const width = right - left, height = top - bottom;
+    const step = height * .5 * dt / (this.zoom * Math.hypot(panX, panY));
+    const limit = Math.min(width, height) * .42;
+    this.isoPan.set(
+      THREE.MathUtils.clamp(this.isoPan.x + panX * step, -limit, limit),
+      THREE.MathUtils.clamp(this.isoPan.y + panY * step, -limit, limit)
+    );
   }
 
   pointerRay(event, inside = true) {
@@ -1053,10 +1068,11 @@ class CafeScene {
     const fitHeight = modelTop / (1 - 2 * headroom / viewHeight);
     const halfHeight = Math.max(solo ? 5.06 + tallView * .48 : 7.28 + tallView,
       (solo ? 5.35 : 9.70) / this.aspect, fitHeight);
-    this.ortho.left = -halfHeight * this.aspect;
-    this.ortho.right = halfHeight * this.aspect;
-    this.ortho.top = halfHeight;
-    this.ortho.bottom = -halfHeight;
+    const { x, y } = this.isoPan;
+    this.ortho.left = x - halfHeight * this.aspect;
+    this.ortho.right = x + halfHeight * this.aspect;
+    this.ortho.top = y + halfHeight;
+    this.ortho.bottom = y - halfHeight;
     this.ortho.zoom = this.zoom;
     this.ortho.updateProjectionMatrix();
     this.onSpaceGap((1 - modelTop * this.zoom / halfHeight) * viewHeight / 2);
