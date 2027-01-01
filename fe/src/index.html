@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="./task-notebook.css">
   <link rel="stylesheet" href="./room-tools.css">
   <link rel="stylesheet" href="./timer-notebook.css">
+  <link rel="stylesheet" href="./ad-carousel.css">
   <link rel="stylesheet" href="./guest-notebook.css">
   <link rel="stylesheet" href="./cheer-notes.css">
   <link rel="stylesheet" href="./profile-notebook.css">
@@ -532,6 +533,7 @@
           <section class="notice-inbox paper-panel" aria-labelledby="bulletin-heading">
             <header class="notice-heading"><h2 id="bulletin-heading">카페 공지</h2></header>
             <div class="bulletin-pages">
+              <div id="bulletin-ad-slot"></div>
               <p class="notice-empty" id="bulletin-status" role="status"></p>
               <button type="button" class="pixel-button bulletin-retry" id="bulletin-retry" hidden>다시 불러오기</button>
               <ol class="bulletin-list" id="bulletin-list" aria-label="공지 목록"></ol>
@@ -906,10 +908,27 @@
         </div>
       </section>
     </div>
-    <aside class="room-status paper-panel" id="room-status" aria-label="카페 현황" hidden>
-      <time id="room-clock" aria-label="서울 현재 시각">–:–</time>
-      <span class="room-weather"><svg class="icon pixel-glyph" aria-hidden="true"><use id="room-weather-icon" href="#sky-clear"/></svg><span id="room-weather">맑음</span></span>
-      <span class="room-online" id="room-online-group" hidden><i class="presence-dot" aria-hidden="true"></i><span id="room-online">연결 중</span></span>
+    <template id="ad-carousel-template">
+      <section class="ad-carousel paper-panel" aria-label="광고" hidden>
+        <div class="ad-copy">
+          <button class="ad-slide" type="button" data-ad-target="open-inquiry" aria-haspopup="dialog" aria-controls="inquiry-dialog">
+            <span class="ad-art" aria-hidden="true"><svg class="icon pixel-glyph"><use href="#book-glyph"/></svg></span>
+            <span class="ad-text"><span class="ad-label">광고</span><span class="ad-title">광고 제휴 문의</span></span>
+          </button>
+          <button class="ad-slide" type="button" data-ad-target="open-developer-coffee" aria-haspopup="dialog" aria-controls="developer-coffee-dialog" inert>
+            <span class="ad-art ad-art-coffee" aria-hidden="true"><svg class="icon pixel-glyph"><use href="#profile-coffee-glyph"/></svg></span>
+            <span class="ad-text"><span class="ad-label">광고</span><span class="ad-title">까공에 커피 한 잔</span></span>
+          </button>
+        </div>
+        <span class="sr-only" role="status" data-ad-announcement></span>
+      </section>
+    </template>
+    <aside class="room-status" id="room-status" aria-label="카페 현황" hidden>
+      <div class="room-status-row paper-panel">
+        <time id="room-clock" aria-label="서울 현재 시각">–:–</time>
+        <span class="room-weather"><svg class="icon pixel-glyph" aria-hidden="true"><use id="room-weather-icon" href="#sky-clear"/></svg><span id="room-weather">맑음</span></span>
+        <span class="room-online" id="room-online-group" hidden><i class="presence-dot" aria-hidden="true"></i><span id="room-online">연결 중</span></span>
+      </div>
     </aside>
     <aside class="notice-toasts" id="notice-toasts" aria-label="실시간 알림" aria-live="polite" aria-relevant="additions"></aside>
   </main>

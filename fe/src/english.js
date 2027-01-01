@@ -1,4 +1,7 @@
 export const english = {
+  "광고": "Ad",
+  "광고 제휴 문의": "Advertise with us",
+  "까공에 커피 한 잔": "Buy Kkagong a coffee",
   "무지 책": "Clothbound book",
   "미리보기 모드": "Preview mode",
   "이전 미리보기 모드": "Previous preview mode",
