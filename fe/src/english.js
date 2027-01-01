@@ -112,6 +112,7 @@ export const english = {
   "타이머 소리": "Timer sound",
   "켜짐": "On",
   "미리듣기": "Preview",
+  "집중 시작하기": "Start focusing",
   "지도 확대 및 축소": "Map zoom",
   "축소": "Zoom out",
   "확대 비율": "Zoom level",

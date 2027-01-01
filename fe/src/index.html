@@ -787,11 +787,13 @@
           </div>
           <output class="dock-time pixel-type" id="dock-time" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
           <div class="dock-actions" role="group" aria-label="미니 타이머 조작">
-            <button type="button" class="pixel-button icon-button pixel-primary" id="dock-start" data-timer-action="start" aria-label="시작" data-tooltip="시작"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button" data-timer-action="pause" aria-label="멈춤" data-tooltip="멈춤"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button stop-button" data-timer-action="stop" aria-label="종료" data-tooltip="종료"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button" data-timer-action="skip" aria-label="스킵" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button" data-open-focus-timer aria-label="타이머 크게 보기" aria-haspopup="dialog" aria-controls="timer-focus-screen" data-tooltip="타이머 크게 보기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg></button>
+            <button type="button" class="pixel-button icon-button pixel-primary" id="dock-start" data-timer-action="start" aria-label="시작" data-tooltip="시작"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg><span class="dock-intro-label" aria-hidden="true">집중 시작하기</span></button>
+            <div class="dock-extra-actions">
+              <button type="button" class="pixel-button icon-button" data-timer-action="pause" aria-label="멈춤" data-tooltip="멈춤"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg></button>
+              <button type="button" class="pixel-button icon-button stop-button" data-timer-action="stop" aria-label="종료" data-tooltip="종료"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg></button>
+              <button type="button" class="pixel-button icon-button" data-timer-action="skip" aria-label="스킵" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg></button>
+              <button type="button" class="pixel-button icon-button" data-open-focus-timer aria-label="타이머 크게 보기" aria-haspopup="dialog" aria-controls="timer-focus-screen" data-tooltip="타이머 크게 보기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg></button>
+            </div>
           </div>
           <div class="dock-meters">
             <div class="dock-cycle-meter" id="dock-cycle-meter" role="meter" aria-label="집중 사이클" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0" data-tooltip="집중 사이클" tabindex="0">

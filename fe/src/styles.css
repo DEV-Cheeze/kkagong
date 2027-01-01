@@ -304,7 +304,7 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 .timer-stack { display: grid; justify-items: center; gap: 12px; width: min(720px, 100% - 32px); pointer-events: none; }
 .timer-stack > * { pointer-events: auto; }
 .timer-stack > .timer-dock {
-  display: grid; width: max-content; max-width: 100%; pointer-events: none; user-select: none;
+  display: grid; width: max-content; min-width: 0; max-width: 100%; pointer-events: none; user-select: none;
 }
 .timer-dock-controls {
   position: relative; display: flex; align-items: center; gap: 9px; min-width: 0;
@@ -316,8 +316,44 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 .dock-mode > span { grid-area: 1 / 1; }
 .dock-mode > [aria-hidden="true"] { visibility: hidden; }
 .dock-mode > span, #dock-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.dock-actions { display: flex; gap: 4px; }
-.dock-actions .pixel-button { min-height: 35px; width: 36px; height: 35px; }
+.dock-actions {
+  --dock-button-width: 36px; --dock-action-gap: 4px;
+  display: grid; grid-template-columns: var(--dock-button-width) auto; column-gap: var(--dock-action-gap);
+}
+.dock-actions .pixel-button { min-height: 35px; width: var(--dock-button-width); height: 35px; }
+.dock-actions #dock-start {
+  grid-area: 1 / 1 / 2 / -1; justify-self: start; z-index: 1; display: inline-flex; gap: 0;
+  overflow: hidden; white-space: nowrap; transition: width 360ms ease-in;
+}
+.dock-actions #dock-start .icon { flex: none; }
+.dock-intro-label {
+  max-width: 0; overflow: hidden; opacity: 0; font-size: .87rem;
+  transition: max-width 140ms ease-in, margin-inline-start 140ms ease-in, opacity 100ms linear;
+}
+.dock-extra-actions {
+  grid-area: 1 / 2; display: flex; gap: var(--dock-action-gap);
+}
+.timer-dock[data-start-guide] #dock-start { width: 100%; }
+.timer-dock[data-start-guide] .dock-intro-label { max-width: 12em; margin-inline-start: 6px; opacity: 1; }
+.timer-dock[data-start-guide] .dock-extra-actions { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .timer-dock[data-start-reveal] .dock-extra-actions > button {
+    animation: dock-action-arrive 250ms var(--dock-action-delay) backwards;
+  }
+  .dock-extra-actions > :nth-child(1) { --dock-action-delay: 360ms; }
+  .dock-extra-actions > :nth-child(2) { --dock-action-delay: 302ms; }
+  .dock-extra-actions > :nth-child(3) { --dock-action-delay: 235ms; }
+  .dock-extra-actions > :nth-child(4) { --dock-action-delay: 155ms; }
+}
+@keyframes dock-action-arrive {
+  from { opacity: 0; visibility: hidden; translate: 0 4px; animation-timing-function: ease-out; }
+  44% { visibility: visible; translate: 0 -6px; animation-timing-function: ease-in; }
+  82% { translate: 0 1px; animation-timing-function: ease-out; }
+  to { translate: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dock-actions #dock-start, .dock-intro-label { transition: none; }
+}
 .dock-actions .icon { width: 15px; height: 15px; }
 #dock-status { color: var(--muted); font-size: .76rem; }
 .dock-time { flex: none; width: max(70px, 6ch); text-align: center; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
@@ -543,7 +579,7 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
   .timer-stack { bottom: max(11px, env(safe-area-inset-bottom)); width: min(440px, calc(100% - 24px)); }
   .timer-dock-controls { gap: 5px; padding-inline: 6px; }
   .timer-dock .icon-button { min-height: 32px; width: 31px; height: 32px; }
-  .dock-actions { gap: 3px; }
+  .dock-actions { --dock-button-width: 31px; --dock-action-gap: 3px; }
   .dock-mode { font-size: .82rem; }
   #dock-status { font-size: .71rem; }
   .dock-time { width: max(51px, 6ch); font-size: 1.12rem; }
@@ -563,6 +599,7 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 @media (max-width: 330px) {
   .timer-stack { width: calc(100% - 12px); }
   .timer-dock .icon-button { width: 28px; }
+  .dock-actions { --dock-button-width: 28px; }
 }
 
 .barista-speech {
