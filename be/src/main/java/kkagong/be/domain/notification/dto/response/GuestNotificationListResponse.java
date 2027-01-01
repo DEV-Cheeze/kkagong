@@ -14,7 +14,10 @@ public record GuestNotificationListResponse(List<NotificationItem> notifications
   ) {
   }
 
-  public sealed interface Source permits InquirySource, ReportSource, SanctionSource {
+  public sealed interface Source permits InquirySource, ReportSource, SanctionSource, NoticeSource {
+  }
+
+  public record NoticeSource(long noticeId) implements Source {
   }
 
   public record InquirySource(long inquiryId) implements Source {

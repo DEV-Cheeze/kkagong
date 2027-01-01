@@ -60,6 +60,7 @@ public class GuestNotificationQueryService {
       case SANCTION_RELEASED -> row.source() instanceof SanctionSource sanction
           && sanction.accessScopeAfterRelease() == GuestAccessScope.PRIVATE_STUDY
           ? "개인 공부를 다시 이용할 수 있어요." : "이용 제한이 해제됐어요.";
+      case NOTICE_PUBLISHED -> "새 공지가 게시됐어요.";
     };
   }
 }
