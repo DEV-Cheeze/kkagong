@@ -1,8 +1,85 @@
 import { cheerMessages, cheerPapers } from './cheer-note-design.js';
 import { localizedDate, onLanguageChange, setText, t } from './localization.js';
 import { attachCheerPagePeel } from './cheer-page-peel.js';
+import { createSpeechTyper } from './speech-text.js';
 
 const sentDate = localizedDate({ dateStyle: 'medium', timeStyle: 'short' });
+const arrivalDuration = 2500;
+const confirmationDuration = 3400;
+
+function attachCheerConfirmation(announce) {
+  const get = id => document.getElementById(id);
+  const focusScreen = get('timer-focus-screen');
+  const focusAnnouncement = get('focus-cheer-announcement');
+  const focusCheer = get('focus-screen-cheer');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const panels = Array.from(document.querySelectorAll('.cheer-confirmation'), panel => ({
+    panel,
+    typer: createSpeechTyper(panel.firstElementChild, panel.lastElementChild)
+  }));
+  let confirmation;
+  let timeout;
+  let focusEffect;
+  let focusTitleAnimation;
+
+  function clear() {
+    clearTimeout(timeout);
+    confirmation = undefined;
+    for (const { panel, typer } of panels) {
+      panel.hidden = true;
+      typer.cancel();
+    }
+    focusCheer.hidden = true;
+    focusTitleAnimation?.cancel();
+    focusTitleAnimation = undefined;
+    focusEffect?.remove();
+    focusEffect = undefined;
+    focusAnnouncement.textContent = '';
+  }
+
+  function render(animate) {
+    const { title, name, inFocus, messageId } = confirmation;
+    const message = t(title, { name });
+    if (inFocus && messageId) {
+      setText(get('focus-screen-cheer-title'), cheerMessages[messageId].label);
+      get('focus-screen-cheer-sender').textContent = name;
+      focusCheer.hidden = false;
+      if (animate) {
+        get('focus-screen-cheer-icon').replaceChildren(createCheerMessageIcon(messageId));
+        focusEffect = showCheerArrival(focusCheer.parentElement, messageId);
+        if (!reduceMotion.matches) {
+          focusTitleAnimation = focusCheer.animate([
+            { opacity: 0, translate: '0 4px' },
+            { opacity: 1, translate: '0 0', offset: .08 },
+            { opacity: 1, translate: '0 0', offset: .92 },
+            { opacity: 0, translate: '0 0' }
+          ], { duration: confirmationDuration, fill: 'both' });
+        }
+      }
+    } else {
+      const { panel, typer } = panels.find(({ panel }) => focusScreen.contains(panel) === inFocus);
+      panel.hidden = false;
+      typer.show(message, animate);
+    }
+    if (inFocus) {
+      setText(focusAnnouncement, messageId ? `${message} ${t(cheerMessages[messageId].label)}` : message);
+    } else announce(message);
+  }
+
+  onLanguageChange(() => { if (confirmation) render(false); });
+  focusScreen.addEventListener('close', () => {
+    if (!focusScreen.open && confirmation?.inFocus) clear();
+  });
+  return (title, name, messageId) => {
+    clear();
+    const inFocus = focusScreen.open && !focusScreen.hasAttribute('data-closing');
+    confirmation = { title, name, inFocus, messageId };
+    render(true);
+    timeout = setTimeout(clear, confirmationDuration);
+    return inFocus;
+  };
+}
+
 function artwork(file, className, width, height = width) {
   const image = new Image(width, height);
   image.className = className;
@@ -17,6 +94,21 @@ export function createCheerMessageIcon(id) {
   const image = artwork(`message-${id}`, 'cheer-message-icon', 32);
   image.classList.toggle('cheer-welcome-icon', id === 'welcome');
   return image;
+}
+
+function showCheerArrival(host, messageId) {
+  const effect = document.createElement('span');
+  effect.className = 'cheer-arrival is-arriving';
+  effect.setAttribute('aria-hidden', 'true');
+  effect.style.setProperty('--cheer-arrival-duration', `${arrivalDuration}ms`);
+  for (let index = 0; index < 5; index++) {
+    const image = createCheerMessageIcon(messageId);
+    image.classList.add('cheer-arrival-icon');
+    image.loading = 'eager';
+    effect.append(image);
+  }
+  host.append(effect);
+  return effect;
 }
 
 function validNote(note) {
@@ -43,10 +135,17 @@ export function attachCheerNotes({ accountId, nickname, onStack, onSend, announc
   const corner = get('cheer-fold');
   const next = get('cheer-next');
   const remaining = get('cheer-remaining');
+  const showConfirmation = attachCheerConfirmation(announce);
+  const arrivalHosts = ['.timer-dock-controls', '#timer-notebook'].map(selector => {
+    const host = document.querySelector(selector);
+    host.classList.add('cheer-timer-host');
+    return host;
+  });
   let key;
   let inbox = { notes: [], seen: [] };
   let readNote;
   let previewedNote;
+  let arrivalTimeout;
 
   function previewNext() {
     const note = inbox.notes[0];
@@ -155,7 +254,7 @@ export function attachCheerNotes({ accountId, nickname, onStack, onSend, announc
     refresh, openInbox,
     async send({ id, nickname: recipient }, messageId) {
       await onSend(id, messageId, 'sticky');
-      announce(t('{name}님에게 마음을 전했어요.', { name: recipient }));
+      showConfirmation('{name}님에게 마음을 전했어요.', recipient);
     },
     receive(note) {
       refresh();
@@ -167,7 +266,13 @@ export function attachCheerNotes({ accountId, nickname, onStack, onSend, announc
       saveInbox();
       renderInbox();
       if (document.hidden) return;
-      announce(t('{name}님이 응원을 보냈어요!', { name: note.sender }));
+      const inFocus = showConfirmation('{name}님이 응원을 보냈어요!', note.sender, note.messageId);
+      if (inFocus || arrivalTimeout) return;
+      const effects = arrivalHosts.map(host => showCheerArrival(host, note.messageId));
+      arrivalTimeout = setTimeout(() => {
+        for (const effect of effects) effect.remove();
+        arrivalTimeout = undefined;
+      }, arrivalDuration);
     }
   };
 }
