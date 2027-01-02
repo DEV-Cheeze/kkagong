@@ -68,6 +68,7 @@ export function createStreetSunlight(town, onReady = () => {}) {
   let look;
   let transmission = 1;
   let lastAngle;
+  let shadowRevision = 0;
   let casters;
   let job;
   let worker;
@@ -84,6 +85,7 @@ export function createStreetSunlight(town, onReady = () => {}) {
     up.copy(request.up);
     for (const [i, values] of request.matrices.entries()) matrices[i].fromArray(values);
     lastAngle = request.key;
+    shadowRevision++;
     resolveInitial();
   }
 
@@ -199,6 +201,7 @@ export function createStreetSunlight(town, onReady = () => {}) {
 
   return {
     uniforms,
+    get shadowRevision() { return shadowRevision; },
     pendingInitialBake() { return job && !lastAngle ? initialBake : undefined; },
     setVisible(value) {
       if (visible === value) return;

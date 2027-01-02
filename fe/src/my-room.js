@@ -12,7 +12,7 @@ import { cactus } from './furniture/my-room-cactus.js';
 import { shelfPlank } from './furniture/my-room-wall-shelf.js';
 import { buildCeilingLight, buildStandingLamp, sourceLight } from './my-room-lamps.js';
 import { radialGlow } from './pixel-glow.js';
-import { createRiverView } from './river-view.js';
+import { buildRiverView } from './river-view.js';
 import { projectWindowLight } from './window-sunlight.js';
 import { isRainWeather } from './atmosphere.js';
 import { bakeMyRoomFloorShadow } from './cafe-floor-shadow.js';
@@ -348,12 +348,27 @@ function makeBalconyEntry({ group, part: back }, exteriorParent, skySeed, cloudF
   const nightGlass = new THREE.Color('#6a7d9c');
   let outside;
   let river;
+  let riverBuild;
   let active = false;
-  function prepareRiver() {
-    if (!river) {
+  function advanceRiverBuild() {
+    if (!riverBuild) {
       const vista = { width, y: balconyEye.y + .15, glassZ: balconyEye.z - width / 1.59 };
-      river = createRiverView(exteriorParent, balconyEye, vista, skySeed, cloudField, balcony);
-      if (outside) river.setLook(outside);
+      riverBuild = buildRiverView(exteriorParent, balconyEye, vista, skySeed, cloudField, balcony);
+    }
+    const next = riverBuild.next();
+    if (!next.done) return;
+    river = next.value;
+    riverBuild = undefined;
+    if (outside) river.setLook(outside);
+  }
+  async function preloadRiver(signal) {
+    // A direct visit can finish the same build synchronously if preloading is interrupted.
+    while (!river && !signal.aborted) {
+      const deadline = performance.now() + 8;
+      do {
+        advanceRiverBuild();
+      } while (!river && performance.now() < deadline);
+      if (!river) await (globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0)));
     }
     return river;
   }
@@ -379,7 +394,9 @@ function makeBalconyEntry({ group, part: back }, exteriorParent, skySeed, cloudF
     if (open) frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const show = open && (seatedOutside || frustum.intersectsBox(opening));
     active = open && (show || outside?.weather === 'storm');
-    if (active) prepareRiver();
+    if (active) {
+      while (!river) advanceRiverBuild();
+    }
     river?.setVisible(show);
     return show;
   }
@@ -392,7 +409,7 @@ function makeBalconyEntry({ group, part: back }, exteriorParent, skySeed, cloudF
     }
     return { doorMoved, strike: active ? river.animate(now, step, skySeconds, transmission) : null };
   }
-  return { frame, blind, entranceHit, seatVisible, windowLight, setConditions, prepareRiver, updateView, animate, get active() { return active; } };
+  return { frame, blind, entranceHit, seatVisible, windowLight, setConditions, preloadRiver, updateView, animate, get active() { return active; } };
 }
 
 function frameArt(wallPart, x, y, width, height, texture, hasFrame = true) {
@@ -603,7 +620,7 @@ export function createMyRoom(world, skySeed, cloudField) {
     tabletopModels: [accessories],
     balconyView: { x: balconyEye.x + .38, y: balconyEye.y + .20, z: balconyEye.z - .24 },
     entranceHit: entry.entranceHit, seatVisible: entry.seatVisible,
-    windowLight: entry.windowLight, setConditions: entry.setConditions, prepareRiver: entry.prepareRiver,
+    windowLight: entry.windowLight, setConditions: entry.setConditions, preloadRiver: entry.preloadRiver,
     setLampAppearance(appearance) {
       const { strength, glowStrength, glowScale } = appearance;
       const lampOutput = strength ** .82;

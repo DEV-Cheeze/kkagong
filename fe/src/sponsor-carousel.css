@@ -71,7 +71,7 @@ body:has(#timer-focus-screen[open]) .room-status > .sponsor-carousel,
 .sponsor-art .icon { width: 21px; height: 21px; }
 #bulletin-sponsor-slot .sponsor-art { border: 0; background: transparent; }
 #bulletin-sponsor-slot .sponsor-art .icon { width: 26px; height: 26px; }
-.sponsor-text { min-width: 0; white-space: normal; }
+.sponsor-slide-caption { min-width: 0; white-space: normal; }
 .sponsor-label, .sponsor-title { display: block; }
 .sponsor-label { color: var(--muted); font-size: .625rem; }
 .sponsor-title { font-size: .76rem; line-height: 1.35; overflow-wrap: anywhere; }

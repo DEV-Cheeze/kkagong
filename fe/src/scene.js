@@ -449,6 +449,7 @@ class CafeScene {
         this.map.updateView(true, this.yaw, this.zoom);
         const exteriorVisible = this.seesStorefront();
         if (exteriorVisible) await this.streetLoading;
+        else if (!this.renderer.prepareOpeningFrame) await this.streetLoading?.catch(() => {});
         if (signal.aborted) return;
         this.street?.setVisible(exteriorVisible);
         this.drawVisitors(performance.now(), false);
@@ -457,6 +458,8 @@ class CafeScene {
             this.streetLoading?.then(() => this.street?.pendingInitialBake()),
             this.renderer.prepareOpeningFrame(this.world, this.first, this.street?.root, signal)
           ]);
+        } else if (exteriorVisible) {
+          await this.street?.pendingInitialBake();
         }
       }
       if (signal.aborted) return;
@@ -517,7 +520,7 @@ class CafeScene {
     onProgress(.18);
     await yieldToBrowser();
     if (signal.aborted) return;
-    const river = this.myRoom.prepareRiver();
+    const river = await this.myRoom.preloadRiver(signal);
     await yieldToBrowser();
     if (signal.aborted) return;
     river.prepareShadows();
@@ -1503,9 +1506,9 @@ class CafeScene {
     this.raf = 0;
     if (this.renderer.context?.isContextLost?.()) return;
     if (this.space === 'cafe' && this.view === 'first' && this.streetLoading && !this.street) return;
-    const throttleGpu = !this.preparingInitialView && !this.renderingSuspended;
-    // Keep recent input in the browser until the GPU has room for another complete frame.
-    if (throttleGpu && this.renderer.canSubmitFrame?.() === false) {
+    const interactive = !this.preparingInitialView && !this.renderingSuspended;
+    // Keep recent input in the browser until the renderer can accept a complete frame.
+    if (interactive && this.renderer.canSubmitFrame?.() === false) {
       this.invalidate();
       return;
     }
@@ -1610,7 +1613,7 @@ class CafeScene {
       coffee = this.updateCoffee(this.first, time, canAnimate, cafe, stir);
       if (updateBarista) baristaAt = this.updateBarista(now, this.first, 0, canAnimate);
       const { outlined, modelOutline } = this.projectMarkers(this.first);
-      this.renderer.render(this.world, this.first, outlined, modelOutline);
+      this.renderer.render(this.world, this.first, outlined, modelOutline, !this.renderingSuspended);
     } else {
       const { x, z, height } = this.selection;
       this.lensGlows.update(null);
@@ -1628,11 +1631,11 @@ class CafeScene {
       }
       coffee = this.updateCoffee(this.ortho, time, canAnimate, cafe, stir);
       const { outlined, modelOutline } = this.projectMarkers(this.ortho);
-      this.renderer.render(this.world, this.ortho, outlined, modelOutline);
+      this.renderer.render(this.world, this.ortho, outlined, modelOutline, !this.renderingSuspended);
       this.markerPoint.set(x, cafe ? this.player.position.y + .92 : height + 1.31, z).project(this.ortho);
       this.onMarker(this.seated ? { x: this.markerPoint.x, y: this.markerPoint.y } : null);
     }
-    if (throttleGpu) this.renderer.markSubmittedFrame?.();
+    if (interactive) this.renderer.markSubmittedFrame?.();
     if (this.preparingInitialView) return;
     if (!settled || this.keys.size || fadingCafeLamps || (canAnimate && (advanceStreet || this.drinkTurn || propMoving))) this.invalidate();
     else if (canAnimate && riverVisible) this.raf = requestAnimationFrame(this.riverFrame);
@@ -1659,6 +1662,7 @@ class CafeScene {
     this.renderingSuspended = suspended;
     if (suspended) {
       this.preparingInitialView?.abort();
+      this.renderer.cancelPendingFrame?.();
       cancelAnimationFrame(this.raf);
       this.raf = 0;
       clearTimeout(this.roomAnimationTimer);

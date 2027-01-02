@@ -34,7 +34,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
   surfaceNormals, riverLevel = Infinity, cloudPixels, hasStreet = false, streetSunlight, streetSurfaceTags,
   roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, surfaceStylePixels,
   independentExposurePixels, avatarDisplayPixels, cafeDisplayBounce, cafeDisplayDaylight = 0, cafeLampOcclusion,
-  cafeDaylight = -1, cafeWindowSky) {
+  cafeDaylight = -1, cafeWindowSky, firstRow = 0, endRow = height) {
   const { color, paletteStep, span } = inkStyle;
   const { start, strength } = perspective ? inkStyle.first : inkStyle.iso;
   const { fill, exteriorInfluence } = trackLightColor;
@@ -59,7 +59,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
   const offsetY = !perspective && eye ? projection[13] : 0;
   const hasTabletopShadows = tabletopShadows?.regions.length > 0;
   const [footRed, footGreen, footBlue] = glassFootLighting.tint;
-  for (let y = 0; y < height; y++) {
+  for (let y = firstRow; y < endRow; y++) {
     const row = y * width;
     const above = y ? row - width : row;
     const below = y < height - 1 ? row + width : row;
