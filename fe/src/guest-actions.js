@@ -2,7 +2,8 @@ import { cheerMessages } from './cheer-note-design.js';
 import { createCheerMessageIcon } from './cheer-notes.js';
 import { setAttribute, setText } from './localization.js';
 
-export function attachGuestActions({ viewport, fallbackFocus, onSelection, onProfile, onCheer }) {
+export function attachGuestActions({ viewport, fallbackFocus, onSelection, onProfile, onCheer,
+  showsTask = () => false }) {
   const byId = id => document.getElementById(id);
   const menu = byId('guest-actions');
   const profile = byId('guest-action-profile');
@@ -96,7 +97,7 @@ export function attachGuestActions({ viewport, fallbackFocus, onSelection, onPro
       menuHeight = menu.offsetHeight;
     }
     const { clientWidth, clientHeight } = viewport;
-    const gap = 42;
+    const gap = showsTask(target.id) ? 54 : 42;
     const { left, top, tail, below } = bubblePosition(
       point, sentBubble?.width ?? menuWidth, sentBubble?.height ?? menuHeight, clientWidth, clientHeight, gap
     );

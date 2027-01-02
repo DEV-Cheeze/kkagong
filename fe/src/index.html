@@ -302,6 +302,14 @@
             </div>
             <button type="button" class="pixel-button" id="blind-toggle" hidden>블라인드 열기</button>
           </section>
+          <section class="settings-section" id="settings-nameplates" aria-labelledby="settings-nameplates-heading">
+            <h3 id="settings-nameplates-heading">사용자 이름 표시</h3>
+            <button type="button" class="nameplates-switch" id="toggle-nameplates" role="switch"
+              aria-labelledby="settings-nameplates-heading" aria-checked="true">
+              <span class="nameplates-switch-track" aria-hidden="true"></span>
+              <span id="nameplates-switch-state" aria-hidden="true">켜짐</span>
+            </button>
+          </section>
           <div class="settings-section">
             <div class="control-label"><label for="camera-height">1인칭 시점 높이</label><output id="camera-height-value" for="camera-height">기본</output></div>
             <input type="range" id="camera-height" min="-30" max="30" step="5" value="0">

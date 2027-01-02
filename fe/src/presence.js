@@ -8,6 +8,14 @@ const reportTypes = {
   'bug-abuse': 'BUG_ABUSE', 'unauthorized-program': 'UNAUTHORIZED_SOFTWARE', other: 'OTHER'
 };
 const rooms = '/rooms';
+const publicTaskRefreshMs = 20_000;
+
+function elapsedPublicFocus(timer, until) {
+  if (timer?.phase !== 'FOCUS' || timer.status !== 'RUNNING') return 0;
+  const end = Math.min(Date.parse(timer.endsAt), until);
+  const start = Date.parse(timer.serverNow);
+  return Number.isFinite(end - start) ? Math.max(0, end - start) : 0;
+}
 
 function visitor(participant, seats) {
   const profile = guestProfile(participant.profile);
@@ -20,7 +28,11 @@ function visitor(participant, seats) {
     drinkUntil: coffee ? coffeeReceivedAt + coffee.drainingMs : 0,
     focused: timer?.phase === 'FOCUS' && (timer.status === 'RUNNING' || timer.status === 'PAUSED'),
     activity: timer?.status !== 'RUNNING' ? 'idle' : timer.phase === 'FOCUS' ? 'focus' : 'break',
-    joinedAt: Date.parse(participant.visitStartedAt), focusMs: participant.visitFocusMs ?? 0
+    joinedAt: Date.parse(participant.visitStartedAt), focusMs: participant.visitFocusMs ?? 0,
+    focusAt: participant.focusReceivedAt ?? 0,
+    focusUntil: (participant.focusReceivedAt ?? 0) + elapsedPublicFocus(timer, Infinity),
+    taskTitle: participant.shareCurrentTask === false || typeof participant.currentTaskTitle !== 'string'
+      ? '' : participant.currentTaskTitle
   };
 }
 
@@ -49,6 +61,8 @@ export function attachCafePresence({
   let pendingSeat;
   let updatingSeat = false;
   let watched;
+  let nameplatesVisible = false;
+  let nameplateRefreshTimer;
   let status;
   const pendingOrders = [];
 
@@ -111,7 +125,8 @@ export function attachCafePresence({
       current.baristaOrders.delete(id);
       onBarista({ ...order, guestKey: member.guestId ?? id });
     }
-    onMembers(members, current.members.size);
+    const self = current.members.get(assignment?.participationId);
+    onMembers(members, current.members.size, undefined, self ? visitor(self, seats) : null);
     report('connected');
     syncCoffee(current);
     syncTableProp(current);
@@ -248,6 +263,14 @@ export function attachCafePresence({
       const member = current.members.get(id);
       if (!member) return false;
       if (Object.hasOwn(data, 'coffee')) member.coffeeReceivedAt = event.receivedAt;
+      if (data.timer) {
+        if (!Object.hasOwn(data, 'visitFocusMs')) {
+          member.visitFocusMs = (member.visitFocusMs ?? 0) + elapsedPublicFocus(member.timer, Date.parse(data.timer.serverNow));
+        }
+        member.focusReceivedAt = event.receivedAt;
+      }
+      if (data.shareCurrentTask === true && member.shareCurrentTask !== true
+        && !Object.hasOwn(data, 'currentTaskTitle')) current.refreshPublicTasks = true;
       Object.assign(member, data);
       if (id === watched?.id) updateGuest(member, data);
     }
@@ -268,18 +291,28 @@ export function attachCafePresence({
       current.buffer.shift();
     }
     emitMembers(current);
+    if (current.refreshPublicTasks) {
+      current.refreshPublicTasks = false;
+      refreshNameplates();
+    }
   }
 
-  async function loadRoom(current) {
+  function refreshNameplates() {
+    if (nameplatesVisible && !document.hidden && !watched && room?.revision !== undefined && isInCafe()) {
+      // A room snapshot includes only titles the server currently considers public.
+      loadRoom(room, true);
+    }
+  }
+
+  async function loadRoom(current, refresh = false) {
     if (current.loading) return;
     current.loading = true;
     try {
       const snapshot = await api(`${rooms}/${current.id}/state`);
       if (room !== current) return;
       const coffeeReceivedAt = Date.now();
-      current.members = new Map(snapshot.participants.map(member => [
-        member.participationId, { ...member, coffeeReceivedAt }
-      ]));
+      current.members = new Map(snapshot.participants.map(member => [member.participationId,
+        { ...member, coffeeReceivedAt, focusReceivedAt: coffeeReceivedAt }]));
       current.revision = snapshot.revision;
       if (watched) {
         clearGuest();
@@ -289,12 +322,13 @@ export function attachCafePresence({
         } else onGuest(watched.id, null);
       }
     } catch {
-      if (room === current) {
+      if (room !== current) return;
+      if (!refresh) {
         report('disconnected');
         clearTimeout(roomRetry);
         roomRetry = setTimeout(() => { if (room === current) loadRoom(current); }, 2500);
+        return;
       }
-      return;
     } finally {
       current.loading = false;
     }
@@ -494,7 +528,16 @@ export function attachCafePresence({
       report([1011, 1012, 1013].includes(event.code) ? 'outage' : 'disconnected');
     }
   });
+  document.addEventListener('visibilitychange', refreshNameplates);
   return {
+    setNameplatesVisible(visible) {
+      if (nameplatesVisible === visible) return;
+      nameplatesVisible = visible;
+      clearInterval(nameplateRefreshTimer);
+      if (!visible) return;
+      refreshNameplates();
+      nameplateRefreshTimer = setInterval(refreshNameplates, publicTaskRefreshMs);
+    },
     updateCoffee() { syncCoffee(); flushCoffeeOrders(); },
     updateTableProp() { syncTableProp(); },
     shareCoffeeOrder(drink) {
@@ -571,7 +614,8 @@ export function attachCafePresence({
     watchGuest(id) {
       clearGuest();
       watched = id ? { id, details: null, request: null } : null;
-      fetchGuest();
+      if (watched) fetchGuest();
+      else refreshNameplates();
     }
   };
 }

@@ -123,8 +123,8 @@
   --presence-color: #858585;
   display: flex; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted); font-size: .86rem;
 }
-.guest-activity[data-activity="focus"] { --presence-color: #4e8055; --presence-ring: ""; }
-.guest-activity[data-activity="break"] { --presence-color: #ba853e; --presence-ring: ""; }
+:is(.guest-activity, .avatar-status)[data-activity="focus"] { --presence-color: #4e8055; --presence-ring: ""; }
+:is(.guest-activity, .avatar-status)[data-activity="break"] { --presence-color: #ba853e; --presence-ring: ""; }
 .guest-activity[data-activity="away"] { --presence-color: #9b5147; }
 .guest-header-actions { display: grid; align-self: start; gap: 7px; }
 #guest-close { min-height: 28px; width: 29px; height: 28px; }

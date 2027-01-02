@@ -661,6 +661,7 @@ export function attachTasks({ onOpen, announce, isGuest, onError }) {
   render();
   return {
     close, isOpen: () => !flyout.inert, currentTitle: () => activeTask()?.title ?? '',
+    publicTitle: () => state.isPublic ? activeTask()?.title ?? '' : '',
     connect(settings) { remote.setSharing(settings); loadServer(); }
   };
 }
