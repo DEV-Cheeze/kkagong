@@ -1063,9 +1063,11 @@ class RoomStompIntegrationTest {
   void deliversCheerNotesOnlyToTheIntendedGuestInTheSameCafe() throws Exception {
     GuestSession sender = signUp("CheerSender");
     GuestSession recipient = signUp("NoteReceiver");
+    GuestSession secondRecipient = signUp("SecondGuest");
     GuestSession outsider = signUp("Outsider");
     RoomConnection senderTab = joinRoom(sender);
     RoomConnection recipientTab = joinRoom(recipient);
+    joinRoom(secondRecipient);
     RoomParticipant senderSeat = roomManager.findParticipation(sender.guestId()).orElseThrow();
     RoomParticipant recipientSeat = roomManager.findParticipation(recipient.guestId()).orElseThrow();
     assertThat(recipientSeat.roomId()).isEqualTo(senderSeat.roomId());
@@ -1107,6 +1109,21 @@ class RoomStompIntegrationTest {
     assertThat(note.path("recipientId").asString()).isEqualTo(recipientSeat.participationId().toString());
     assertThat(note.path("messageId").asString()).isEqualTo("cheer");
     assertThat(note.path("paperId").asString()).isEqualTo("toast");
+
+    assertThat(send("POST", url, request, sender).statusCode()).isEqualTo(429);
+    RoomParticipant secondRecipientSeat = roomManager.findParticipation(secondRecipient.guestId()).orElseThrow();
+    assertThat(secondRecipientSeat.roomId()).isEqualTo(senderSeat.roomId());
+    String anotherNote = request.replace(recipientSeat.participationId().toString(),
+        secondRecipientSeat.participationId().toString());
+    roomTestClock.set(NOW.plusMillis(29_999));
+    assertThat(send("POST", url, anotherNote, sender).statusCode()).isEqualTo(429);
+    assertThat(recipientInbox.messages.poll(200, MILLISECONDS)).isNull();
+
+    Instant nextAllowedAt = NOW.plusSeconds(30);
+    roomTestClock.set(nextAllowedAt);
+    assertNoContent(send("POST", url, request, sender));
+    JsonNode followingNote = recipientInbox.next("Received cheer note after cooldown").path("data");
+    assertThat(followingNote.path("sentAt").asString()).isEqualTo(nextAllowedAt.toString());
     assertThat(senderInbox.messages.poll(200, MILLISECONDS)).isNull();
     assertThat(outsiderInbox.messages.poll(200, MILLISECONDS)).isNull();
   }
