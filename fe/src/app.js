@@ -67,7 +67,8 @@ const baristaAnnouncement = get('barista-announcement');
 const baristaTyper = createSpeechTyper(get('barista-speech-text'), get('barista-speech-remainder'));
 const localBaristaGuest = Symbol('local barista guest');
 let baristaMessage;
-let greetedByBarista = false;
+let baristaUiArrival;
+let cafeWelcome = 'waiting';
 let baristaFarewellTimer;
 const visitorPins = new Map();
 const guests = new Map();
@@ -205,7 +206,8 @@ function hasSeat() {
 
 function startTutorialWhenReady() {
   if (get('bulletin-dialog').open) return;
-  if (scene && session.nickname && hasSeat() && tutorial.start()) scene.clearKeys();
+  if (scene && !stage.inert && session.nickname && hasSeat()
+    && (inMyRoom() || cafeWelcome === 'finished') && tutorial.start()) scene.clearKeys();
 }
 
 const outdoorClock = attachOutdoorClock({
@@ -496,7 +498,7 @@ function updateRoomControls() {
   setText(get('space-shortcut'), solo ? '카페로 돌아가기' : '혼자 집중');
   updateCanvasLabel();
   dock.hidden = !notebook.hidden;
-  entryLoading.showNewControls(stage);
+  waitForBaristaUi(entryLoading.showNewControls(stage));
 }
 
 function updateAdVisibility() {
@@ -856,7 +858,7 @@ function moveSpace(next) {
   scene.setSpace(next, session.seat);
   clearTimeout(baristaFarewellTimer);
   if (solo) {
-    greetedByBarista = false;
+    cafeWelcome = 'waiting';
     showBaristaSpeech({ type: 'farewell', nickname: session.nickname });
     baristaFarewellTimer = setTimeout(() => showBaristaSpeech(null), 4600);
   } else {
@@ -1084,18 +1086,35 @@ function typeBaristaSpeech(speech, animate = true) {
 }
 
 function canBaristaRespond() {
-  return !stage.inert && !get('visit-dialog').open && !socialLinkDialog.open;
+  return !stage.inert && !(cafeWelcome === 'queued' && baristaUiArrival)
+    && !get('visit-dialog').open && !socialLinkDialog.open;
 }
 
 function greetOnCafeEntry() {
-  if (!scene || inMyRoom() || greetedByBarista || !session.nickname || !session.order) return;
-  greetedByBarista = true;
+  if (!scene || inMyRoom() || cafeWelcome !== 'waiting' || !session.nickname || !session.order) return;
+  cafeWelcome = 'queued';
   scene.requestBarista({ type: 'welcome', nickname: session.nickname, guestKey: localBaristaGuest, entryWelcome: true });
+}
+
+function waitForBaristaUi(arrival) {
+  if (!arrival) return;
+  baristaUiArrival = arrival;
+  function resume() {
+    if (baristaUiArrival !== arrival) return;
+    baristaUiArrival = null;
+    scene?.invalidate();
+  }
+  arrival.then(resume, resume);
 }
 
 function showBaristaSpeech(speech, point) {
   if (speech !== baristaMessage) {
+    const welcomeEnded = cafeWelcome === 'queued' && baristaMessage?.entryWelcome && !inMyRoom();
     baristaMessage = speech;
+    if (welcomeEnded) {
+      cafeWelcome = 'finished';
+      startTutorialWhenReady();
+    }
     if (speech) typeBaristaSpeech(speech, true);
     else {
       baristaTyper.cancel();
