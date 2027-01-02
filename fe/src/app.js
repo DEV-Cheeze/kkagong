@@ -1,5 +1,6 @@
 import { createSpeechTyper } from './speech-text.js';
 import { attachCheerNotes } from './cheer-notes.js';
+import { attachGuestActions } from './guest-actions.js';
 import { attachTimer } from './timer.js';
 import { attachFocusTimer } from './focus-timer.js';
 import { fullCupMs } from './coffee-state.js';
@@ -275,6 +276,7 @@ const reports = attachReports({
   },
   onPickingChange(picking) {
     if (picking) {
+      guestActions.close();
       clearSeatChoice();
       viewBeforeReport ??= view;
       selectView('iso');
@@ -307,15 +309,22 @@ const cheerNotes = attachCheerNotes({
   announce,
   beforeRead() {
     closeSettingsPanels();
+    guestActions.close();
     scene?.clearKeys();
   },
   fallbackFocus: canvas
 });
 cheerInbox.addEventListener('click', cheerNotes.openInbox);
+const guestActions = attachGuestActions({
+  viewport,
+  fallbackFocus: canvas,
+  onSelection: id => scene?.setSelectedGuest(id),
+  onProfile: openGuest,
+  onCheer: cheerNotes.send
+});
 const guestNotebook = attachGuestNotebook({
   paintAvatar: paintNotebookAvatar,
   onReport: reports.open,
-  onCheer: cheerNotes.send,
   onClose() { presence.watchGuest(null); },
   fallbackFocus: canvas
 });
@@ -384,6 +393,7 @@ presence = attachCafePresence({
       guests.set(member.id, member);
       if (member.seat) occupiedSeats.add(member.seat);
     }
+    if (guestActions.selected && (online === null || !guests.has(guestActions.selected))) guestActions.close(true);
     const choice = scene?.previewedSeat;
     if (choice && !canSelectSeat(choice)) {
       clearSeatChoice(true);
@@ -809,6 +819,7 @@ attachInquiry({
 
 function moveSpace(next) {
   if (!scene || !session.nickname || next === session.space) return;
+  guestActions.close();
   clearSeatChoice();
   reports.cancelPicking(false);
   closeSettingsPanels();
@@ -1067,9 +1078,9 @@ function showVisitorMarkers(markers, hovered) {
     const text = picking ? t('{name} 신고', { name: nickname }) : nickname;
     if (label.textContent !== text) {
       label.textContent = text;
-      label.setAttribute('aria-label', picking ? text : t('{name} 손님 공책 열기', { name: nickname }));
+      label.setAttribute('aria-label', picking ? text : t('{name} 손님 메뉴 열기', { name: nickname }));
     }
-    label.toggleAttribute('data-hovered', id === hovered);
+    label.toggleAttribute('data-hovered', id === hovered || id === guestActions.selected);
     positionPin(label, point);
   }
   for (const [id, label] of visitorPins) {
@@ -1077,11 +1088,18 @@ function showVisitorMarkers(markers, hovered) {
     label.remove();
     visitorPins.delete(id);
   }
+  guestActions.update(markers);
 }
 
-function selectGuest(id, trigger) {
+function selectGuest(id, trigger = canvas) {
+  const member = guests.get(id);
   if (reports.isPicking()) reports.select(id);
-  else openGuest(id, trigger);
+  else if (member && !document.querySelector('dialog[open]')) {
+    clearSeatChoice();
+    closeSettingsPanels();
+    scene.clearKeys();
+    guestActions.open(member, trigger);
+  }
 }
 
 function openGuest(id, trigger = canvas) {
@@ -1119,6 +1137,7 @@ cameraHeight.input.addEventListener('input', () => {
 
 function selectView(next) {
   if (!scene || !hasSeat() || next === view || (next === 'first' && reports.isPicking())) return;
+  guestActions.close();
   view = next;
   const first = view === 'first';
   if (first) spaceSwitcher.setGap(null);
@@ -1166,6 +1185,7 @@ document.addEventListener('keydown', event => {
   if (!scene || document.querySelector('dialog[open]') || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
   if (event.key === 'Escape') {
     if (reports.cancelPicking()) return;
+    if (guestActions.close(true)) return;
     if (clearSeatChoice(true)) return;
     if (!settingsPanel.inert) {
       showSettings(false);
@@ -1186,7 +1206,7 @@ document.addEventListener('keydown', event => {
     }
     return;
   }
-  if (event.target.closest('input, select, textarea, [contenteditable], #room-settings, #camera-controls, #timer-settings, #space-switcher, #youtube-dock, #seat-choice')) return;
+  if (event.target.closest('input, select, textarea, [contenteditable], #room-settings, #camera-controls, #timer-settings, #space-switcher, #youtube-dock, #seat-choice, #guest-actions')) return;
   if (event.code === 'Digit1' || event.code === 'Digit2') selectView(event.code === 'Digit1' ? 'iso' : 'first');
   if (event.code === 'KeyR') restoreView();
   if (view === 'iso' && (event.key === '+' || event.key === '=' || event.key === '-')) {
