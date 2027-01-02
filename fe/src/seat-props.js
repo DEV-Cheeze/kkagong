@@ -245,7 +245,6 @@ export function createTableSetting(parent, cups) {
       if (selected) place(selected.model, seat, layout.laptop, selected.surfaceOffset);
     },
     setFocus(active, now, motion) {
-      if (focused === active) return;
       focused = active;
       selected?.setOpen(active, now, motion);
     },
