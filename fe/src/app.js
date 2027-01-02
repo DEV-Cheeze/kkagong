@@ -1102,12 +1102,17 @@ function showBaristaSpeech(speech, point) {
       baristaAnnouncement.textContent = '';
     }
   }
-  baristaBubble.hidden = !speech;
-  if (!speech) return;
-  const anchored = point && point.z >= -1 && point.z <= 1 && Math.abs(point.x) < .78 && Math.abs(point.y) < .8;
-  baristaBubble.toggleAttribute('data-anchored', Boolean(anchored));
+  if (!speech) {
+    baristaBubble.hidden = true;
+    return;
+  }
+  const anchored = point && point.z >= -1 && point.z <= 1 && Math.abs(point.x) < .70 && Math.abs(point.y) < .71;
   if (anchored) positionPin(baristaBubble, point);
-  else baristaBubble.style.transform = '';
+  else {
+    baristaBubble.style.transform = '';
+    baristaBubble.hidden = false;
+  }
+  baristaBubble.toggleAttribute('data-anchored', Boolean(anchored));
 }
 
 onLanguageChange(() => {
