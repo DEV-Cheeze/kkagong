@@ -5,7 +5,7 @@ export function readNickname(value) {
   return typeof value === 'string' ? value.trim().slice(0, 16) : '';
 }
 
-export function attachVisit({ getProfile, canChooseEntry, onSocialLogin, onChooseGuest, onProfile, onOrder, onSolo, onOpen }) {
+export function attachVisit({ getProfile, canChooseEntry, onSocialLogin, onChooseGuest, onProfile, onCoffeeChoice = () => {}, onOrder, onSolo, onOpen }) {
   const get = id => document.getElementById(id);
   const dialog = get('visit-dialog');
   const start = get('visit-start');
@@ -73,6 +73,7 @@ export function attachVisit({ getProfile, canChooseEntry, onSocialLogin, onChoos
     drinkTemperature.src = './assets/menu-' + temperature + '-lettering.png';
     drinkTemperature.alt = temperature.toUpperCase();
     setText(description, choice.description);
+    if (dialog.open && dialog.dataset.step === 'menu' && !saving) onCoffeeChoice(choice.id);
   }
 
   function selectAvatar(variant) {
@@ -96,7 +97,10 @@ export function attachVisit({ getProfile, canChooseEntry, onSocialLogin, onChoos
   function focusStep(step) {
     if (step === 'start') socialButtons[0].focus({ preventScroll: true });
     if (step === 'profile') avatars.find(button => button.dataset.avatar === avatar).focus({ preventScroll: true });
-    if (step === 'menu') drinkInputs.find(input => input.checked).focus({ preventScroll: true });
+    if (step === 'menu') {
+      drinkInputs.find(input => input.checked).focus({ preventScroll: true });
+      onCoffeeChoice(coffees[coffee][temperature].id);
+    }
   }
 
   function open(step, edit = false, message) {

@@ -349,6 +349,14 @@ function makeBalconyEntry({ group, part: back }, exteriorParent, skySeed, cloudF
   let outside;
   let river;
   let active = false;
+  function prepareRiver() {
+    if (!river) {
+      const vista = { width, y: balconyEye.y + .15, glassZ: balconyEye.z - width / 1.59 };
+      river = createRiverView(exteriorParent, balconyEye, vista, skySeed, cloudField, balcony);
+      if (outside) river.setLook(outside);
+    }
+    return river;
+  }
   function setConditions(look, animateDoor) {
     outside = look;
     glass.color.copy(nightGlass).lerp(dayGlass, look.interiorDaylight);
@@ -371,11 +379,7 @@ function makeBalconyEntry({ group, part: back }, exteriorParent, skySeed, cloudF
     if (open) frustum.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const show = open && (seatedOutside || frustum.intersectsBox(opening));
     active = open && (show || outside?.weather === 'storm');
-    if (active && !river) {
-      const vista = { width, y: balconyEye.y + .15, glassZ: balconyEye.z - width / 1.59 };
-      river = createRiverView(exteriorParent, balconyEye, vista, skySeed, cloudField, balcony);
-      if (outside) river.setLook(outside);
-    }
+    if (active) prepareRiver();
     river?.setVisible(show);
     return show;
   }
@@ -388,7 +392,7 @@ function makeBalconyEntry({ group, part: back }, exteriorParent, skySeed, cloudF
     }
     return { doorMoved, strike: active ? river.animate(now, step, skySeconds, transmission) : null };
   }
-  return { frame, blind, entranceHit, seatVisible, windowLight, setConditions, updateView, animate, get active() { return active; } };
+  return { frame, blind, entranceHit, seatVisible, windowLight, setConditions, prepareRiver, updateView, animate, get active() { return active; } };
 }
 
 function frameArt(wallPart, x, y, width, height, texture, hasFrame = true) {
@@ -599,7 +603,7 @@ export function createMyRoom(world, skySeed, cloudField) {
     tabletopModels: [accessories],
     balconyView: { x: balconyEye.x + .38, y: balconyEye.y + .20, z: balconyEye.z - .24 },
     entranceHit: entry.entranceHit, seatVisible: entry.seatVisible,
-    windowLight: entry.windowLight, setConditions: entry.setConditions,
+    windowLight: entry.windowLight, setConditions: entry.setConditions, prepareRiver: entry.prepareRiver,
     setLampAppearance(appearance) {
       const { strength, glowStrength, glowScale } = appearance;
       const lampOutput = strength ** .82;

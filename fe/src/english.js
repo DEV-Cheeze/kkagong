@@ -84,6 +84,7 @@ export const english = {
   "나를 위한 시간,": "Time for myself,",
   "카페 공간을 만드는 중이에요": "Setting up the café…",
   "첫 화면을 그리는 중이에요": "Drawing the café…",
+  "주변을 둘러볼 준비를 하고 있어요": "Getting the nearby views ready…",
   "카페가 준비됐어요": "The café is ready.",
   "건너뛰기": "Skip",
   "이전": "Back",

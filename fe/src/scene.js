@@ -14,6 +14,7 @@ import { createCheerNote, findCheerNoteSpot } from './props/cheer-note-stack.js'
 import { createTableDrinkPool, createTableSetting, tabletopOccupiedSpace } from './seat-props.js';
 import { createCafeBarista } from './cafe-barista.js';
 import { fullCupMs, remainingCoffee } from './coffee-state.js';
+import { coffeeMenu, validCoffee } from './coffee-menu.js';
 import { createMyRoom } from './my-room.js';
 import { riverFrameMs } from './river-view.js';
 import { cafeSunFeather, projectWindowLight } from './window-sunlight.js';
@@ -385,6 +386,7 @@ class CafeScene {
 
   setView(view) {
     if (this.view === view) return;
+    this.preparingInitialView?.abort();
     this.view = view;
     this.keys.clear();
     this.canvas.classList.remove('is-seat', 'is-blind', 'is-raising-blind');
@@ -407,6 +409,7 @@ class CafeScene {
       .then(street => {
         this.street = street;
         street.setLook(this.cafeConditions);
+        this.renderer.prepareStreet?.(street.root);
         this.invalidate();
         return street;
       })
@@ -417,14 +420,113 @@ class CafeScene {
     return this.streetLoading;
   }
 
+  async prepareInitialView(onWarmProgress = () => {}) {
+    const preparation = new AbortController();
+    const { signal } = preparation;
+    this.preparingInitialView = preparation;
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    clearTimeout(this.roomAnimationTimer);
+    this.roomAnimationTimer = 0;
+    try {
+      const firstCafeView = this.space === 'cafe' && this.view === 'first';
+      if (firstCafeView) {
+        this.layoutFirst();
+        this.map.updateView(true, this.yaw, this.zoom);
+        const exteriorVisible = this.seesStorefront();
+        if (exteriorVisible) await this.streetLoading;
+        if (signal.aborted) return;
+        this.street?.setVisible(exteriorVisible);
+        this.drawVisitors();
+        if (this.renderer.prepareOpeningFrame) {
+          await Promise.all([
+            this.streetLoading?.then(() => this.street?.pendingInitialBake()),
+            this.renderer.prepareOpeningFrame(this.world, this.first, this.street?.root, signal)
+          ]);
+        }
+      }
+      if (signal.aborted) return;
+      this.frame(performance.now());
+      onWarmProgress(0);
+      let nearby = 0;
+      let drinks = 0;
+      let myRoom = 0;
+      const report = () => onWarmProgress(.48 * nearby + .32 * drinks + .20 * myRoom);
+      const opening = firstCafeView && this.street && this.renderer.prepareInitialFrame
+        ? this.renderer.prepareInitialFrame(this.world, this.first, this.street.root, signal, progress => {
+          nearby = progress;
+          report();
+        })
+        : this.renderer.waitForFrame?.(signal);
+      await Promise.all([
+        Promise.resolve(opening).then(() => { nearby = 1; report(); }),
+        this.prepareCoffeeCatalog(signal, progress => { drinks = progress; report(); }).then(() => { drinks = 1; report(); }),
+        this.prepareMyRoom(signal, progress => { myRoom = progress; report(); })
+      ]);
+      this.initialViewReady = !signal.aborted;
+    } catch (failure) {
+      preparation.abort();
+      throw failure;
+    } finally {
+      this.preparingInitialView = null;
+      this.lastTime = performance.now();
+      if (signal.aborted) this.invalidate();
+      else {
+        // The opening frame is already on the canvas. Leave the next draw
+        // available for input before resuming the scene's idle updates.
+        this.roomAnimationTimer = setTimeout(() => {
+          this.roomAnimationTimer = 0;
+          this.invalidate();
+        }, ROOM_ANIMATION_MS);
+      }
+    }
+  }
+
+  buildMyRoom() {
+    if (this.myRoom) return;
+    this.myRoom = createMyRoom(this.world, this.skySeed, this.cloudField);
+    this.myRoomBounds = roomBounds(this.myRoom.root);
+    this.myRoomPicks = seatPicks(this.myRoom.seats, 1.05);
+    this.myRoom.root.visible = false;
+  }
+
+  async prepareMyRoom(signal, onProgress = () => {}) {
+    if (!this.renderer.prepareMyRoom) {
+      onProgress(1);
+      return;
+    }
+    const yieldToBrowser = () => globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+    await yieldToBrowser();
+    if (signal.aborted) return;
+    this.buildMyRoom();
+    if (this.space === 'cafe') this.myRoom.setConditions(this.conditions, false);
+    onProgress(.18);
+    await yieldToBrowser();
+    if (signal.aborted) return;
+    const river = this.myRoom.prepareRiver();
+    await yieldToBrowser();
+    if (signal.aborted) return;
+    river.prepareShadows();
+    onProgress(.36);
+    const camera = this.first.clone();
+    const { x, y, z } = this.myRoom.balconyView;
+    camera.position.set(x, y, z);
+    camera.rotation.set(-.14, 0, 0, 'YXZ');
+    camera.far = 570;
+    camera.zoom = THREE.MathUtils.clamp(this.aspect / 1.36, .53, .80);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    await this.renderer.prepareMyRoom(this.world, this.ortho, camera, this.cafe, this.myRoom.root, river.surface,
+      signal, progress => onProgress(.36 + .64 * progress));
+  }
+
   setSpace(space, cafeSeat = defaultSeatId) {
     if (space === this.space || (space !== 'cafe' && space !== 'my-room')) return;
+    this.preparingInitialView?.abort();
+    this.coffeePreparation?.controller.abort();
+    this.coffeePreparation = null;
     const solo = space === 'my-room';
-    if (solo && !this.myRoom) {
-      this.myRoom = createMyRoom(this.world, this.skySeed, this.cloudField);
-      this.myRoomBounds = roomBounds(this.myRoom.root);
-      this.myRoomPicks = seatPicks(this.myRoom.seats, 1.05);
-    }
+    if (solo) this.buildMyRoom();
     this.space = space;
     this.cafe.visible = !solo;
     if (solo) {
@@ -447,6 +549,7 @@ class CafeScene {
     this.updateTableSetting();
     this.conditionsChanged = true;
     this.invalidate();
+    this.prepareRoomCoffee();
   }
 
   setConditions(look) {
@@ -588,6 +691,7 @@ class CafeScene {
 
   lookOutside() {
     if (this.view !== 'first') return;
+    this.preparingInitialView?.abort();
     this.firstAtEntry = this.space === 'my-room';
     const { x, z } = this.selection;
     this.firstYaw = this.firstAtEntry ? .10 : Math.atan2(-.36 - x, z - 23.5);
@@ -678,6 +782,52 @@ class CafeScene {
     this.updateTableSetting();
     this.invalidate();
     return true;
+  }
+
+  async prepareCoffeeCatalog(signal, onProgress) {
+    if (!this.renderer.prepareCoffee) return;
+    const camera = this.view === 'first' ? this.first : this.ortho;
+    const cafe = this.space === 'cafe';
+    const buildModels = Object.keys(coffeeMenu).flatMap(choice => [
+      () => this.tableCups.prepare(choice),
+      ...(cafe ? [() => this.barista.prepareDrink(choice)] : [])
+    ]);
+    try {
+      await this.renderer.prepareCoffee(this.world, camera, buildModels, signal, onProgress);
+    } catch (failure) {
+      console.warn(failure);
+    }
+  }
+
+  prepareRoomCoffee() {
+    this.coffeeCatalogPreparation?.abort();
+    if (!this.initialViewReady || !this.renderer.prepareCoffee) return;
+    const preparation = new AbortController();
+    this.coffeeCatalogPreparation = preparation;
+    this.prepareCoffeeCatalog(preparation.signal).then(() => {
+      if (this.coffeeCatalogPreparation === preparation) this.coffeeCatalogPreparation = null;
+    });
+  }
+
+  prepareCoffee(choice) {
+    if (!validCoffee(choice) || !this.renderer.prepareCoffee || this.preparingInitialView ||
+        this.renderer.context?.isContextLost?.()) return Promise.resolve();
+    const { view, space } = this;
+    const pending = this.coffeePreparation;
+    if (pending?.choice === choice && pending.view === view && pending.space === space) return pending.work;
+    pending?.controller.abort();
+    const controller = new AbortController();
+    const camera = view === 'first' ? this.first : this.ortho;
+    const work = this.renderer.prepareCoffee(this.world, camera, [
+      () => this.tableSetting.drink.prepare(choice),
+      ...(space === 'cafe' ? [() => this.barista.prepareDrink(choice)] : [])
+    ], controller.signal);
+    this.coffeePreparation = { choice, view, space, controller, work };
+    const clear = () => {
+      if (this.coffeePreparation?.work === work) this.coffeePreparation = null;
+    };
+    work.then(clear, clear);
+    return work;
   }
 
   stirDrink() {
@@ -1110,6 +1260,16 @@ class CafeScene {
     this.renderer.context?.canvas.addEventListener('webglcontextrestored', () => {
       this.renderer.shadowMap.needsUpdate = true;
       this.invalidate();
+      this.prepareRoomCoffee();
+    });
+    this.renderer.context?.canvas.addEventListener('webglcontextlost', () => {
+      this.preparingInitialView?.abort();
+      this.coffeeCatalogPreparation?.abort();
+      this.coffeePreparation?.controller.abort();
+      this.coffeePreparation = null;
+      cancelAnimationFrame(this.raf);
+      clearTimeout(this.roomAnimationTimer);
+      this.raf = this.roomAnimationTimer = 0;
     });
   }
 
@@ -1305,6 +1465,13 @@ class CafeScene {
 
   frame(now) {
     this.raf = 0;
+    if (this.renderer.context?.isContextLost?.()) return;
+    const throttleGpu = !this.preparingInitialView && !this.renderingSuspended;
+    // Keep recent input in the browser until the GPU has room for another complete frame.
+    if (throttleGpu && this.renderer.canSubmitFrame?.() === false) {
+      this.invalidate();
+      return;
+    }
     if (this.resizePending) {
       // Resizing clears the canvas, so draw the new frame before returning to the browser.
       this.resizePending = false;
@@ -1428,6 +1595,8 @@ class CafeScene {
       this.markerPoint.set(x, cafe ? 1.90 : height + 1.31, z).project(this.ortho);
       this.onMarker(this.seated ? { x: this.markerPoint.x, y: this.markerPoint.y } : null);
     }
+    if (throttleGpu) this.renderer.markSubmittedFrame?.();
+    if (this.preparingInitialView) return;
     if (!settled || this.keys.size || fadingCafeLamps || (canAnimate && (advanceStreet || this.drinkTurn))) this.invalidate();
     else if (canAnimate && riverVisible) this.raf = requestAnimationFrame(this.riverFrame);
     else if (!document.hidden) {
@@ -1452,6 +1621,7 @@ class CafeScene {
     if (this.renderingSuspended === suspended) return;
     this.renderingSuspended = suspended;
     if (suspended) {
+      this.preparingInitialView?.abort();
       cancelAnimationFrame(this.raf);
       this.raf = 0;
       clearTimeout(this.roomAnimationTimer);
@@ -1464,7 +1634,7 @@ class CafeScene {
   }
 
   invalidate() {
-    if (this.renderingSuspended) return;
+    if (this.renderingSuspended || this.preparingInitialView || this.renderer.context?.isContextLost?.()) return;
     if (this.roomAnimationTimer) {
       clearTimeout(this.roomAnimationTimer);
       this.roomAnimationTimer = 0;
