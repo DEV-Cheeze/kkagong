@@ -131,6 +131,7 @@ let selfPresence;
 let nameplateTimer;
 let focusSessionActive = false;
 let joinedAt = 0;
+let connectionToastPending = false;
 let checkingSeat = false;
 let view = 'iso';
 let viewBeforeReport;
@@ -430,9 +431,14 @@ presence = attachCafePresence({
   onGuestPending: guestNotebook.reconnecting,
   onError: reportError,
   onNotice(type, details) {
-    if (type === 'connected' && !joinedAt) joinedAt = Date.now();
-    if (type === 'disconnected') setText(roomOnline, '연결 끊김');
-    if (type === 'outage') setText(roomOnline, '서버 장애');
+    if (type === 'connected') {
+      joinedAt ||= Date.now();
+      connectionToastPending = stage.inert;
+      if (connectionToastPending) return;
+    } else if (type === 'disconnected' || type === 'outage') {
+      connectionToastPending = false;
+      setText(roomOnline, type === 'disconnected' ? '연결 끊김' : '서버 장애');
+    }
     notices.receive(type, details);
   }
 });
@@ -1346,6 +1352,7 @@ refreshFocusAudio = attachFocusTimer({
 get('retry-connection').addEventListener('click', () => location.reload());
 
 function revealStage() {
+  connectionToastPending = false;
   entryLoading.dismiss();
   stage.inert = false;
 }
@@ -1441,6 +1448,10 @@ if (guestError) {
   updateRoomControls();
   await entryLoading.finish('카페가 준비됐어요');
   await entryLoading.showStage(stage);
+  if (connectionToastPending) {
+    connectionToastPending = false;
+    if (stomp.connected) notices.receive('connected');
+  }
   const needsLink = socialResult?.status === 'LINK_REQUIRED' || socialResult?.status === 'SIGNUP_REQUIRED';
   if (needsLink && openSocialLink(socialResult.provider)) {
     socialLinkDialog.addEventListener('close', beginVisit, { once: true });
