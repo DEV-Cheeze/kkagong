@@ -14,7 +14,7 @@ import { cafeCounterShadowShader, counterReflectLevel } from './counter-lighting
 import { glassFootLighting, glassLampProfiles, glassLightLevels, glassReflectionShader, glassSunResponse } from './glass-lighting.js';
 import { tabletopShadowLimit, tabletopShadowShader } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
-import { counterFinishAlpha, counterReflectionLayer, counterReflectionShader, createCounterMirror } from './counter-mirror.js';
+import { counterFinishAlpha, counterReflectionLayer, counterReflectionShader, counterWoodAlpha, createCounterMirror } from './counter-mirror.js';
 import { cloudInk, inkStyle, propContourStyle, rearOpeningInk, riverInkBand, streetInkBand } from './pixel-style.js';
 import { activeCafeLampMask, cafeContactShadowStrength, cafeLampLightShader, cafeLightVolume, createCafeLampTextures,
   defaultCafeLampAppearance, lampBounce, lampGain, lampHighlights, lampOcclusionShader, lightningBounce, roomExposure, trackLightColor, worldLampBounds } from './cafe-lighting.js';
@@ -132,8 +132,10 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   const marksModels = material.userData.outlineSlots && material.depthWrite && !material.transparent;
   const ceramicShadow = material.userData.ceramicShadow;
   const guestMarker = 'vec4(1.0, 0.0, 0.0, 0.0)';
+  const counterWood = material.userData.counterWood;
   const surfaceAlpha = uninked ? uninkedSurfaceAlpha.toFixed(3)
     : material.userData.counterFinish ? counterFinishAlpha.toFixed(2)
+    : counterWood ? counterWoodAlpha.toFixed(3)
     : material.userData.rearOpeningWall ? rearOpeningWallAlpha.toFixed(3)
     : material.userData.streetLeaves ? '.54 + .38 * clamp(vMapUv.y, 0.0, 1.0)'
     : material.userData.streetSurface ? '.97'
@@ -141,7 +143,8 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
     : material.userData.propContour ? (material.userData.smoothLighting ? smoothPropContourAlpha : propContourAlpha).toFixed(3)
     : material.userData.smoothLighting ? smoothLightingAlpha.toFixed(3) : '1.0';
   // The ceramic gradient scales the encoded normal. Its direction still receives window light.
-  const surfaceNormal = ceramicShadow ? 'normal * (.5 * (1.0 - vCeramicShadow)) + .5' : 'normal * .5 + .5';
+  const surfaceNormal = ceramicShadow ? 'normal * (.5 * (1.0 - vCeramicShadow)) + .5'
+    : counterWood ? 'nonPerturbedNormal * .5 + .5' : 'normal * .5 + .5';
   // Nonzero red without normal alpha marks visible pixels of the selected guest.
   // Two full components distinguish cloud coverage from any encoded unit normal.
   const displayLight = material.userData.displayLight;
@@ -425,8 +428,8 @@ const fragmentShader = `
     return (cameraWorld * vec4(ray, -depth, 1.0)).xyz;
   }
 
-  vec3 applyRoomLighting(vec3 rgb, vec3 position, vec3 normal, out float inkExposure) {
-    rgb = reflectCounter(rgb, position);
+  vec3 applyRoomLighting(vec3 rgb, vec3 position, vec3 normal, float surface, bool counterWood, out float inkExposure) {
+    rgb = reflectCounter(rgb, position, surface);
     vec3 roomPoint = (position - roomOrigin) / roomSpan;
     if (any(lessThan(roomPoint, vec3(0.0))) || any(greaterThan(roomPoint, vec3(1.0)))) {
       inkExposure = 1.0;
@@ -440,10 +443,13 @@ const fragmentShader = `
     float albedo = .34 + .66 * max(rgb.r, max(rgb.g, rgb.b));
     vec4 reflectedLamp = vec4(0.0);
     vec4 flux = vec4(0.0);
-    vec3 specular;
+    vec3 woodSpecular = vec3(0.0);
     if (lampStrength > 0.0) {
-      flux = sampleCafeLampLight(position, normal, true, reflectedLamp, vec3(0.0), specular) * lampStrength;
+      vec3 woodView = counterWood
+        ? (perspective ? normalize(cameraWorld[3].xyz - position) : cameraWorld[2].xyz) : vec3(0.0);
+      flux = sampleCafeLampLight(position, normal, true, reflectedLamp, woodView, woodSpecular) * lampStrength;
       reflectedLamp *= lampStrength;
+      woodSpecular *= lampStrength;
     }
     float intensity = flux.a;
     float excess = max(0.0, intensity - ${lampHighlights.knee});
@@ -456,7 +462,8 @@ const fragmentShader = `
     float bounce = flash * mix(${lightningBounce.minimum}, 1.0, roomPoint.z * roomPoint.z);
     inkExposure = .12 + .88 * exposure;
     return (rgb * interiorGrade + albedo * insideFill) * exposure
-      + albedo * (directLight + reflectedLamp.rgb * ${lampBounce.color} + lightningTint * bounce);
+      + albedo * (directLight + reflectedLamp.rgb * ${lampBounce.color} + lightningTint * bounce)
+      + woodSpecular / (1.0 + 3.0 * max(woodSpecular.r, max(woodSpecular.g, woodSpecular.b)));
   }
 
   ${streetLightEffectsShader}
@@ -535,6 +542,7 @@ const fragmentShader = `
       float down = worldDepth(vUv - vec2(0.0, texel.y));
       float up = worldDepth(vUv + vec2(0.0, texel.y));
       bool fixedExposure = abs(surface.a - .625) < .006;
+      bool counterWood = abs(surface.a - ${counterWoodAlpha}) < .003 || abs(surface.a - ${counterFinishAlpha}) < .006;
       bool tabletopPaper = tabletopPaperPixel(surface.a);
       bool propContour = propContourPixel(surface.a);
       float inkExposure = 1.0;
@@ -555,7 +563,7 @@ const fragmentShader = `
         rgb += (.25 + .75 * baseColor) * (sky * vec3(${displayDaylightTint.map(channel => channel.toFixed(2)).join(', ')})
           + lamp * (.14 + .19 * max(0.0, normal.y)));
       } else {
-        rgb = applyRoomLighting(rgb, position, normal, inkExposure);
+        rgb = applyRoomLighting(rgb, position, normal, surface.a, counterWood, inkExposure);
       }
       bool exterior = hasStreet && position.z >= ${streetInkBand.frontZ.toFixed(2)};
       bool uninked = uninkedDepth || (!exterior && abs(surface.a - ${uninkedSurfaceAlpha}) < .003);
@@ -565,7 +573,8 @@ const fragmentShader = `
       float bend = max(left + right, up + down) - 2.0 * center;
       bool street = perspective && hasStreet && position.z >= ${streetInkBand.frontZ.toFixed(2)}
         && position.y >= ${streetInkBand.bottom} && position.y <= ${streetInkBand.top};
-      if (street || (position.y >= riverLevel - ${riverInkBand.below} && position.y <= riverLevel + ${riverInkBand.above})) {
+      if (street || (perspective && counterWood)
+          || (position.y >= riverLevel - ${riverInkBand.below} && position.y <= riverLevel + ${riverInkBand.above})) {
         bend = (2.0 / center - min(1.0 / left + 1.0 / right, 1.0 / up + 1.0 / down)) * center * center;
       }
       float threshold = (propContour ? ${propContourStyle.start} : edgeStart) + (perspective ? center * .0028 : 0.0);
@@ -1495,18 +1504,6 @@ export class WebGLPixelRenderer {
     }
     scene.updateMatrixWorld();
     camera.updateMatrixWorld();
-    this.uniforms.hasCounterMirror.value = false;
-    if (cafeCounterShadows) {
-      this.uniforms.cafeCounterShadow.value = cafeCounterShadows.texture;
-      if (!this.counterMirror) {
-        this.counterMirror = createCounterMirror();
-        this.counterMirror.resize(this.target.width, this.target.height);
-        this.uniforms.counterMirrorMap.value = this.counterMirror.texture;
-        this.uniforms.counterMirrorProjection.value = this.counterMirror.projection;
-        this.uniforms.counterMirrorTexel.value = this.counterMirror.texel;
-      }
-      this.uniforms.hasCounterMirror.value = this.counterMirror.update(this.renderer, scene, camera, staticDraws);
-    }
     if (streetSunlight) {
       for (const [name, uniform] of Object.entries(streetSunlight.uniforms)) this.uniforms[name].value = uniform.value;
     } else {
@@ -1515,10 +1512,25 @@ export class WebGLPixelRenderer {
     this.uniforms.riverLevel.value = water?.riverMirror.level ?? 1e6;
     updateStreetGlass(this.streetGlassUniforms, streetOptics?.exterior);
     this.streetLightEffects.update(streetOptics, camera);
-    this.streetReflection.update(this.renderer, scene, camera, streetOptics);
-    this.renderer.setRenderTarget(this.target);
-    this.cupRefraction.begin(camera, refractiveMeshes);
+    // Reflection and scene passes share the world transforms prepared above.
+    const updateMatrices = scene.matrixWorldAutoUpdate;
+    scene.matrixWorldAutoUpdate = false;
     try {
+      this.uniforms.hasCounterMirror.value = false;
+      if (cafeCounterShadows) {
+        this.uniforms.cafeCounterShadow.value = cafeCounterShadows.texture;
+        if (!this.counterMirror) {
+          this.counterMirror = createCounterMirror();
+          this.counterMirror.resize(this.target.width, this.target.height);
+          this.uniforms.counterMirrorMap.value = this.counterMirror.texture;
+          this.uniforms.counterMirrorProjection.value = this.counterMirror.projection;
+          this.uniforms.counterMirrorTexel.value = this.counterMirror.texel;
+        }
+        this.uniforms.hasCounterMirror.value = this.counterMirror.update(this.renderer, scene, camera, staticDraws);
+      }
+      this.streetReflection.update(this.renderer, scene, camera, streetOptics);
+      this.renderer.setRenderTarget(this.target);
+      this.cupRefraction.begin(camera, refractiveMeshes);
       if (water) {
         const riverMirror = this.getRiverMirror();
         const fallback = water.riverMirror.fallback.filter(object => object.visible);
@@ -1536,6 +1548,7 @@ export class WebGLPixelRenderer {
         this.drawScene(scene, camera, staticDraws);
       }
     } finally {
+      scene.matrixWorldAutoUpdate = updateMatrices;
       this.cupRefraction.end();
     }
     const shadow = this.shadowMap.enabled ? this.sunShadow : null;

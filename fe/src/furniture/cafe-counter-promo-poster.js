@@ -176,4 +176,5 @@ export function buildCafeCounterPromoPoster(parent, { copy, tone, seed }) {
   const print = plane(frame, paperFinish, 0, (height + paperBottom) / 2,
     thickness / 2 + .0018, width, height - paperBottom, false);
   print.name = 'cafe-counter-promo-print';
+  print.receiveShadow = true;
 }
