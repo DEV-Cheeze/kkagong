@@ -26,7 +26,7 @@ const counterAisleFixtures = {
 };
 
 export const cafeTableCenters = {
-  window: [-2.95, 2.9],
+  window: [-2.95, 3.06],
   wall: [-2.96, -.72],
   counter: [-3.42, -2.74],
   long: [2.99, -2.21],
