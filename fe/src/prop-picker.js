@@ -42,6 +42,7 @@ export function attachPropPicker({ current, onApply, onPreview }) {
   let drawingThumbnail = false;
   let preparingProp;
   let applying;
+  let clearPlacementFeedback;
 
   for (const id of colors.keys()) {
     const swatch = document.createElement('button');
@@ -110,6 +111,7 @@ export function attachPropPicker({ current, onApply, onPreview }) {
   }
 
   function paintSelection() {
+    clearPlacementFeedback = undefined;
     feedback.textContent = '';
     paintCurrent();
     const hasModel = selectedProp !== 'none';
@@ -131,10 +133,18 @@ export function attachPropPicker({ current, onApply, onPreview }) {
   }
 
   function showPlacementFeedback(message) {
-    if (!visible) return false;
+    if (!visible) return;
     paintCurrent();
     setText(feedback, message);
-    return true;
+    const clear = () => {
+      if (clearPlacementFeedback !== clear) return;
+      clearPlacementFeedback = undefined;
+      if (!visible) return;
+      paintCurrent();
+      setText(feedback, '');
+    };
+    clearPlacementFeedback = clear;
+    return clear;
   }
 
   async function applySelection() {

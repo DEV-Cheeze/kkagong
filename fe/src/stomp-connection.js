@@ -72,7 +72,7 @@ export function createStompConnection(emit) {
         } else if (command === 'MESSAGE') {
           let body;
           try { body = JSON.parse(frame.slice(separator.index + separator[0].length)); } catch { continue; }
-          emit({ type: 'message', id: headers.get('subscription'), body });
+          emit({ type: 'message', id: headers.get('subscription'), body, receivedAt: lastReceived });
         } else if (command === 'ERROR') {
           connection.close();
         }

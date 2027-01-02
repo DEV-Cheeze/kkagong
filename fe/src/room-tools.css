@@ -14,8 +14,8 @@
   pointer-events: none;
 }
 
+.stage { --camera-edge: max(16px, env(safe-area-inset-left)); }
 .camera-tools {
-  --camera-edge: max(16px, env(safe-area-inset-left));
   position: absolute; z-index: 12; top: var(--panel-margin); left: var(--camera-edge);
   display: grid; gap: 13px;
 }
@@ -374,7 +374,7 @@
   .notice-toasts { right: max(11px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 @media (max-width: 560px) {
-  .camera-tools { --camera-edge: max(11px, env(safe-area-inset-left)); }
+  .stage { --camera-edge: max(11px, env(safe-area-inset-left)); }
   .notice-toasts { bottom: calc(max(9px, env(safe-area-inset-bottom)) + 108px); width: min(270px, calc(100vw - 24px)); }
 }
 @media (max-height: 390px) {

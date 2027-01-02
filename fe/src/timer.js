@@ -124,6 +124,7 @@ export function attachTimer({ onActivity, announce, stomp, onError, firstVisit =
     progress: get('timer-progress'),
     dockMeter: get('dock-meter'),
     statuses: ['timer-status', 'dock-status', 'focus-screen-state'].map(get),
+    notebook: get('timer-notebook'),
     phaseLabels: ['timer-mode', 'dock-mode', 'focus-screen-mode'].map(get),
     dockStart: get('dock-start'),
     focusScreen: get('timer-focus-screen'),
@@ -389,6 +390,7 @@ export function attachTimer({ onActivity, announce, stomp, onError, firstVisit =
     for (const label of nodes.phaseLabels) setText(label, phase.label);
     const status = running ? '진행 중' : paused ? '일시 정지' : '대기';
     for (const label of nodes.statuses) setText(label, status);
+    nodes.notebook.toggleAttribute('data-timer-running', running);
     const startLabel = paused ? '계속' : '시작';
     for (const label of nodes.startLabels) setText(label, startLabel);
     if (intro) dock.removeAttribute('data-start-reveal');

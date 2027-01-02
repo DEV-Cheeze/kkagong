@@ -302,6 +302,7 @@ export function attachRoomNotices({ onOpen, isGuest }) {
       await Promise.allSettled(notice.getAnimations().map(animation => animation.finished));
       notice.remove();
     }
+    return closeToast;
   }
 
   function receive(type, details) {
@@ -357,7 +358,7 @@ export function attachRoomNotices({ onOpen, isGuest }) {
   paint();
   return {
     receive, isOpen, close, refresh,
-    warn(message) { toast({ type: 'problem', message }); },
+    warn(message) { return toast({ type: 'problem', message }); },
     warnSeat(name) {
       toast({ type: 'occupied', message: t('{name}에는 이미 다른 손님이 앉아 있어요.', { name: seatLabel(name) }) });
     }

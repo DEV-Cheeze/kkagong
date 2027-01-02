@@ -31,6 +31,7 @@ const HOME_YAW = .69;
 const HOME_ELEVATION = .615;
 const ROOM_ANIMATION_MS = 42;
 const DRINK_TURN_MS = 1120;
+const BARISTA_RESUME_DELAY_MS = 180;
 const indoorNight = new THREE.Color('#0c111b');
 const indoorDay = new THREE.Color('#dfd2b9');
 const ASSETS = './assets/';
@@ -885,23 +886,33 @@ class CafeScene {
   }
 
   requestBarista(interaction) {
-    if (this.space !== 'cafe') return;
-    this.barista.request(interaction);
-    this.invalidate();
+    if (this.space !== 'cafe' && !interaction.orderId) return;
+    const receivedAt = interaction.receivedAt ?? Date.now();
+    const brief = document.hidden || receivedAt < (this.baristaResumedAt ?? 0);
+    this.barista.request({ ...interaction, receivedAt, brief });
+    if (!document.hidden) this.invalidate();
+  }
+
+  setBaristaBackgrounded(hidden) {
+    if (hidden) this.barista.pauseGuestInteractions();
+    else this.baristaResumedAt = Date.now();
   }
 
   updateBarista(now, camera, tilt, motion) {
     const { loadOven: { door }, fridge: { doors: [left, right] }, iceMaker: { hatch } } = this.map.baristaStation;
     const rotations = [door.rotation.x, left.rotation.y, right.rotation.y, hatch.rotation.x];
-    const next = this.barista.update(now, camera, tilt, motion, this.canBaristaRespond());
+    // Let room events posted by the socket worker catch up before speaking on return.
+    const resumeDelay = (this.baristaResumedAt ?? 0) + BARISTA_RESUME_DELAY_MS - Date.now();
+    const next = this.barista.update(now, camera, tilt, motion, resumeDelay <= 0 && this.canBaristaRespond());
     // Rebuild the renderer's shadow map when an appliance door changes position.
     if (door.rotation.x !== rotations[0] || left.rotation.y !== rotations[1]
       || right.rotation.y !== rotations[2] || hatch.rotation.x !== rotations[3]) {
       this.renderer.shadowMap.needsUpdate = true;
     }
     const speech = this.barista.speech;
-    this.onBaristaSpeech(speech, speech ? this.barista.speechPosition(this.baristaPin).project(camera) : null);
-    return next;
+    const point = speech && this.space === 'cafe' ? this.barista.speechPosition(this.baristaPin).project(camera) : null;
+    this.onBaristaSpeech(speech, point);
+    return resumeDelay > 0 ? Math.min(next, now + resumeDelay) : next;
   }
 
   setVisitors(members, serverTime) {
@@ -1583,6 +1594,7 @@ class CafeScene {
     this.player.visible = this.seated && !isFirst;
     let animatedRoom = false;
     let baristaAt = Infinity;
+    const updateBarista = cafe || this.barista.servingLocalOrder;
     let coffee;
     if (isFirst) {
       this.onSpaceGap(null);
@@ -1596,7 +1608,7 @@ class CafeScene {
         animatedRoom = active;
       }
       coffee = this.updateCoffee(this.first, time, canAnimate, cafe, stir);
-      if (cafe) baristaAt = this.updateBarista(now, this.first, 0, canAnimate);
+      if (updateBarista) baristaAt = this.updateBarista(now, this.first, 0, canAnimate);
       const { outlined, modelOutline } = this.projectMarkers(this.first);
       this.renderer.render(this.world, this.first, outlined, modelOutline);
     } else {
@@ -1607,7 +1619,7 @@ class CafeScene {
         lightAvatarFromDisplays(this.player.material.userData.displayLight.value, this.player, this.selection, displayLights);
       }
       this.layoutIso();
-      if (cafe) baristaAt = this.updateBarista(now, this.ortho, -.30 * this.elevation, canAnimate);
+      if (updateBarista) baristaAt = this.updateBarista(now, this.ortho, -.30 * this.elevation, canAnimate);
       if (cafe && this.menuBoardGuide) this.menuBoardGuide(this.projectMenuBoardBounds());
       if (!cafe) {
         const { active, doorMoved } = this.myRoom.animate(time, this.ortho, 0, skySeconds, transmission);

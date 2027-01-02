@@ -119,9 +119,11 @@ export function createCafeBarista(parent, stations, sheet) {
   let recipe;
   let iced = false;
   const drinks = new Map();
-  const interactions = new Map();
+  let pendingInteraction;
   let entryWelcome;
+  let localOrder;
   let activeOrder;
+  let orderGauge;
   let speech;
   const remainingTasks = [];
   let lastIdleTask;
@@ -169,8 +171,67 @@ export function createCafeBarista(parent, stations, sheet) {
     }
   }
 
-  function startCoffee(now, animate) {
-    begin(beans.needsRefill ? 'scoopBeans' : 'grind', now, animate);
+  function firstCoffeeTask() {
+    return beans.needsRefill ? 'scoopBeans' : 'grind';
+  }
+
+  function nextCoffeeTask(name, animate) {
+    const pourTask = iced && animate ? 'stageIceDrink' : 'brew';
+    if (Object.hasOwn(nextBeanTask, name)) return nextBeanTask[name];
+    switch (name) {
+      case 'fetchMilk': return coffeeDetails(kind).coffee === 'latte' ? 'stageMilk' : pourTask;
+      case 'fetchAde':
+      case 'machine': return pourTask;
+      case 'stageMilk': return firstCoffeeTask();
+      case 'grind': return 'machine';
+      case 'stageIceDrink': return animate ? 'scoopIce' : 'brew';
+      case 'scoopIce': return animate ? 'loadIce' : 'brew';
+      case 'loadIce': return 'brew';
+    }
+  }
+
+  function measureOrder(first, animate) {
+    const timings = new Map();
+    let { x, z } = sprite.position;
+    let total = 0;
+    for (let name = first; name; name = nextCoffeeTask(name, animate)) {
+      const station = stations[name];
+      const walk = animate ? walkRoute(x, z, station, stations.storagePath).distance / walkSpeed : 0;
+      const walkMs = walk > 40 ? walk : 0;
+      const workMs = name === 'brew' ? serveDrinkAt : taskDuration[name];
+      timings.set(name, { start: total, walkMs, workMs });
+      total += walkMs + workMs;
+      x = station.staffX;
+      z = station.staffZ;
+    }
+    return { timings, total, progress: 0 };
+  }
+
+  function updateOrderGauge(elapsed, walkProgress, iceFraction) {
+    const walking = activity.name === 'walk';
+    const timing = orderGauge.timings.get(walking ? activity.to : activity.name);
+    let phase;
+    if (timing) {
+      const { start, walkMs, workMs } = timing;
+      const spent = walking ? walkMs * walkProgress : walkMs + Math.min(elapsed, workMs);
+      orderGauge.progress = Math.max(orderGauge.progress, Math.min(.995, (start + spent) / orderGauge.total));
+      // The receipt can keep painting between 3D frames, up to the current step's boundary.
+      phase = {
+        level: Math.min(.995, (start + walkMs + (walking ? 0 : workMs)) / orderGauge.total),
+        until: walking ? activity.until : activity.since + workMs
+      };
+    }
+    localOrder.onProgress?.(orderGauge.progress, iceFraction, phase);
+  }
+
+  function startOrder(order, now, animate) {
+    activeOrder = order;
+    selectDrink(order.drink);
+    const { coffee } = coffeeDetails(order.drink);
+    const first = recipe ? (recipe === 'milk' ? 'fetchMilk' : 'fetchAde')
+      : coffee === 'americano' ? firstCoffeeTask() : 'brew';
+    orderGauge = order.orderId ? measureOrder(first, animate) : null;
+    begin(first, now, animate);
   }
 
   function resetOrder(now) {
@@ -178,50 +239,71 @@ export function createCafeBarista(parent, stations, sheet) {
       if (activity.name === 'grind') beans.finish('grind', now - activity.since);
       begin('idle', now, false);
       activeOrder = null;
+      orderGauge = null;
     }
     ingredients.reset();
     ice.reset();
   }
 
+  function clearGuestInteractions() {
+    pendingInteraction = null;
+    entryWelcome = null;
+    speech = null;
+    // A drink being prepared for this user survives changes of view or room.
+    if (!localOrder || activeOrder !== localOrder) resetOrder(performance.now());
+  }
+
   function advance(now, animate, canRespond) {
-    if (speech && now >= speech.until) speech = null;
-    if (activeOrder && !activeOrder.announced && interactions.has(activeOrder.guestKey)) resetOrder(now);
+    if (pendingInteraction && (Date.now() - pendingInteraction.receivedAt >= speechDuration
+      || pendingInteraction.isCurrent?.() === false)) pendingInteraction = null;
+    if (speech && (now >= speech.until || speech.isCurrent?.() === false
+      || (speech.brief && pendingInteraction))) speech = null;
+    if (activeOrder && (activeOrder.isCurrent?.() === false
+      || (!activeOrder.announced && pendingInteraction?.guestKey === activeOrder.guestKey))) resetOrder(now);
     if (activity.name === 'loadOven' || activity.name === 'unloadOven') {
       if (now < activity.until) return;
       oven.finish(activity.name, activity.until);
       begin('idle', now, animate);
     }
+    if (canRespond && localOrder && localOrder !== activeOrder) {
+      resetOrder(now);
+      if (entryWelcome) {
+        speech = { ...entryWelcome, until: now + speechDuration };
+        entryWelcome = null;
+      } else if (!speech?.entryWelcome) speech = null;
+      startOrder(localOrder, now, animate);
+      return;
+    }
     if (activity.name === 'brew' && activeOrder && now - activity.since >= serveDrinkAt && !activeOrder.announced) {
       if (!canRespond) return;
       activeOrder.announced = true;
+      if (activeOrder === localOrder) {
+        localOrder.onProgress?.(1, drink.iceCount ? 1 : 0);
+        localOrder = null;
+        orderGauge = null;
+      }
       speech = { ...activeOrder, type: 'order', until: now + speechDuration };
     }
     if (activeOrder?.announced && activity.name === 'brew' && now >= activity.until) activeOrder = null;
     const name = activity.name;
     if (Object.hasOwn(ingredientDurations, name)) {
       if (now >= activity.until) {
-        if (name === 'stageMilk') {
-          ingredients.stage('milk');
-          startCoffee(now, animate);
-        } else {
-          const next = iced && animate ? 'stageIceDrink' : 'brew';
-          begin(name === 'fetchMilk' && coffeeDetails(kind).coffee === 'latte' ? 'stageMilk' : next, now, animate);
-        }
+        if (name === 'stageMilk') ingredients.stage('milk');
+        begin(nextCoffeeTask(name, animate), now, animate);
       }
       return;
     }
     if (Object.hasOwn(nextBeanTask, name) || name === 'grind') {
       if (now >= activity.until) {
         beans.finish(name, now - activity.since);
-        begin(nextBeanTask[name] ?? 'machine', now, animate);
+        begin(nextCoffeeTask(name, animate), now, animate);
       }
       return;
     }
     if (Object.hasOwn(iceDurations, name)) {
       if (now >= activity.until) {
         if (name === 'stageIceDrink') ingredients.stage(recipe);
-        const next = !animate || name === 'loadIce' ? 'brew' : name === 'stageIceDrink' ? 'scoopIce' : 'loadIce';
-        begin(next, now, animate, activity.shot);
+        begin(nextCoffeeTask(name, animate), now, animate, activity.shot);
       }
       return;
     }
@@ -230,19 +312,14 @@ export function createCafeBarista(parent, stations, sheet) {
       if (!animate || now >= activity.until) begin(activity.to, now, false, activity.shot);
       return;
     }
-    if (canRespond && !activeOrder && !speech && (entryWelcome || interactions.size)) {
-      const interaction = entryWelcome ?? interactions.values().next().value;
+    if (canRespond && !activeOrder && !speech && (entryWelcome || pendingInteraction)) {
+      const interaction = entryWelcome ?? pendingInteraction;
       if (entryWelcome) entryWelcome = null;
-      else interactions.delete(interaction.guestKey);
+      else pendingInteraction = null;
       ingredients.reset();
       ice.reset();
-      if (interaction.type === 'order') {
-        activeOrder = interaction;
-        selectDrink(activeOrder.drink);
-        const { coffee } = coffeeDetails(activeOrder.drink);
-        if (recipe) begin(recipe === 'milk' ? 'fetchMilk' : 'fetchAde', now, animate);
-        else if (coffee === 'americano') startCoffee(now, animate);
-        else begin('brew', now, animate);
+      if (interaction.type === 'order' && !interaction.brief) {
+        startOrder(interaction, now, animate);
       } else {
         begin('idle', now, animate);
         speech = { ...interaction, until: now + speechDuration };
@@ -271,7 +348,7 @@ export function createCafeBarista(parent, stations, sheet) {
         ingredients.reset();
         ice.reset();
       }
-      if (activity.name === 'machine') begin(iced && animate ? 'stageIceDrink' : 'brew', now, animate, true);
+      if (activity.name === 'machine') begin(nextCoffeeTask(name, animate), now, animate, true);
       else if (activity.name === 'serveDessert' && animate) begin('offerDessert', now, true);
       else begin('idle', now, animate);
     }
@@ -283,20 +360,26 @@ export function createCafeBarista(parent, stations, sheet) {
     request(interaction) {
       if (interaction.guestKey == null || !interaction.nickname
         || (interaction.type === 'order' && !coffeeDetails(interaction.drink))) return;
+      if (interaction.orderId) {
+        localOrder = interaction;
+        return;
+      }
       if (interaction.entryWelcome) {
         entryWelcome = interaction;
         return;
       }
-      // Updating a pending request preserves the guest's place in line.
-      interactions.set(interaction.guestKey, interaction);
+      const latestAt = Math.max(pendingInteraction?.receivedAt ?? 0, speech?.receivedAt ?? 0, activeOrder?.receivedAt ?? 0);
+      if (Date.now() - interaction.receivedAt >= speechDuration || interaction.receivedAt < latestAt) return;
+      pendingInteraction = interaction;
     },
-    clearGuestInteractions() {
-      interactions.clear();
-      entryWelcome = null;
-      speech = null;
-      resetOrder(performance.now());
+    clearGuestInteractions,
+    pauseGuestInteractions() {
+      const latest = pendingInteraction;
+      clearGuestInteractions();
+      if (latest) pendingInteraction = { ...latest, brief: true };
     },
     get speech() { return speech; },
+    get servingLocalOrder() { return Boolean(localOrder || activeOrder?.orderId || speech?.orderId); },
     speechPosition(point) {
       return point.copy(sprite.position).addScaledVector(up, 1.99);
     },
@@ -354,7 +437,7 @@ export function createCafeBarista(parent, stations, sheet) {
       const cupHeight = drink?.pourHeight ?? (iced ? .151 : .106);
       const espressoFill = shot ? .21 * smoothstep(elapsed, 480, 1020) : 0;
       const fill = !motion ? 1 : recipe ? ingredientFill(recipe, elapsed, shot)
-        : espressoFill + (1 - espressoFill) * smoothstep(elapsed, 1200, pourEnd);
+        : espressoFill + (1 - espressoFill) * smoothstep(elapsed, pourStart, pourEnd);
       effects.update(activity, elapsed, motion, fraction, cupHeight, sprite.position.y, camera);
       oven.update(name, elapsed, now);
       beans.update(activity, elapsed, sprite.position, heading, motion);
@@ -379,18 +462,24 @@ export function createCafeBarista(parent, stations, sheet) {
         drink.model.position.z = .03 + .265 * pickup;
       }
       const loaded = ice.update(activity, elapsed, sprite.position, heading, fraction, motion, camera, drink);
+      const carryingPreparedDrink = walking && activity.from === 'loadIce' && activity.to === 'brew';
+      const iceCount = brewing || carryingPreparedDrink ? drink?.iceCount ?? 0 : loaded;
       if (drink?.model.visible) {
-        drink.setIceCount(brewing ? drink.iceCount : loaded);
+        drink.setIceCount(iceCount);
         drink.animate({ ms: brewing ? fullCupMs * fill : 0, since: now, until: 0 }, now, now, camera, motion);
+      }
+      if (localOrder && activeOrder === localOrder) {
+        updateOrderGauge(elapsed, fraction, iceCount / (drink.iceCount || 1));
       }
       if (speech && name === 'idle') return motion ? Math.min(speech.until, now + 90) : speech.until;
       if (name === 'idle') return motion ? Math.min(until, oven.readyAt) : Infinity;
       if (brewing && activeOrder && !activeOrder.announced) {
         const serveAt = since + serveDrinkAt;
         if (!canRespond && now >= serveAt) return Infinity;
-        if (!motion) return serveAt;
+        if (!motion) return localOrder ? Math.min(serveAt, now + 250) : serveAt;
       }
-      return motion ? Math.min(until, now + (walking ? 48 : 74)) : until;
+      return motion || orderGauge
+        ? Math.min(until, now + (motion ? (walking ? 48 : 74) : 250)) : until;
     }
   };
 }
