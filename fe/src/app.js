@@ -18,6 +18,7 @@ import { attachAnnouncementBoard } from './announcement-board.js';
 import { attachReports } from './reports.js';
 import { attachAdCarousel } from './ad-carousel.js';
 import { attachGuestNotebook } from './guest-notebook.js';
+import { createAvatarLabel } from './avatar-label.js';
 import { attachProfileNotebook } from './profile-notebook.js';
 import { attachButtonTooltips } from './button-tooltips.js';
 import { attachCafeTutorial } from './cafe-tutorial.js';
@@ -57,6 +58,7 @@ const stageStatus = get('stage-status');
 const canvas = get('cafe-canvas');
 const viewport = get('scene-viewport');
 const pin = get('seat-pin');
+const selfNameplate = createAvatarLabel(pin);
 const menuBoardButton = get('menu-board-order');
 const presenceLabels = get('presence-labels');
 const baristaBubble = get('barista-speech');
@@ -84,6 +86,7 @@ const seatHover = get('seat-hover');
 const note = get('session-note');
 const settingsPanel = get('settings-panel');
 const settingsToggle = get('settings-toggle');
+const nameplatesToggle = get('toggle-nameplates');
 const socialLinkButton = get('open-social-link');
 const socialLinkStatus = get('settings-social-link-status');
 const socialLinkValue = get('settings-social-link-value');
@@ -122,6 +125,8 @@ let presence;
 let refreshFocusAudio;
 let activity = 'idle';
 let activityEnd = 0;
+let selfPresence;
+let nameplateTimer;
 let focusSessionActive = false;
 let joinedAt = 0;
 let checkingSeat = false;
@@ -156,6 +161,7 @@ const session = {
   seat: previousBenchSeats.get(savedSeat) ?? savedSeat,
   seated: Boolean(preferences?.seated && nickname && order),
   nickname,
+  showNames: preferences?.showNames !== false,
   order,
   orderPlacedAt: order ? (preferences?.order === order && Number.isSafeInteger(preferences?.orderPlacedAt) && preferences.orderPlacedAt > 0
     && preferences.orderPlacedAt <= Date.now() ? preferences.orderPlacedAt : Date.now()) : 0,
@@ -318,6 +324,7 @@ cheerInbox.addEventListener('click', cheerNotes.openInbox);
 const guestActions = attachGuestActions({
   viewport,
   fallbackFocus: canvas,
+  showsTask: id => session.showNames && Boolean(guests.get(id)?.taskTitle),
   onSelection: id => scene?.setSelectedGuest(id),
   onProfile: openGuest,
   onCheer: cheerNotes.send
@@ -386,7 +393,8 @@ presence = attachCafePresence({
     announce(nickname + ': ' + t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[drink]) }));
   },
   onBarista: interaction => scene?.requestBarista(interaction),
-  onMembers(members, online, serverTime) {
+  onMembers(members, online, serverTime, self = null) {
+    selfPresence = self;
     guests.clear();
     occupiedSeats.clear();
     for (const member of members) {
@@ -425,6 +433,7 @@ presence = attachCafePresence({
     notices.receive(type, details);
   }
 });
+applyNameplateSetting();
 lighting.white.value = session.lighting.white;
 lighting.intensity.value = session.lighting.intensity;
 updateLightingLabels();
@@ -463,6 +472,7 @@ function reportError(message) {
 
 function updateRoomControls() {
   const solo = inMyRoom();
+  get('settings-nameplates').hidden = solo;
   const seated = Boolean(scene && hasSeat());
   const ordered = Boolean(scene && session.nickname && session.order);
   get('room-settings').hidden = !solo && !ordered;
@@ -664,6 +674,11 @@ socialLinkForm.addEventListener('submit', async event => {
 });
 
 settingsToggle.addEventListener('click', () => showSettings(settingsPanel.inert));
+nameplatesToggle.addEventListener('click', () => {
+  session.showNames = !session.showNames;
+  applyNameplateSetting();
+  persist();
+});
 outsideToggle.addEventListener('click', () => showOutdoorSettings(outsidePanel.inert));
 for (const [index, tab] of settingsTabs.entries()) {
   tab.addEventListener('click', () => showSettingsTab(tab));
@@ -995,6 +1010,44 @@ function handleSeatResult({ seat: id, accepted, seated, error }) {
 
 function showMarker(point) {
   positionPin(pin, hasSeat() ? point : null);
+  if (pin.hidden) return;
+  if (inMyRoom() || !session.showNames) selfNameplate.update({ nickname: t('나') }, 'name');
+  else updateSelfNameplate(Date.now());
+}
+
+function applyNameplateSetting() {
+  nameplatesToggle.setAttribute('aria-checked', String(session.showNames));
+  setText(get('nameplates-switch-state'), session.showNames ? '켜짐' : '꺼짐');
+  presence.setNameplatesVisible(session.showNames);
+  clearInterval(nameplateTimer);
+  if (session.showNames) nameplateTimer = setInterval(updateNameplateDetails, 1000);
+  scene?.invalidate();
+}
+
+function visitFocus(member, now) {
+  const extra = Math.max(0, Math.min(now, member.focusUntil) - member.focusAt);
+  return member.focusMs + extra;
+}
+
+function updateSelfNameplate(now) {
+  selfNameplate.update({
+    nickname: t('나'),
+    activity,
+    focusMs: selfPresence ? visitFocus(selfPresence, now) : timer.focusSince(joinedAt || now, now),
+    taskTitle: tasks.publicTitle()
+  });
+}
+
+function updateNameplateDetails() {
+  if (document.hidden || inMyRoom()) return;
+  const now = Date.now();
+  if (!pin.hidden) updateSelfNameplate(now);
+  for (const [id, label] of visitorPins) {
+    const member = guests.get(id);
+    if (member && !label.element.hidden && label.element.hasAttribute('data-nameplate')) {
+      label.update({ ...member, focusMs: visitFocus(member, now) });
+    }
+  }
 }
 
 function canOpenCoffeeMenu() {
@@ -1061,31 +1114,30 @@ onLanguageChange(() => {
 
 function showVisitorMarkers(markers, hovered) {
   const connected = new Set();
-  const picking = reports.isPicking();
+  const mode = reports.isPicking() ? 'report' : session.showNames ? 'details' : 'name';
+  const now = Date.now();
   for (const { id, nickname, point } of markers) {
     connected.add(id);
     let label = visitorPins.get(id);
     if (!label) {
-      label = document.createElement('button');
-      label.type = 'button';
-      label.className = 'avatar-name visitor-name';
-      label.addEventListener('click', () => selectGuest(id, label));
-      label.addEventListener('focus', () => scene.setReportGuestFocus(id));
-      label.addEventListener('blur', () => scene.setReportGuestFocus(null));
-      presenceLabels.append(label);
+      const element = document.createElement('button');
+      element.type = 'button';
+      element.className = 'avatar-name visitor-name';
+      element.addEventListener('click', () => selectGuest(id, element));
+      element.addEventListener('focus', () => scene.setReportGuestFocus(id));
+      element.addEventListener('blur', () => scene.setReportGuestFocus(null));
+      label = createAvatarLabel(element);
+      presenceLabels.append(element);
       visitorPins.set(id, label);
     }
-    const text = picking ? t('{name} 신고', { name: nickname }) : nickname;
-    if (label.textContent !== text) {
-      label.textContent = text;
-      label.setAttribute('aria-label', picking ? text : t('{name} 손님 메뉴 열기', { name: nickname }));
-    }
-    label.toggleAttribute('data-hovered', id === hovered || id === guestActions.selected);
-    positionPin(label, point);
+    const member = guests.get(id);
+    label.update(mode === 'details' && member ? { ...member, focusMs: visitFocus(member, now) } : { nickname }, mode);
+    label.element.toggleAttribute('data-hovered', id === hovered || id === guestActions.selected);
+    positionPin(label.element, point);
   }
   for (const [id, label] of visitorPins) {
     if (connected.has(id)) continue;
-    label.remove();
+    label.element.remove();
     visitorPins.delete(id);
   }
   guestActions.update(markers);
