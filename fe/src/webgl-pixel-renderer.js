@@ -1,3 +1,4 @@
+import { createCupRefraction, shadeCupRefraction } from './cup-refraction.js';
 import * as THREE from './vendor/three.module.min.js';
 import { createRiverMirror } from './river-mirror.js';
 import { shadeRiverMaterial } from './river-shadows.js';
@@ -113,7 +114,7 @@ const cafeLightFragment = THREE.ShaderChunk.lights_fragment_begin.replace('Incid
   }`
 );
 
-function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeLighting, glassLights, streetUniforms, streetGlassUniforms) {
+function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeLighting, glassLights, streetUniforms, streetGlassUniforms, cupRefraction) {
   const litSurface = material.isMeshLambertMaterial || material.isMeshStandardMaterial;
   const tabletopPaper = material.userData.tabletopPaper;
   const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade || tabletopPaper) && material.depthWrite && !material.transparent;
@@ -145,6 +146,8 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   const puddle = material.userData.streetPuddle;
   const streetGlass = material.userData.streetGlass;
   const emission = material.userData.streetEmission ?? 0;
+  const cupOptics = material.userData.cupRefraction;
+  if (cupOptics) material.onBeforeRender = (renderer, _, camera) => cupRefraction.bind(renderer, camera, cupOptics.stage);
   material.onBeforeCompile = shader => {
     if (asphalt || puddle) shadeWetAsphalt(shader, streetUniforms, Boolean(puddle));
     if (streetGlass) shadeStreetGlass(shader, streetGlassUniforms, streetGlass === 'lit');
@@ -217,7 +220,7 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
           vec3 hit = cameraPosition - viewToWorld * vViewPosition;
           vec3 reflectedLamps;
           vec2 reflection = glassReflection(hit, viewToWorld * reflect(-glassEye, normal), viewToWorld * normal,
-            dot(normal, glassEye), false, reflectedLamps);
+            dot(normal, glassEye), ${glassReflection === 'liquid'}, reflectedLamps);
           float incidence = dot(viewToWorld * normal, windowSunDirection);
           float direct = 0.0;
           if (incidence > ${minSunIncidence} && windowSunAmount > 0.0) {
@@ -247,6 +250,7 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
         #include <opaque_fragment>
       `);
     }
+    if (cupOptics) shadeCupRefraction(shader, cupRefraction, cupOptics);
     let output = surface;
     if (marksModels) {
       shader.uniforms.outlinedSlot = outlinedSlot;
@@ -265,7 +269,8 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   material.customProgramCacheKey = () => surface + (riverShadows ? '/river-shadow' : '') + (dayNight ? '/day-night' : '')
     + (asphalt ? '/wet-asphalt' : '') + (puddle ? '/puddle' : '') + '/street-glass-' + (streetGlass ?? '') + '/emission-' + emission
     + (marksModels ? '/model-outline' : '') + (cafeContact ? '/cafe-contact' : '')
-    + (glassReflection ? '/glass-reflection' : '')
+    + (glassReflection ? '/glass-reflection-' + glassReflection : '')
+    + (cupOptics ? '/cup-refraction' : '')
     + (glassFresnel ? '/glass-' + glassFresnel.base + '/' + glassFresnel.edge + '/' + (glassFresnel.power ?? 5) : '');
   material.needsUpdate = true;
 }
@@ -582,6 +587,7 @@ export class WebGLPixelRenderer {
       minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
       stencilBuffer: false, colorSpace: THREE.LinearSRGBColorSpace, count: 3
     });
+    this.cupRefraction = createCupRefraction(this.target);
     this.target.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
     this.target.depthTexture.magFilter = THREE.NearestFilter;
     this.target.depthTexture.minFilter = THREE.NearestFilter;
@@ -811,7 +817,7 @@ export class WebGLPixelRenderer {
     const previous = this.surfaceMaterials.get(material);
     if (previous?.shadows === shadows && previous.selected === selected) return;
     writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeLightingUniforms, this.glassLights,
-      this.streetReflection.uniforms, this.streetGlassUniforms);
+      this.streetReflection.uniforms, this.streetGlassUniforms, this.cupRefraction);
     this.surfaceMaterials.set(material, { shadows, selected });
   }
 
@@ -898,6 +904,7 @@ export class WebGLPixelRenderer {
     let cafeCounterShadows;
     let cafeDisplayBounce;
     let cafeLampOcclusion;
+    const refractiveMeshes = [];
     scene.traverseVisible(object => {
       if (first && object.riverMirror) water = object;
       if (first && object.streetSunlight) streetSunlight = object.streetSunlight;
@@ -912,6 +919,9 @@ export class WebGLPixelRenderer {
       if (material.userData.displaySpill) this.displayGlows.push(object);
       if (material.cloudOutline) hasClouds = true;
       if (material.userData.streetSurface) hasStreet = true;
+      if (material.userData.cupRefraction && material.visible && object.layers.test(camera.layers)) {
+        refractiveMeshes.push(object);
+      }
       this.prepareSurface(object, object === outlined);
     });
     this.uniforms.hasClouds.value = hasClouds;
@@ -958,31 +968,37 @@ export class WebGLPixelRenderer {
     this.streetLightEffects.update(streetOptics, camera);
     this.streetReflection.update(this.renderer, scene, camera, streetOptics);
     this.renderer.setRenderTarget(this.target);
-    if (water) {
-      if (!this.riverMirror) {
-        this.riverMirror = createRiverMirror();
-        this.riverMirror.resize(this.target.width, this.target.height);
+    if (refractiveMeshes.length) scene.updateMatrixWorld();
+    this.cupRefraction.begin(camera, refractiveMeshes);
+    try {
+      if (water) {
+        if (!this.riverMirror) {
+          this.riverMirror = createRiverMirror();
+          this.riverMirror.resize(this.target.width, this.target.height);
+        }
+        const fallback = water.riverMirror.fallback.filter(object => object.visible);
+        const material = water.material;
+        for (const object of fallback) object.visible = false;
+        try {
+          this.riverMirror.update(this.renderer, camera, water);
+          water.material = this.riverMirror.material;
+          this.renderer.render(scene, camera);
+        } finally {
+          water.material = material;
+          for (const object of fallback) object.visible = true;
+        }
+      } else {
+        try {
+          if (streetOptics) this.streetDrawRanges.apply(streetOptics.staticDraws, camera, {
+            keepShadowCasters: this.shadowMap.needsUpdate
+          });
+          this.renderer.render(scene, camera);
+        } finally {
+          this.streetDrawRanges.restore();
+        }
       }
-      const fallback = water.riverMirror.fallback.filter(object => object.visible);
-      const material = water.material;
-      for (const object of fallback) object.visible = false;
-      try {
-        this.riverMirror.update(this.renderer, camera, water);
-        water.material = this.riverMirror.material;
-        this.renderer.render(scene, camera);
-      } finally {
-        water.material = material;
-        for (const object of fallback) object.visible = true;
-      }
-    } else {
-      try {
-        if (streetOptics) this.streetDrawRanges.apply(streetOptics.staticDraws, camera, {
-          keepShadowCasters: this.shadowMap.needsUpdate
-        });
-        this.renderer.render(scene, camera);
-      } finally {
-        this.streetDrawRanges.restore();
-      }
+    } finally {
+      this.cupRefraction.end();
     }
     const shadow = this.shadowMap.enabled ? this.sunShadow : null;
     this.uniforms.windowOcclusion.value = Boolean(shadow?.map);
