@@ -1,21 +1,14 @@
 import * as THREE from '../vendor/three.module.min.js';
-import { addMesh, canvasTexture, randomFrom } from '../scene-mesh.js';
+import { canvasTexture, randomFrom } from '../scene-mesh.js';
+import { createDrinkStraw } from './cafe-drink-straw.js';
 import { buildIcedGlass, liquidSurfaceMaterial, opticalCupMaterial } from './cafe-iced-glass.js';
 
 export const americanoGlass = { base: .080, rim: .088, wall: .0024, bottom: .016, lip: .366 };
 export const americanoGlassSides = 64;
 const clear = { transparent: true, depthWrite: false };
-const strawStart = new THREE.Vector3(-.033, .020, -.037);
-const strawTip = new THREE.Vector3(-.049, .519, -.040);
-export const americanoTabletopSize = [.070, strawTip.y * .7];
-const strawAxis = strawTip.clone().sub(strawStart);
-const strawLength = strawAxis.length();
-const strawAngle = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), strawAxis.normalize());
-const strawGeometry = new THREE.LatheGeometry([
-  [0, 0], [.0058, 0], [.0058, strawLength - .0008], [.0054, strawLength],
-  [.0042, strawLength], [.0039, strawLength - .012], [0, strawLength - .012]
-].map(([r, y]) => new THREE.Vector2(r, y)), 16);
-const strawFinish = new THREE.MeshStandardMaterial({ color: '#16171a', roughness: .37 });
+const strawTip = [-.049, .519, -.040];
+export const americanoTabletopSize = [.070, strawTip[1] * .7];
+export const addAmericanoStraw = createDrinkStraw([-.033, .020, -.037], strawTip);
 
 function coffeeWallTexture() {
   const tones = ['#120707', '#1d0908', '#2c0c09', '#3e100b', '#51150e', '#651c10', '#7c2613', '#9a3519'];
@@ -75,12 +68,6 @@ export function buildAmericanoGlass(parent) {
     [rim - wall + .0004, lip + .0006], [rim - wall, lip - .001]];
   buildIcedGlass(parent, { name: 'americano', sides: americanoGlassSides,
     wall, bottom, shell, interior, heel: baseEdge, rim: lipEdge });
-}
-
-export function addAmericanoStraw(parent) {
-  const straw = addMesh(parent, strawGeometry, strawFinish, ...strawStart.toArray(), false);
-  straw.quaternion.copy(strawAngle);
-  return straw;
 }
 
 export function americanoLiquidMaterials() {

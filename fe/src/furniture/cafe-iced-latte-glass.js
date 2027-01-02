@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { canvasTexture, randomFrom } from '../scene-mesh.js';
+import { createDrinkStraw } from './cafe-drink-straw.js';
 import { buildIcedGlass, glassInnerRadius, icedGlassSides } from './cafe-iced-glass.js';
 
 export const icedLatteGlass = { bottom: .019, lip: .366, full: .346, wall: .0031 };
@@ -8,7 +9,9 @@ const shell = [[.074, bottom], [.077, .031], [.104, lip - .002]];
 const heel = [[0, .0035], [.058, .0035], [.068, .006], [.073, .011], shell[0]];
 const rim = [shell.at(-1), [.1046, lip - .0007], [.1043, lip + .0004], [.1024, lip + .0004], [.1009, lip - .002]];
 const interior = [[0, bottom], ...shell.map(([radius, y]) => [radius - wall, y])];
-export const icedLatteTabletopSize = [Math.max(...rim.map(([radius]) => radius)) * .7, (lip + .040) * .7];
+const strawTip = [-.064, .519, -.070];
+export const addIcedLatteStraw = createDrinkStraw([-.032, bottom + .004, -.051], strawTip);
+export const icedLatteTabletopSize = [Math.max(...rim.map(([radius]) => radius)) * .7, (strawTip[1] + .002) * .7];
 
 export function icedLatteLiquidRadius(y) {
   return glassInnerRadius(shell, wall, y);
