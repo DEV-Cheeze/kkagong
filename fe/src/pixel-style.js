@@ -9,6 +9,7 @@ import { displayBounceTint, displayDaylightTint, sampleDisplayBounce, sampleDisp
 import { glassFootLighting } from './glass-lighting.js';
 import { sampleTabletopShadow, tabletopAmbient, tabletopShadowTint } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
+import { avatarDisplayTint } from './props/display-light.js';
 
 export const inkStyle = {
   color: [42, 31, 24],
@@ -17,13 +18,11 @@ export const inkStyle = {
   first: { start: .052, strength: .65 },
   span: .108
 };
-export const riverInkBand = { below: .05, above: .32 };
-export const streetInkBand = { bottom: -.08, top: .085, frontZ: room.frontZ + .30 };
-import { avatarDisplayTint } from './props/display-light.js';
-
 export const propContourStyle = {
   silhouette: .51, start: .024, span: .065, depthBias: .012, depthScale: .0028
 };
+export const riverInkBand = { below: .05, above: .32 };
+export const streetInkBand = { bottom: -.08, top: .085, frontZ: room.frontZ + .30 };
 export const cloudInk = { color: [.55, .65, .77], strength: .76 };
 export const rearOpeningInk = {
   left: room.rear.left * room.widthScale, right: room.rear.right * room.widthScale, z: room.backZ,
@@ -34,7 +33,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
   daylightStrength = 1, lamps = defaultCafeLampAppearance, exposure = 1, flash = 0, exteriorLift = 0, sunlight, sunShadow,
   surfaceNormals, riverLevel = Infinity, cloudPixels, hasStreet = false, streetSunlight, streetSurfaceTags,
   roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, surfaceStylePixels,
-  fixtureExposurePixels, avatarDisplayPixels, cafeDisplayBounce, cafeDisplayDaylight = 0, cafeLampOcclusion,
+  independentExposurePixels, avatarDisplayPixels, cafeDisplayBounce, cafeDisplayDaylight = 0, cafeLampOcclusion,
   cafeDaylight = -1, cafeWindowSky) {
   const { color, paletteStep, span } = inkStyle;
   const { start, strength } = perspective ? inkStyle.first : inkStyle.iso;
@@ -67,7 +66,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
     const rayY = (1 - (y + .5) * 2 / height - offsetY) * projectY;
     for (let x = 0; x < width; x++) {
       const index = row + x;
-      const exposureMode = fixtureExposurePixels?.[index];
+      const exposureMode = independentExposurePixels?.[index];
       if (exposureMode === 1) continue;
       const fixedExposure = exposureMode === 2;
       const cloudOpacity = cloudPixels?.[index];
@@ -92,25 +91,28 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       const down = depth[below + x];
       let bend = Math.max(left + right, up + down) - 2 * distance;
       const source = colors[index];
-      const style = surfaceStylePixels?.[index] ?? 0;
-      const uninked = (style & 32) !== 0;
-      const smoothLighting = uninked || Boolean(style & 9);
-      const propContour = !uninked && Boolean(style & 2);
+      const surfaceStyle = surfaceStylePixels?.[index] ?? 0;
+      const uninked = (surfaceStyle & 32) !== 0;
+      const smoothLighting = uninked || (surfaceStyle & 1) !== 0;
+      const propContour = !uninked && (surfaceStyle & 2) !== 0;
+      if (perspective && (surfaceStyle & 4)) {
+        bend = (2 / distance - Math.min(1 / left + 1 / right, 1 / up + 1 / down)) * distance ** 2;
+      }
       let inkStrength = uninked ? 0 : strength;
       let r = source & 255;
       let g = (source >>> 8) & 255;
       let b = (source >>> 16) & 255;
       let inside = false;
       let localExposure = exposure;
-      let displayBounce = 0;
-      let displaySky = 0;
-      let displayRed = 0, displayGreen = 0, displayBlue = 0;
       let lift = 0;
       let sunAmount = 0;
       let frameShade = 0;
       let floorShade = 0;
       let counterShade = 0;
       let tableShade = -1;
+      let displayBounce = 0;
+      let displaySky = 0;
+      let displayRed = 0, displayGreen = 0, displayBlue = 0;
       const glassFoot = surfaceNormals?.[index * 3 + 1] > 1.5;
       let streetLit = false;
       let leaf = 0;
@@ -122,16 +124,23 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         const worldX = eye[12] + eye[0] * viewX + eye[4] * viewY - eye[8] * distance;
         const worldY = eye[13] + eye[1] * viewX + eye[5] * viewY - eye[9] * distance;
         const worldZ = eye[14] + eye[2] * viewX + eye[6] * viewY - eye[10] * distance;
-        if (style & 8) {
+        if (surfaceStyle & 8) {
           const { left, right, z, width, depth, reduction } = rearOpeningInk;
           const edge = Math.min(Math.abs(worldX - left), Math.abs(worldX - right));
           const jamb = Math.max(edge / width, Math.abs(worldZ - z) / depth);
           const feather = Math.max(0, Math.min(1, (jamb - .55) / .45));
           inkStrength *= 1 - reduction * (1 - feather * feather * (3 - 2 * feather));
         }
+        const normalOffset = index * 3;
+        const nx = glassFoot ? 0 : surfaceNormals?.[normalOffset] ?? 0;
+        const ny = glassFoot ? 0 : surfaceNormals?.[normalOffset + 1] ?? 0;
+        const nz = glassFoot ? 0 : surfaceNormals?.[normalOffset + 2] ?? 0;
+        if (!fixedExposure && cafeDisplayBounce && surfaceNormals && !glassFoot) {
+          if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) > .5) {
+            displayBounce = sampleDisplayBounce(cafeDisplayBounce, worldX, worldY, worldZ, nx, ny, nz);
+          }
+        }
         if (!fixedExposure && streetSample && worldZ >= streetLightStartZ) {
-          const offset = index * 3;
-          const nx = surfaceNormals[offset], ny = surfaceNormals[offset + 1], nz = surfaceNormals[offset + 2];
           if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) > .5) {
             const tag = streetSurfaceTags?.[index] ?? 0;
             asphalt = tag === 255;
@@ -142,17 +151,13 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         }
         const street = perspective && hasStreet && worldZ >= streetInkBand.frontZ
           && worldY >= streetInkBand.bottom && worldY <= streetInkBand.top;
-        if (street || (worldY >= riverLevel - riverInkBand.below && worldY <= riverLevel + riverInkBand.above)) {
+        if (!fixedExposure && (street || (worldY >= riverLevel - riverInkBand.below && worldY <= riverLevel + riverInkBand.above))) {
           // Inverse depth is linear across a flat surface in perspective.
           bend = (2 / distance - Math.min(1 / left + 1 / right, 1 / up + 1 / down)) * distance ** 2;
         }
         const u = (worldX - roomX) / sizeX;
         const v = (worldY - roomY) / sizeY;
         const w = (worldZ - roomZ) / sizeZ;
-        const offset = index * 3;
-        const nx = surfaceNormals?.[offset] ?? 0;
-        const ny = glassFoot ? 0 : surfaceNormals?.[offset + 1] ?? 0;
-        const nz = surfaceNormals?.[offset + 2] ?? 0;
         if (surfaceNormals && (fixedExposure || sunSample) && !glassFoot) {
           if (fixedExposure) {
             displaySky = sampleDisplayDaylight(cafeDisplayDaylight, ny, nz);
@@ -172,7 +177,9 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
             }
           }
         }
-        if (!fixedExposure && hasTabletopShadows && !glassFoot && !(style & 16)) tableShade = sampleTabletopShadow(tabletopShadows, worldX, worldY, worldZ);
+        if (!fixedExposure && hasTabletopShadows && !glassFoot && !(surfaceStyle & 16)) {
+          tableShade = sampleTabletopShadow(tabletopShadows, worldX, worldY, worldZ);
+        }
         if (w > 1) lift = exteriorLift;
         inside = !fixedExposure && u >= 0 && u <= 1 && v >= 0 && v <= 1 && w >= 0 && w <= 1;
         if (inside) {
@@ -181,9 +188,6 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
           const gradeWeight = .30 + .70 * reach;
           const ambientExposure = localDaylight ? roomExposure(localCafeDaylight(cafeDaylight, reach), flash) : exposure;
           localExposure = ambientExposure;
-          if (cafeDisplayBounce && !glassFoot) {
-            displayBounce = sampleDisplayBounce(cafeDisplayBounce, worldX, worldY, worldZ, nx, ny, nz);
-          }
           if (roomFloorShadow) floorShade = contactStrength * sampleRoomFloorShadow(roomFloorShadow, worldX, worldY, worldZ);
           if (cafeCounterShadows && worldZ <= counterTop.front) {
             counterShade = contactStrength * sampleCounterShadow(cafeCounterShadows, worldX, worldY, worldZ);
@@ -213,10 +217,15 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         g *= grade[1] + lift * (1 - g / 255);
         b *= grade[2] + lift * (1 - b / 255);
       }
-      const colorStep = smoothLighting ? 1 : paletteStep;
-      r = Math.max(0, Math.min(255, Math.round(r / colorStep) * colorStep));
-      g = Math.max(0, Math.min(255, Math.round(g / colorStep) * colorStep));
-      b = Math.max(0, Math.min(255, Math.round(b / colorStep) * colorStep));
+      if (!(inside && cafeLampOcclusion)) {
+        const colorStep = smoothLighting ? 1 : paletteStep;
+        r = Math.round(r / colorStep) * colorStep;
+        g = Math.round(g / colorStep) * colorStep;
+        b = Math.round(b / colorStep) * colorStep;
+      }
+      r = Math.max(0, Math.min(255, r));
+      g = Math.max(0, Math.min(255, g));
+      b = Math.max(0, Math.min(255, b));
       if (streetLit) {
         const fill = asphalt ? asphaltSunlitFill : leaf ? leafSunlitFill : sunlitFill;
         const gain = asphalt ? asphaltSunlitGain : sunlitGain;
@@ -230,10 +239,10 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         g *= 1 - floorShade * floorShadowTint[1];
         b *= 1 - floorShade * floorShadowTint[2];
       }
-      if (displayBounce > 0) {
-        r += displayBounce * displayBounceTint[0] * (56 + .78 * (source & 255));
-        g += displayBounce * displayBounceTint[1] * (56 + .78 * ((source >>> 8) & 255));
-        b += displayBounce * displayBounceTint[2] * (56 + .78 * ((source >>> 16) & 255));
+      if (displaySky > 0 || Math.max(displayRed, displayGreen, displayBlue) > 0) {
+        r = Math.min(255, r + (64 + .75 * (source & 255)) * (displayDaylightTint[0] * displaySky + displayRed));
+        g = Math.min(255, g + (64 + .75 * ((source >>> 8) & 255)) * (displayDaylightTint[1] * displaySky + displayGreen));
+        b = Math.min(255, b + (64 + .75 * ((source >>> 16) & 255)) * (displayDaylightTint[2] * displaySky + displayBlue));
       }
       if (sunAmount > 0 || frameShade > 0) {
         if (sunlight.moonlit) {
@@ -278,11 +287,6 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         g *= 1 - shade * ceramicShadowTint[1];
         b *= 1 - shade * ceramicShadowTint[2];
       }
-      if (displaySky > 0 || Math.max(displayRed, displayGreen, displayBlue) > 0) {
-        r = Math.min(255, r + (64 + .75 * (source & 255)) * (displayDaylightTint[0] * displaySky + displayRed));
-        g = Math.min(255, g + (64 + .75 * ((source >>> 8) & 255)) * (displayDaylightTint[1] * displaySky + displayGreen));
-        b = Math.min(255, b + (64 + .75 * ((source >>> 16) & 255)) * (displayDaylightTint[2] * displaySky + displayBlue));
-      }
       const threshold = (propContour ? propContourStyle.start : start) + (perspective ? distance * .0028 : 0);
       const edge = Math.min(1, Math.max(0, (bend - threshold) / (propContour ? propContourStyle.span : span)));
       let mix = edge * edge * (3 - 2 * edge) * inkStrength;
@@ -295,16 +299,22 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         if (touchesBackground) mix = Math.max(mix, propContourStyle.silhouette);
       }
       const ink = inside ? .12 + .88 * localExposure : 1;
+      const screen = avatarDisplayPixels?.[index] ?? 0;
+      if (displayBounce > 0) {
+        r = Math.min(255, r + displayBounce * displayBounceTint[0] * (56 + .78 * (source & 255)));
+        g = Math.min(255, g + displayBounce * displayBounceTint[1] * (56 + .78 * ((source >>> 8) & 255)));
+        b = Math.min(255, b + displayBounce * displayBounceTint[2] * (56 + .78 * ((source >>> 16) & 255)));
+      }
       r += (color[0] * ink - r) * mix;
       g += (color[1] * ink - g) * mix;
       b += (color[2] * ink - b) * mix;
-      const screen = avatarDisplayPixels?.[index] ?? 0;
       if (screen) {
         r = Math.min(255, r + avatarDisplayTint[0] * screen);
         g = Math.min(255, g + avatarDisplayTint[1] * screen);
         b = Math.min(255, b + avatarDisplayTint[2] * screen);
       }
-      colors[index] = (source & 0xff000000) | (r | 0) | ((g | 0) << 8) | ((b | 0) << 16);
+      colors[index] = (source & 0xff000000) |
+        (r | 0) | ((g | 0) << 8) | ((b | 0) << 16);
     }
   }
 }

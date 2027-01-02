@@ -1,7 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
-import { avatarDisplayAmount } from './props/display-light.js';
 import { paintPixelEdges } from './pixel-style.js';
-import { moonlightEnergy } from './window-sunlight.js';
 import { homeLight } from './atmosphere.js';
 import { cafeContactShadowStrength, defaultCafeLampAppearance, roomExposure, withinCafeLightVolume } from './cafe-lighting.js';
 import { cafeBaseAmbient, windowDaylightStrength } from './cafe-daylight.js';
@@ -9,6 +7,8 @@ import { counterReflectLevel } from './counter-lighting.js';
 import { counterMirrorBounds, counterReflectionLayer } from './counter-mirror.js';
 import { reflectHorizontalCamera } from './river-mirror.js';
 import { glassDirectSun, glassLampProfiles, glassLightLevels, glassSunResponse, glassWindowColor, sampleGlassReflection } from './glass-lighting.js';
+import { moonlightEnergy } from './window-sunlight.js';
+import { avatarDisplayAmount } from './props/display-light.js';
 
 const SHADOW_SIZE = 512;
 const cafeBaseShade = Math.sqrt(cafeBaseAmbient);
@@ -235,7 +235,7 @@ export class SoftwareRenderer {
     this.surfaceNormals = null;
     this.ceramicShadowPixels = null;
     this.surfaceStylePixels = null;
-    this.fixtureExposurePixels = null;
+    this.independentExposurePixels = null;
     this.avatarDisplayPixels = null;
     this.streetSurfaceTags = null;
     this.cloudPixels = null;
@@ -307,13 +307,21 @@ export class SoftwareRenderer {
       settings.streetLeaves = material.userData.streetLeaves;
       settings.streetSurface = material.userData.streetSurface;
       settings.counterFinish = material.userData.counterFinish;
+      settings.counterWood = material.userData.counterWood;
+      settings.rearOpeningWall = material.userData.rearOpeningWall;
       settings.cafeContactShadow = material.userData.cafeContactShadow;
       settings.smoothLighting = material.userData.smoothLighting;
-      settings.rearOpeningWall = material.userData.rearOpeningWall;
       settings.suppressInk = material.userData.suppressInk;
-      const { fixtureExposure, independentExposure, fixtureGlow } = material.userData;
-      settings.fixtureExposure = fixtureExposure ? (independentExposure === 'outlined' ? 2 : 1) : 0;
-      settings.fixtureGlow = fixtureGlow;
+      settings.propContour = material.userData.propContour;
+      settings.tabletopPaper = material.userData.tabletopPaper;
+      const exposure = material.userData.independentExposure;
+      settings.independentExposure = exposure === 'outlined' ? 2 : Number(Boolean(exposure));
+      settings.displaySpill = material.userData.displaySpill;
+      settings.glassFresnel = material.userData.glassFresnel;
+      settings.glassReflection = material.userData.glassReflection;
+      settings.cupRefraction = material.userData.cupRefraction;
+      settings.glassFoot = material.userData.glassFoot;
+      settings.ceramicShadow = material.userData.ceramicShadow;
       const metal = material.isMeshStandardMaterial && material.metalness > 0;
       settings.environment = material.envMap?.mapping === THREE.EquirectangularReflectionMapping
         && (metal || material.combine === THREE.MixOperation) ? this.cachedTexture(material.envMap) : null;
@@ -324,16 +332,8 @@ export class SoftwareRenderer {
       const emission = material.emissive;
       settings.emissive = emission && (emission.r || emission.g || emission.b)
         ? colorOf(emission.clone().multiplyScalar(material.emissiveIntensity)) : null;
-      settings.propContour = material.userData.propContour;
-      settings.tabletopPaper = material.userData.tabletopPaper;
-      settings.glassFresnel = material.userData.glassFresnel;
-      settings.glassReflection = material.userData.glassReflection;
-      settings.cupRefraction = material.userData.cupRefraction;
-      settings.glassFoot = material.userData.glassFoot;
-      settings.ceramicShadow = material.userData.ceramicShadow;
       settings.material = material;
     }
-    settings.displayLight = material.userData.displayLight?.value;
     settings.color = colorOf(material.color);
     const blend = material.dayNight?.blend.value ?? 0;
     const map = blend >= 1 ? material.dayNight.map.value : material.map;
@@ -352,6 +352,7 @@ export class SoftwareRenderer {
     settings.transparent = material.transparent;
     settings.depthWrite = material.depthWrite;
     settings.riverShadows = material.riverShadows;
+    settings.displayLight = material.userData.displayLight?.value;
     return settings;
   }
 
@@ -567,9 +568,11 @@ export class SoftwareRenderer {
     const surfaceNormals = target.surfaceNormals;
     const ceramicShadowPixels = target.ceramicShadowPixels;
     const surfaceStylePixels = target.surfaceStylePixels;
-    const fixtureExposurePixels = target.fixtureExposurePixels;
+    const surfaceStyle = (style.smoothLighting ? 1 : 0) | (style.propContour ? 2 : 0)
+      | (style.counterWood ? 4 : 0) | (style.rearOpeningWall ? 8 : 0) | (style.tabletopPaper ? 16 : 0)
+      | (style.suppressInk ? 32 : 0);
+    const independentExposurePixels = target.independentExposurePixels;
     const avatarDisplayPixels = target.avatarDisplayPixels;
-    const displayLight = style.displayLight;
     const selectionPixels = target.selectionPixels;
     const cloudPixels = style.cloudOutline ? target.cloudPixels : null;
     const streetSurfaceTags = target.streetSurfaceTags;
@@ -577,6 +580,8 @@ export class SoftwareRenderer {
     const riverShadows = colors && style.riverShadows?.uniforms.riverShadowStrength.value > 0 ? style.riverShadows : null;
     const mirror = style.counterFinish ? target.counterMirror : null;
     const clipBelow = target.clipBelow;
+    const displayLight = style.displayLight;
+    const litAvatar = displayLight && displayLight.x + displayLight.y + displayLight.z + displayLight.w > 0;
     let nx = 0, ny = 0, nz = 0;
     if (riverShadows || (!smooth && (localLights || cupRefraction || (surfaceNormals && style.lit && style.depthWrite)))) {
       const ux = b.wx - a.wx, uy = b.wy - a.wy, uz = b.wz - a.wz;
@@ -618,19 +623,15 @@ export class SoftwareRenderer {
         }
         if (clipBelow !== undefined && f * a.wy + s * b.wy + t * c.wy < clipBelow) continue;
         let texel = -1;
-        let avatarLight = 0;
         let opacity = style.opacity;
         let streetTag = streetSurfaceTag;
+        let uvX = 0, uvY = 0;
         if (texture) {
-          const uvX = f * a.u + s * b.u + t * c.u;
-          const uvY = f * a.v + s * b.v + t * c.v;
+          uvX = f * a.u + s * b.u + t * c.u;
+          uvY = f * a.v + s * b.v + t * c.v;
           texel = sample(texture, uvX, uvY);
           if (nightTexture) texel = mixTexel(texel, sample(nightTexture, uvX, uvY), nightMix);
           if ((texel >>> 24) < alphaTest) continue;
-          if (avatarDisplayPixels && displayLight && style.depthWrite) {
-            const albedo = Math.max(texel & 255, (texel >>> 8) & 255, (texel >>> 16) & 255) / 255;
-            avatarLight = Math.round(255 * avatarDisplayAmount(uvX, uvY, displayLight, albedo));
-          }
           if (streetSurfaceTags && style.streetLeaves) streetTag = 1 + Math.round(limit(uvY, 0, 1) * 253);
           if (style.transparent) {
             opacity *= (texel >>> 24) / 255;
@@ -642,10 +643,12 @@ export class SoftwareRenderer {
           if (selectionPixels) selectionPixels[pixel] = style.selected;
         }
         if (!colors || !style.colorWrite) continue;
-        if (fixtureExposurePixels && style.depthWrite) fixtureExposurePixels[pixel] = style.fixtureExposure;
-        if (avatarDisplayPixels && style.depthWrite) avatarDisplayPixels[pixel] = avatarLight;
-        if (surfaceStylePixels && style.depthWrite) surfaceStylePixels[pixel] = (style.smoothLighting ? 1 : 0) | (style.propContour ? 2 : 0)
-          | (style.rearOpeningWall ? 8 : 0) | (style.tabletopPaper ? 16 : 0) | (style.suppressInk ? 32 : 0);
+        if (surfaceStylePixels && style.depthWrite) surfaceStylePixels[pixel] = surfaceStyle;
+        if (independentExposurePixels && style.depthWrite) independentExposurePixels[pixel] = style.independentExposure;
+        if (avatarDisplayPixels && style.depthWrite) {
+          const albedo = Math.max(texel & 255, (texel >>> 8) & 255, (texel >>> 16) & 255) / 255;
+          avatarDisplayPixels[pixel] = litAvatar ? Math.round(255 * avatarDisplayAmount(uvX, uvY, displayLight, albedo)) : 0;
+        }
         if (ceramicShadowPixels && style.depthWrite) {
           ceramicShadowPixels[pixel] = style.ceramicShadow
             ? Math.round(255 * (f * a.ceramicShadow + s * b.ceramicShadow + t * c.ceramicShadow)) : 0;
@@ -805,7 +808,7 @@ export class SoftwareRenderer {
         }
         const under = opticalSample ?? colors[pixel];
         const underAlpha = under >>> 24;
-        if (style.fixtureGlow) {
+        if (style.displaySpill) {
           const strength = opacity / 255;
           colors[pixel] = pixels(
             Math.min(255, (under & 255) + red * strength) | 0,
@@ -886,8 +889,8 @@ export class SoftwareRenderer {
     let hasGlassFoot = false;
     let hasCeramicShadow = false;
     let hasSurfaceStyle = false;
-    let hasFixtureExposure = false;
-    let hasAvatarDisplay = false;
+    let hasIndependentExposure = false;
+    let hasDisplayLight = false;
     let streetSunlight;
     let roomFloorShadow;
     let cafeWindowSky;
@@ -904,10 +907,6 @@ export class SoftwareRenderer {
       if (object.cafeDisplayBounce) cafeDisplayBounce = object.cafeDisplayBounce;
       if (object.cafeLampOcclusion) target.cafeLampOcclusion = object.cafeLampOcclusion;
       if (object.isMesh) {
-        if (object.material.userData.fixtureGlow) {
-          if (object.material.visible && object.material.opacity > 0) displayGlows.push(object);
-          return;
-        }
         if (canReflectCounter && object.layers.isEnabled(counterReflectionLayer) && !object.material.transparent) {
           counterMeshes.push(object);
         }
@@ -918,11 +917,18 @@ export class SoftwareRenderer {
         if (object.material.userData.ceramicShadow) hasCeramicShadow = true;
         if (object.castShadow && !object.material.transparent) shadowCasters?.push(object);
         if (object.frustumCulled && !this.viewFrustum.intersectsObject(object)) return;
-        const { smoothLighting, propContour, rearOpeningWall, suppressInk, tabletopPaper } = object.material.userData;
-        if (smoothLighting || propContour || rearOpeningWall || suppressInk || tabletopPaper) hasSurfaceStyle = true;
-        if (object.material.userData.fixtureExposure) hasFixtureExposure = true;
+        if (object.material.userData.smoothLighting || object.material.userData.suppressInk ||
+          object.material.userData.propContour || object.material.userData.counterWood ||
+          object.material.userData.rearOpeningWall || object.material.userData.tabletopPaper) {
+          hasSurfaceStyle = true;
+        }
+        if (object.material.userData.independentExposure) hasIndependentExposure = true;
         const displayLight = object.material.userData.displayLight?.value;
-        if (displayLight && (displayLight.x || displayLight.y || displayLight.z || displayLight.w)) hasAvatarDisplay = true;
+        if (displayLight && displayLight.x + displayLight.y + displayLight.z + displayLight.w > 0) hasDisplayLight = true;
+        if (object.material.userData.displaySpill) {
+          if (object.material.visible && object.material.opacity > 0) displayGlows.push(object);
+          return;
+        }
         if (object.material.transparent) transparent.push(object);
         else if (!object.material.depthWrite) backdrop.push(object);
         else opaque.push(object);
@@ -951,7 +957,7 @@ export class SoftwareRenderer {
       this.cloudPixels.fill(0);
       target.cloudPixels = this.cloudPixels;
     }
-    if (this.sunlight || streetSunlight || hasGlassFoot || cafeDisplayBounce || this.cafeWindowOnly || hasFixtureExposure) {
+    if (this.sunlight || streetSunlight || hasGlassFoot || cafeDisplayBounce || hasIndependentExposure || target.cafeLampOcclusion) {
       this.surfaceNormals ??= new Float32Array(this.depth.length * 3);
       target.surfaceNormals = this.surfaceNormals;
     }
@@ -964,20 +970,20 @@ export class SoftwareRenderer {
       this.ceramicShadowPixels.fill(0);
       target.ceramicShadowPixels = this.ceramicShadowPixels;
     }
-    if (hasAvatarDisplay) {
-      this.avatarDisplayPixels ??= new Uint8Array(this.depth.length);
-      this.avatarDisplayPixels.fill(0);
-      target.avatarDisplayPixels = this.avatarDisplayPixels;
-    }
     if (hasSurfaceStyle) {
       this.surfaceStylePixels ??= new Uint8Array(this.depth.length);
       this.surfaceStylePixels.fill(0);
       target.surfaceStylePixels = this.surfaceStylePixels;
     }
-    if (hasFixtureExposure) {
-      this.fixtureExposurePixels ??= new Uint8Array(this.depth.length);
-      this.fixtureExposurePixels.fill(0);
-      target.fixtureExposurePixels = this.fixtureExposurePixels;
+    if (hasIndependentExposure) {
+      this.independentExposurePixels ??= new Uint8Array(this.depth.length);
+      this.independentExposurePixels.fill(0);
+      target.independentExposurePixels = this.independentExposurePixels;
+    }
+    if (hasDisplayLight) {
+      this.avatarDisplayPixels ??= new Uint8Array(this.depth.length);
+      this.avatarDisplayPixels.fill(0);
+      target.avatarDisplayPixels = this.avatarDisplayPixels;
     }
     for (const mesh of opaque) this.drawMesh(mesh, target);
     for (const mesh of backdrop) this.drawMesh(mesh, target);
@@ -1008,8 +1014,8 @@ export class SoftwareRenderer {
       this.sunlight, this.shadowMap.enabled ? this.shadow : null, target.surfaceNormals, riverLevel,
       target.cloudPixels, hasStreet, streetSunlight, target.streetSurfaceTags, roomFloorShadow, cafeCounterShadows,
       this.cafeContactStrength, scene.tabletopShadows, target.ceramicShadowPixels, target.surfaceStylePixels,
-      target.fixtureExposurePixels, target.avatarDisplayPixels, cafeDisplayBounce, this.glassLight[0],
-      target.cafeLampOcclusion, cafeDaylight, cafeWindowSky);
+      target.independentExposurePixels, target.avatarDisplayPixels, cafeDisplayBounce, this.glassLight[0], target.cafeLampOcclusion,
+      cafeDaylight, cafeWindowSky);
     if (outlined || modelOutline) {
       const tolerance = 2 / (target.height * target.projection[5]);
       paintSelectionOutline(this.colors, this.depth, this.selectionPixels, target.width, tolerance, target.perspective);

@@ -80,10 +80,20 @@ function projectCasters(casters, region, slopeX = 0, slopeZ = 0) {
 }
 
 function captureTableShadows(models, region, shadowTextures) {
-  const capture = createCasterCapture(shadowTextures);
-  const solid = captureCasters(models, mesh => mesh.castShadow && mesh.material.isMeshLambertMaterial
-    && !mesh.material.transparent, true, capture);
-  const glass = captureCasters(models, mesh => mesh.userData.tabletopShadowCaster, false, capture);
+  const kinds = [];
+  const casters = captureCasters(models, mesh => {
+    const opaque = mesh.castShadow && !mesh.material.transparent
+      && (mesh.material.isMeshLambertMaterial || (mesh.visible && mesh.material.userData.tabletopPaper));
+    const glass = Boolean(mesh.userData.tabletopShadowCaster);
+    if (opaque || glass) kinds.push({ opaque, glass });
+    return opaque || glass;
+  }, true, createCasterCapture(shadowTextures));
+  const solid = [];
+  const glass = [];
+  for (const [i, caster] of casters.entries()) {
+    if (kinds[i].opaque) solid.push(caster);
+    if (kinds[i].glass) glass.push({ ...caster, alpha: undefined });
+  }
   const { y, width, depth } = region;
   const under = projectCasters([...solid, ...glass], region);
   const contact = blurShadowTile(Float32Array.from(under, height => 1 - smoothstep(-height - y, .018, .107)),
