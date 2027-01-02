@@ -7,8 +7,8 @@ import { buildDrinkIceCube } from './furniture/cafe-ice-cubes.js';
 import { addAmericanoStraw, americanoGlass, americanoGlassSides, americanoLiquidMaterials, buildAmericanoGlass } from './furniture/cafe-americano-glass.js';
 import { buildCafeIcedGlass, glassInnerRadius, icedGlass, icedGlassSides } from './furniture/cafe-iced-glass.js';
 import { buildMatchaGlass, matchaGlass, matchaLiquidMaterials, matchaLiquidRadius, matchaStraw } from './furniture/cafe-matcha-glass.js';
-import { buildLemonadeContents, buildLemonadeGlass, lemonadeGlass, lemonadeLiquidRadius, lemonadeMaterials } from './furniture/cafe-lemonade-glass.js';
-import { buildIcedLatteGlass, icedLatteGlass, icedLatteLiquidRadius, icedLatteMaterials } from './furniture/cafe-iced-latte-glass.js';
+import { addLemonadeStraw, buildLemonadeContents, buildLemonadeGlass, lemonadeGlass, lemonadeLiquidRadius, lemonadeMaterials } from './furniture/cafe-lemonade-glass.js';
+import { addIcedLatteStraw, buildIcedLatteGlass, icedLatteGlass, icedLatteLiquidRadius, icedLatteMaterials } from './furniture/cafe-iced-latte-glass.js';
 import { icedChocolateMaterials } from './furniture/cafe-iced-chocolate-glass.js';
 import { hotDrinkMaterials } from './furniture/cafe-hot-drink-materials.js';
 
@@ -70,6 +70,11 @@ const buildCupBody = {
   latte: buildIcedLatteGlass,
   matcha: buildMatchaGlass,
   lemonade: buildLemonadeGlass
+};
+const buildCupStraw = {
+  americano: addAmericanoStraw,
+  latte: addIcedLatteStraw,
+  lemonade: addLemonadeStraw
 };
 const strawStart = new THREE.Vector3(.043, .046, -.044);
 const strawTip = new THREE.Vector3(.072, .343, -.052);
@@ -212,15 +217,16 @@ export function createCoffeeCup(parent, kind, { prepareIce = false } = {}) {
     if (drink.glazeCup) mesh.material = drink.glazeCup(part.material);
     body.add(mesh);
   }
-  const straw = tallGlass ? addAmericanoStraw(model)
-    : hot || lemonade || latteGlass ? null : addMesh(model, strawGeometry, ceramicMaterial(matcha ? matchaStraw.color : '#cdbc9f'),
+  const addStraw = buildCupStraw[profile];
+  const straw = hot ? null : addStraw ? addStraw(model)
+    : addMesh(model, strawGeometry, ceramicMaterial(matcha ? matchaStraw.color : '#cdbc9f'),
       ...(matcha ? matchaStraw.start : strawStart).toArray(), false);
   if (straw) {
     straw.name = 'straw';
     if (matcha) {
       straw.scale.y = matchaStrawLength / strawLength;
       straw.quaternion.copy(matchaStrawAngle);
-    } else if (!tallGlass) straw.quaternion.copy(strawAngle);
+    } else if (!addStraw) straw.quaternion.copy(strawAngle);
   }
   const segmentedWall = radiusAt && !hot;
   const wallRings = segmentedWall ? [new THREE.Vector2(), ...Array.from({ length: 17 }, (_, i) => {

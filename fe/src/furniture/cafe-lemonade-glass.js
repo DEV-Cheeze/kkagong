@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { addMesh, canvasTexture, groupAt, randomFrom } from '../scene-mesh.js';
+import { createDrinkStraw } from './cafe-drink-straw.js';
 import { buildIcedGlass, glassInnerRadius, icedGlassSides, liquidSurfaceMaterial, opticalCupMaterial } from './cafe-iced-glass.js';
 
 export const lemonadeGlass = { bottom: .018, lip: .311, full: .283, wall: .0032 };
@@ -9,7 +10,9 @@ const shell = [[.076, bottom], [.093, .025], [.106, .038], [.114, .056], [.118, 
 const heel = [[0, .004], [.054, .004], [.066, .008], shell[0]];
 const rim = [shell.at(-1), [.1114, lip - .0007], [.111, lip + .0004], [.109, lip + .0004], [.1078, lip - .002]];
 const interior = [[0, bottom], ...shell.map(([radius, y]) => [radius - wall, y])];
-export const lemonadeTabletopSize = [Math.max(...shell.map(([radius]) => radius)) * .7, (lip + .030) * .7];
+const strawTip = [-.064, .464, -.070];
+export const addLemonadeStraw = createDrinkStraw([-.032, bottom + .004, -.051], strawTip);
+export const lemonadeTabletopSize = [Math.max(...shell.map(([radius]) => radius)) * .7, (strawTip[1] + .002) * .7];
 const clear = { transparent: true, depthWrite: false };
 const turn = Math.PI * 2;
 const up = new THREE.Vector3(0, 1, 0);
