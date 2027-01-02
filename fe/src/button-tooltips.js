@@ -72,13 +72,15 @@ export function attachButtonTooltips() {
     let left = x - width - gap;
     let top = y - height / 2;
     let badgeCenter;
-    if (badge) {
+    const placement = badge ? 'above' : control.dataset.tooltipPlacement;
+    if (placement === 'above' || placement === 'below') {
       const anchor = control.getBoundingClientRect();
-      const below = anchor.top < height + gap + edge;
+      const below = anchor.top < height + gap + edge ||
+        (placement === 'below' && anchor.bottom + gap + height <= window.innerHeight - edge);
       badgeCenter = anchor.left + anchor.width / 2;
       left = badgeCenter - width / 2;
       top = below ? anchor.bottom + gap : anchor.top - height - gap;
-      tooltip.toggleAttribute('data-badge-below', below);
+      if (badge) tooltip.toggleAttribute('data-badge-below', below);
     } else if (left < edge) {
       top = y >= height + gap + edge ? y - height - gap : y + gap;
     }

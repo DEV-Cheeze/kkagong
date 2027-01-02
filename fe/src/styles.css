@@ -614,3 +614,30 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 .barista-speech[data-anchored] .barista-speech-portrait { display: none; }
 .barista-speech-bubble { min-width: 0; padding: 7px 10px; overflow-wrap: anywhere; }
 .speech-remainder { visibility: hidden; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .guest-actions {
+    transition: opacity 180ms ease, margin-top 180ms ease, display 180ms allow-discrete,
+      width var(--speech-width-duration, 0ms) ease-in-out;
+  }
+  .guest-actions[hidden] {
+    opacity: 0; margin-top: var(--speech-exit-offset, -6px);
+  }
+  @starting-style {
+    .guest-actions:not([hidden]) {
+      opacity: 0; margin-top: var(--speech-entry-offset, -6px);
+    }
+  }
+}
+.guest-actions::after {
+  content: ''; position: absolute; left: -5px; top: calc(50% - 4px); width: 8px; height: 8px;
+  background: var(--cream); border-left: 1px solid var(--edge); border-bottom: 1px solid var(--edge); transform: rotate(45deg);
+  pointer-events: none;
+}
+.guest-actions[data-anchored]::after {
+  left: calc(var(--speech-tail-x, 50%) - 4px); top: auto; bottom: -5px;
+  border-left: 0; border-right: 1px solid var(--edge);
+}
+.guest-actions[data-anchored][data-tail-above]::after {
+  top: -5px; bottom: auto; transform: rotate(225deg);
+}

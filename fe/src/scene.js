@@ -278,6 +278,7 @@ class CafeScene {
     this.previewedSeat = null;
     this.reportPicking = false;
     this.reportGuestFocus = null;
+    this.selectedGuest = null;
     this.selection = this.seats.find(seat => seat.id === defaultSeatId);
     this.seated = seated;
     this.player = buildCharacter(this.world);
@@ -712,6 +713,12 @@ class CafeScene {
   setReportGuestFocus(id) {
     if (!this.reportPicking || this.reportGuestFocus === id) return;
     this.reportGuestFocus = id;
+    this.invalidate();
+  }
+
+  setSelectedGuest(id) {
+    if (this.selectedGuest === id) return;
+    this.selectedGuest = id;
     this.invalidate();
   }
 
@@ -1183,7 +1190,7 @@ class CafeScene {
     let outlined;
     for (const { id, nickname, sprite } of this.visitors.values()) {
       if (!sprite.visible) continue;
-      if (this.reportPicking && id === hovered) outlined = sprite;
+      if (id === (this.reportPicking ? hovered : this.selectedGuest)) outlined = sprite;
       this.markerPoint.copy(sprite.position);
       this.markerPoint.y += .92;
       this.markerPoint.project(camera);

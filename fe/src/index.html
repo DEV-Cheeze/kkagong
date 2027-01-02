@@ -748,6 +748,19 @@
       </div>
       <button type="button" id="report-cancel-pick" class="pixel-button">취소</button>
     </section>
+    <div class="guest-actions cafe-speech-bubble paper-panel" id="guest-actions" role="group" aria-label="손님 메뉴" data-anchored hidden>
+      <div class="guest-actions-main">
+        <button type="button" class="guest-action" id="guest-action-profile" aria-label="프로필" data-tooltip="프로필" data-tooltip-placement="above" aria-haspopup="dialog" aria-controls="guest-notebook">
+          <img class="guest-action-icon" src="./assets/cheer/action-profile.png" width="24" height="24" alt="" loading="lazy" draggable="false">
+        </button>
+        <button type="button" class="guest-action" id="guest-action-cheer" aria-label="응원" data-tooltip="응원" data-tooltip-placement="above" aria-expanded="false" aria-controls="cheer-messages">
+          <img class="guest-action-icon" src="./assets/cheer/action-clover.png" width="24" height="24" alt="" loading="lazy" draggable="false">
+        </button>
+      </div>
+      <div class="cheer-choices" id="cheer-messages" role="group" aria-label="응원 문구" inert></div>
+      <p class="guest-action-status" id="guest-action-status" role="status" hidden></p>
+      <img class="cheer-sent-heart" src="./assets/cheer/message-cheer.png" alt="" width="24" height="24" draggable="false">
+    </div>
     <div id="barista-speech" class="barista-speech" aria-hidden="true" hidden>
       <img class="barista-speech-portrait" src="./assets/sweetsants-barista-portrait.png" alt="" width="34" height="27">
       <span class="barista-speech-bubble paper-panel"><span id="barista-speech-text"></span><span id="barista-speech-remainder" class="speech-remainder"></span></span>
@@ -1257,11 +1270,6 @@
         </header>
         <p class="guest-loading" id="guest-loading" role="status"></p>
         <div id="guest-details" hidden>
-          <form id="guest-cheer-form" class="guest-cheer-form">
-            <label><span>응원 문구</span><select id="guest-cheer-message"></select></label>
-            <button type="submit" id="guest-cheer-send" class="pixel-button">응원 쪽지 보내기</button>
-            <p id="guest-cheer-status" role="status" hidden></p>
-          </form>
           <div class="profile-overview">
             <section class="profile-month" aria-labelledby="guest-month-heading">
               <div class="profile-month-heading">
