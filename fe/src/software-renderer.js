@@ -310,6 +310,7 @@ export class SoftwareRenderer {
       settings.tabletopPaper = material.userData.tabletopPaper;
       settings.glassFresnel = material.userData.glassFresnel;
       settings.glassReflection = material.userData.glassReflection;
+      settings.cupRefraction = material.userData.cupRefraction;
       settings.glassFoot = material.userData.glassFoot;
       settings.ceramicShadow = material.userData.ceramicShadow;
       settings.material = material;
@@ -537,6 +538,8 @@ export class SoftwareRenderer {
     const smooth = style.smooth;
     const glassFresnel = style.glassFresnel;
     const glassReflection = this.cafeWindowOnly && style.glassReflection;
+    const liquidReflection = glassReflection === 'liquid';
+    const cupRefraction = colors && target.cupRefractionSource && style.cupRefraction;
     const glassSun = glassReflection && this.sunlight?.amount > .004 ? this.sunlight : null;
     const normalSign = back ? -1 : 1;
     const localLights = colors && style.lit && target.localLights.length ? target.localLights : null;
@@ -553,7 +556,7 @@ export class SoftwareRenderer {
     const mirror = style.counterFinish ? target.counterMirror : null;
     const clipBelow = target.clipBelow;
     let nx = 0, ny = 0, nz = 0;
-    if (riverShadows || (!smooth && (localLights || (surfaceNormals && style.lit && style.depthWrite)))) {
+    if (riverShadows || (!smooth && (localLights || cupRefraction || (surfaceNormals && style.lit && style.depthWrite)))) {
       const ux = b.wx - a.wx, uy = b.wy - a.wy, uz = b.wz - a.wz;
       const vx = c.wx - a.wx, vy = c.wy - a.wy, vz = c.wz - a.wz;
       nx = uy * vz - uz * vy;
@@ -585,7 +588,7 @@ export class SoftwareRenderer {
           d = f * a.d + s * b.d + t * c.d;
         }
         if (d >= depth[pixel] || d > target.far) continue;
-        if (perspective && (texture || shadedBySun || localLights || riverShadows || smooth || clipBelow !== undefined)) {
+        if (perspective && (texture || shadedBySun || localLights || riverShadows || smooth || cupRefraction || clipBelow !== undefined)) {
           f *= d;
           s *= d;
           t *= d;
@@ -638,7 +641,8 @@ export class SoftwareRenderer {
           shade = (.904 + ny * .08) * ambient + direct * .135 * this.direct * directTransmission + .21 * this.flash;
         }
         let windowReflection = 0, lampReflection = 0, glassShadow = 0, glassScatter = 0;
-        if (glassFresnel || glassReflection) {
+        let opticalSample, opticalChord;
+        if (glassFresnel || glassReflection || cupRefraction) {
           const view = target.view;
           const wx = f * a.wx + s * b.wx + t * c.wx;
           const wy = f * a.wy + s * b.wy + t * c.wy;
@@ -653,6 +657,26 @@ export class SoftwareRenderer {
             ez = dz / distance;
           }
           const incidence = nx * ex + ny * ey + nz * ez;
+          if (cupRefraction) {
+            const eta = 1 / cupRefraction.ior;
+            const face = limit(incidence, 0, 1);
+            const factor = eta * face - Math.sqrt(1 - eta * eta * (1 - face * face));
+            const tx = (1 - eta) * ex + factor * nx;
+            const ty = (1 - eta) * ey + factor * ny;
+            const tz = (1 - eta) * ez + factor * nz;
+            const scale = cupRefraction.distance * .5 / (perspective ? Math.max(.16, d) : 1);
+            const shiftX = (view[0] * tx + view[4] * ty + view[8] * tz) * scale * width * target.projection[0];
+            const shiftY = (view[1] * tx + view[5] * ty + view[9] * tz) * scale * target.height * target.projection[5];
+            const sx = limit(x + Math.round(limit(shiftX, -13, 13)), 0, width - 1);
+            const sy = limit(y - Math.round(limit(shiftY, -13, 13)), 0, target.height - 1);
+            opticalSample = target.cupRefractionSource[sy * width + sx];
+            opticalChord = (.27 + .73 * face) / 2.2;
+          }
+          if (environment) {
+            const rx = 2 * incidence * nx - ex, ry = 2 * incidence * ny - ey, rz = 2 * incidence * nz - ez;
+            reflectedColor = sample(environment, .5 + Math.atan2(rz, rx) / (2 * Math.PI),
+              .5 + Math.asin(limit(ry, -1, 1)) / Math.PI);
+          }
           if (glassFresnel) {
             const grazing = 1 - limit(incidence, 0, 1);
             opacity *= glassFresnel.base + (glassFresnel.edge - glassFresnel.base) * grazing ** (glassFresnel.power ?? 5);
@@ -660,7 +684,7 @@ export class SoftwareRenderer {
           if (glassReflection) {
             sampleGlassReflection(this.glassSample, this.glassLight, this.glassProfiles, wx, wy, wz,
               2 * incidence * nx - ex, 2 * incidence * ny - ey, 2 * incidence * nz - ez,
-              nx, ny, nz, incidence, false, target.cafeLampOcclusion);
+              nx, ny, nz, incidence, liquidReflection, target.cafeLampOcclusion);
             windowReflection = this.glassSample[0];
             lampReflection = this.glassSample[1];
             if (glassSun) {
@@ -679,7 +703,7 @@ export class SoftwareRenderer {
           surfaceNormals[offset + 2] = style.lit ? nz : 0;
         }
         if (streetSurfaceTags && style.depthWrite) streetSurfaceTags[pixel] = streetTag;
-        if (!smooth && !shadedBySun && !texture && opacity === 255 && !style.sourceAtop && !localLights && !riverShadows && !mirror) {
+        if (!smooth && !shadedBySun && !texture && opacity === 255 && !style.sourceAtop && !localLights && !riverShadows && !mirror && !cupRefraction) {
           colors[pixel] = base;
           continue;
         }
@@ -735,16 +759,20 @@ export class SoftwareRenderer {
             : pixels(red | 0, green | 0, blueOut | 0);
           continue;
         }
-        const under = colors[pixel];
+        const under = opticalSample ?? colors[pixel];
         const underAlpha = under >>> 24;
         const remaining = underAlpha * (1 - opacity / 255);
         const sourceOpacity = style.sourceAtop ? opacity * underAlpha / 255 : opacity;
         const alpha = style.sourceAtop ? underAlpha : remaining + sourceOpacity;
         if (!alpha) continue;
+        const absorption = cupRefraction?.absorption;
+        const redThrough = absorption ? Math.exp(-absorption[0] * opticalChord) : 1;
+        const greenThrough = absorption ? Math.exp(-absorption[1] * opticalChord) : 1;
+        const blueThrough = absorption ? Math.exp(-absorption[2] * opticalChord) : 1;
         colors[pixel] = pixels(
-          ((red * sourceOpacity + (under & 255) * remaining) / alpha) | 0,
-          ((green * sourceOpacity + ((under >>> 8) & 255) * remaining) / alpha) | 0,
-          ((blueOut * sourceOpacity + ((under >>> 16) & 255) * remaining) / alpha) | 0,
+          ((red * sourceOpacity + (under & 255) * remaining * redThrough) / alpha) | 0,
+          ((green * sourceOpacity + ((under >>> 8) & 255) * remaining * greenThrough) / alpha) | 0,
+          ((blueOut * sourceOpacity + ((under >>> 16) & 255) * remaining * blueThrough) / alpha) | 0,
           alpha | 0
         );
       }
@@ -892,7 +920,20 @@ export class SoftwareRenderer {
     }
     transparent.sort((a, b) =>
       a.renderOrder - b.renderOrder || b.userData.distanceToCamera - a.userData.distanceToCamera);
-    for (const mesh of transparent) this.drawMesh(mesh, target);
+    let capturedStage;
+    for (const mesh of transparent) {
+      const optics = mesh.material.userData.cupRefraction;
+      if (optics && capturedStage !== optics.stage && this.viewFrustum.intersectsObject(mesh)) {
+        this.cupRefractionColors ??= new Uint32Array(this.colors.length);
+        if (this.cupRefractionColors.length !== this.colors.length) {
+          this.cupRefractionColors = new Uint32Array(this.colors.length);
+        }
+        this.cupRefractionColors.set(this.colors);
+        target.cupRefractionSource = this.cupRefractionColors;
+        capturedStage = optics.stage;
+      }
+      this.drawMesh(mesh, target);
+    }
     const exposure = roomExposure(this.roomDaylight, this.flash);
     const cafeDaylight = this.cafeWindowOnly ? windowDaylightStrength(this.roomDaylight, this.sunTransmission) : -1;
     paintPixelEdges(this.colors, this.depth, target.width, target.height, target.perspective, this.grade, camera,
