@@ -24,6 +24,6 @@ for (const provider of ['google', 'kakao']) {
 const index = new URL('index.html', output);
 const html = await readFile(index, 'utf8');
 await writeFile(index, html.replace(
-  '<strong id="settings-service-version"></strong>',
-  '<strong id="settings-service-version">v' + version + '</strong>'
+  /(<strong id="(?:settings|entry)-service-version">)<\/strong>/g,
+  `$1v${version}</strong>`
 ));

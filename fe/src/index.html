@@ -19,6 +19,7 @@
   <link rel="icon" href="./assets/kkagong_brand_logo.webp" type="image/webp">
   <link rel="preload" href="./assets/galmuri11.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./entry-loading.css">
   <link rel="stylesheet" href="./coffee-menu.css">
   <link rel="stylesheet" href="./task-notebook.css">
   <link rel="stylesheet" href="./room-tools.css">
@@ -30,6 +31,7 @@
   <link rel="stylesheet" href="./prop-picker.css">
   <link rel="stylesheet" href="./focus-timer.css">
   <link rel="stylesheet" href="./cafe-tutorial.css">
+  <script type="module" src="./entry-loading.js"></script>
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -251,11 +253,62 @@
     <symbol id="unlock-glyph" viewBox="0 0 16 16"><path d="M5 2h6v1h1v2h-2V4H6v3h8v7H2V7h2V3h1zm2 7v3h2V9z" fill-rule="evenodd"/></symbol>
   </svg>
 
-  <main class="workspace stage" aria-label="까공 스터디 카페">
+  <div class="entry-loading" id="entry-loading">
+    <div class="entry-scene">
+      <img class="entry-background" alt="" width="1672" height="941" fetchpriority="high">
+      <div class="entry-window" aria-hidden="true">
+        <img class="entry-cloud entry-cloud-large" data-cloud="large" alt="">
+        <img class="entry-cloud entry-cloud-medium" data-cloud="medium" alt="">
+        <img class="entry-cloud entry-cloud-small" data-cloud="small" alt="">
+        <div class="entry-stars">
+          <span class="entry-star" style="--x: 9%; --y: 8%; --phase: -.7s"></span>
+          <span class="entry-star" style="--x: 14%; --y: 31%; --phase: -2.5s"></span>
+          <span class="entry-star" style="--x: 21%; --y: 43%; --phase: -1.7s"></span>
+          <span class="entry-star entry-star-cross" style="--x: 41%; --y: 28%; --phase: -3.3s"></span>
+          <span class="entry-star" style="--x: 48%; --y: 4%; --phase: -1.4s"></span>
+          <span class="entry-star" style="--x: 51%; --y: 57%; --phase: -3.8s"></span>
+          <span class="entry-star entry-star-cross" style="--x: 61%; --y: 38%; --phase: -1.1s"></span>
+          <span class="entry-star" style="--x: 76%; --y: 32%; --phase: -2.2s"></span>
+          <span class="entry-star" style="--x: 92%; --y: 10%; --phase: -3.1s"></span>
+        </div>
+      </div>
+      <div class="entry-beacons" aria-hidden="true">
+        <span class="entry-beacon" style="--x: 614; --y: 502; --period: 4.7s; --phase: -2.9s"></span>
+        <span class="entry-beacon" style="--x: 763.5; --y: 438; --period: 3.8s; --phase: -.2s"></span>
+        <span class="entry-beacon" style="--x: 786.5; --y: 438; --period: 3.8s; --phase: -.2s"></span>
+        <span class="entry-beacon" style="--x: 885; --y: 505; --period: 4.5s; --phase: -1.4s"></span>
+        <span class="entry-beacon" style="--x: 957.5; --y: 465.5; --period: 3.4s; --phase: -2.6s"></span>
+        <span class="entry-beacon" style="--x: 1273; --y: 453; --period: 4.1s; --phase: -3.2s"></span>
+        <span class="entry-beacon" style="--x: 1496; --y: 490; --period: 4.9s; --phase: -4.1s"></span>
+      </div>
+      <span class="entry-prop entry-plant"><img src="./assets/entry-loading/ivy-sway.png" alt=""></span>
+      <img class="entry-prop entry-books" src="./assets/entry-loading/books.png" alt="">
+      <img class="entry-prop entry-lamp" src="./assets/entry-loading/lamp.png" alt="" width="145" height="156">
+      <img class="entry-prop entry-notebook" src="./assets/entry-loading/notebook.png" alt="">
+      <div class="entry-prop entry-cup">
+        <div class="entry-cup-shadow"></div>
+        <canvas class="entry-coffee" width="108" height="176" aria-hidden="true"></canvas>
+        <img class="entry-ice-art" src="./assets/entry-loading/coffee-ice.png" alt="" hidden>
+        <img class="entry-glass" src="./assets/entry-loading/tumbler.png" alt="">
+        <span class="entry-percent" id="entry-loading-percent" aria-hidden="true">0%</span>
+        <p class="entry-caption" id="entry-loading-status" role="status">카페를 준비하고 있어요</p>
+      </div>
+      <div class="entry-brand">
+        <span class="entry-tagline">나만의 작은 카페,</span>
+        <strong class="entry-logo">까공</strong>
+      </div>
+    </div>
+    <footer class="entry-credits">
+      <span class="entry-copyright">© 까공</span>
+      <strong id="entry-service-version"></strong>
+    </footer>
+    <progress class="sr-only" id="entry-loading-progress" max="100" value="0" aria-labelledby="entry-loading-status"></progress>
+  </div>
+  <main class="workspace stage" aria-label="까공 스터디 카페" inert>
     <div class="scene-viewport" id="scene-viewport">
       <canvas id="cafe-canvas" tabindex="0" aria-label="카페 지도. 드래그로 둘러볼 수 있어요."></canvas>
-      <div class="stage-status" id="stage-feedback">
-        <span id="stage-status" role="status">카페를 준비하고 있어요</span>
+      <div class="stage-status" id="stage-feedback" hidden>
+        <span id="stage-status" role="status"></span>
         <button type="button" class="pixel-button" id="retry-connection" hidden>다시 연결</button>
       </div>
     </div>
