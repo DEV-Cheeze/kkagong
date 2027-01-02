@@ -1536,7 +1536,7 @@ class CafeScene {
     }
     const windowTransmission = this.tableWindowLight?.moonlit ? moonTransmission : transmission;
     this.world.tabletopShadows.update(tabletopModels, this.tableWindowLight, windowTransmission,
-      cafe ? this.cafeLamp : this.lamp, cafe ? null : this.myRoom.tabletopLights);
+      cafe ? this.cafeLamp : null, cafe ? null : this.myRoom.tabletopLights);
     this.player.visible = this.seated && !isFirst;
     let animatedRoom = false;
     let baristaAt = Infinity;
