@@ -214,7 +214,6 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 .settings-detail span { flex: none; color: var(--muted); }
 .settings-detail strong { overflow-wrap: anywhere; text-align: end; }
 #settings-user-id, #settings-service-version { font: .8rem/1.4 var(--pixel); user-select: text; }
-.timer-sound-preview { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .settings-profile-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .settings-profile-actions .pixel-button { min-width: 0; padding-inline: 8px; text-align: center; white-space: normal; overflow-wrap: anywhere; }
 .settings-social-link, .settings-developer-coffee { grid-column: 1 / -1; }
@@ -331,7 +330,10 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 .seat-choice .pixel-button { min-height: 34px; padding-inline: 8px; font-size: .84rem; }
 .seat-choice .icon-button { width: 34px; height: 34px; padding: 0; }
 .seat-choice .icon { width: 14px; height: 14px; }
-.timer-stack { display: grid; justify-items: center; gap: 12px; width: min(720px, 100% - 32px); pointer-events: none; }
+.timer-stack {
+  display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 12px;
+  width: min(720px, 100% - 32px); pointer-events: none;
+}
 .timer-stack > * { pointer-events: auto; }
 .timer-stack > .timer-dock {
   display: grid; width: max-content; min-width: 0; max-width: 100%; pointer-events: none; user-select: none;
@@ -628,7 +630,9 @@ input[type="range"] { width: 100%; margin: 5px 0 0; height: 24px; accent-color: 
 }
 @media (max-width: 330px) {
   .timer-stack { width: calc(100% - 12px); }
+  .timer-dock-controls { gap: 4px; padding-inline: 5px; }
   .timer-dock .icon-button { width: 28px; }
+  .dock-time { width: max(51px, 5ch); }
   .dock-actions { --dock-button-width: 28px; }
 }
 

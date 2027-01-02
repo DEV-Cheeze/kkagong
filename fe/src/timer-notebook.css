@@ -25,7 +25,12 @@
 }
 .timer-book-cover::before { left: 0; width: calc(50% + 1px); }
 .timer-book-cover::after { right: 0; transform: scaleX(-1); }
-.timer-book-pages { --wheel-row: 23px; position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); }
+.timer-book-pages {
+  --wheel-row: 23px; position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr);
+  /* Turning pages can temporarily extend past the scroll viewport. */
+  scrollbar-width: none;
+}
+.timer-book-pages::-webkit-scrollbar { display: none; }
 /* Both spreads size the same track, even when only one is visible. */
 .timer-book-spread {
   grid-area: 1 / 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 306px;
@@ -206,7 +211,7 @@
   .room-settings:has(> .settings-panel:not([inert])) { z-index: 14; }
   .timer-book-pages {
     max-height: calc(100dvh - 112px - var(--book-top) - var(--book-bottom));
-    overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+    overflow: hidden auto; overscroll-behavior: contain;
   }
 }
 @media (max-width: 625px) {
