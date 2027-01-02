@@ -993,15 +993,19 @@ async function buildCounter(parent, backWall) {
   buildCafeCounterSection(g, left, step, dessertSurface, front, depth);
   buildCafeCounterSection(g, step, right, counterSurface, front, depth);
 
-  const { x, y, z, width: displayWidth, depth: displayDepth, height } = dessertDisplay;
-  const stack = groupAt(g, x, y, z);
-  const displayLights = buildDisplayCase(stack, { x: 0, y: 0, z: 0, width: displayWidth, depth: displayDepth, height });
+  const { x: displayX, y: displayY, z: displayZ, width: displayWidth, depth: displayDepth, height: lowerHeight } = dessertDisplay;
+  const stack = groupAt(g, displayX, displayY, displayZ);
+  const displayFront = front - displayZ;
+  const displayBack = -displayDepth / 2 + .015;
+  const displayLights = buildDisplayCase(stack, {
+    x: 0, y: 0, z: 0, width: displayWidth, depth: displayDepth, height: lowerHeight
+  });
   spillDisplayLight(displayLights, {
-    width: displayWidth, glassFront: displayDepth / 2 - .015,
-    counterFront: front - z, floorY: .005 - dessertSurface
+    width: displayWidth, glassFront: -displayBack,
+    counterFront: displayFront, floorY: .005 - dessertSurface
   });
   const bakeryService = buildBakeryDisplay(stack, {
-    ...bakeryDisplay, x: bakeryDisplay.x - x, y: bakeryDisplay.y - y, z: bakeryDisplay.z - z
+    ...bakeryDisplay, x: bakeryDisplay.x - displayX, y: bakeryDisplay.y - displayY, z: bakeryDisplay.z - displayZ
   });
   await yieldToBrowser();
 
@@ -1079,7 +1083,7 @@ async function buildCounter(parent, backWall) {
     offerDessert: { x: dessertX, y: counterSurface + .003, z: front - .25,
       staffX: dessertX - .09, staffZ: dessertStaffZ, heading: 0 }
   };
-  return { speaker, menuBoard, shadows, displayLights, baristaStation, rearPrep: storage.nook };
+  return { speaker, menuBoard, shadows, baristaStation, displayLights, displayWidth, displayFront, displayBack, rearPrep: storage.nook };
 }
 
 function yieldToBrowser() {
@@ -1096,7 +1100,9 @@ export async function createCafeMap(scene) {
   const ceiling = buildCeiling(interior);
   await yieldToBrowser();
   const furnishings = groupAt(interior);
-  const { speaker, menuBoard, shadows, displayLights, baristaStation, rearPrep } = await buildCounter(furnishings, walls.back.full);
+  const {
+    speaker, menuBoard, shadows, baristaStation, displayLights, displayWidth, displayFront, displayBack, rearPrep
+  } = await buildCounter(furnishings, walls.back.full);
   interior.cafeCounterShadows = shadows;
   await yieldToBrowser();
   const seats = buildCafeSeating(furnishings).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
@@ -1111,8 +1117,7 @@ export async function createCafeMap(scene) {
     shadeCafeWall(mesh, face, cafeRearInterior, lateral, { objects: [rearPrep, vent] });
   }
   const { ready } = await prepareCafeStaticShadows(furnishings, ceiling.shadowCasters, walls, storefrontOpenings, {
-    lights: displayLights, width: dessertDisplay.width, front: counterTop.front - dessertDisplay.z,
-    back: -dessertDisplay.depth / 2 + .015
+    lights: displayLights, width: displayWidth, front: displayFront, back: displayBack
   });
   await yieldToBrowser();
   // Keep the spotlights and the composited shelf wash outside the static mesh batch.
