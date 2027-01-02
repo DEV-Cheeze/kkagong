@@ -752,6 +752,9 @@
       <img class="barista-speech-portrait" src="./assets/sweetsants-barista-portrait.png" alt="" width="34" height="27">
       <span class="barista-speech-bubble paper-panel"><span id="barista-speech-text"></span><span id="barista-speech-remainder" class="speech-remainder"></span></span>
     </div>
+    <div class="cheer-confirmation paper-panel" aria-hidden="true" hidden>
+      <span></span><span class="speech-remainder"></span>
+    </div>
     <div class="sr-only" id="barista-announcement" role="status" aria-atomic="true"></div>
     <span class="button-tooltip cheer-note-hint" id="cheer-note-hint" aria-hidden="true" hidden>응원 쪽지 읽기</span>
     <div class="presence-labels" id="presence-labels" aria-label="접속 중인 손님"></div>
@@ -981,6 +984,10 @@
   </dialog>
 
   <dialog id="timer-focus-screen" class="timer-focus-screen" aria-labelledby="focus-timer-heading">
+    <div class="cheer-confirmation paper-panel" aria-hidden="true" hidden>
+      <span></span><span class="speech-remainder"></span>
+    </div>
+    <div class="sr-only" id="focus-cheer-announcement" role="status" aria-atomic="true"></div>
     <canvas class="focus-visualizer" id="focus-visualizer" width="1" height="1" aria-hidden="true"></canvas>
     <div class="focus-screen-layout">
       <header class="focus-screen-header">
@@ -1023,9 +1030,15 @@
       <div class="focus-screen-main">
         <section class="focus-screen-clock" aria-labelledby="focus-timer-heading">
           <h2 class="sr-only" id="focus-timer-heading">확장 타이머</h2>
-          <p class="focus-screen-status" role="status" aria-atomic="true">
-            <span id="focus-screen-mode">집중</span><span id="focus-screen-state">대기</span>
-          </p>
+          <div class="focus-screen-heading">
+            <p class="focus-screen-status" role="status" aria-atomic="true">
+              <span id="focus-screen-mode">집중</span><span id="focus-screen-state">대기</span>
+            </p>
+            <p class="focus-screen-cheer" id="focus-screen-cheer" aria-hidden="true" hidden>
+              <span id="focus-screen-cheer-icon"></span>
+              <span id="focus-screen-cheer-title"></span><span class="focus-screen-cheer-sender" id="focus-screen-cheer-sender"></span>
+            </p>
+          </div>
           <output id="focus-screen-time" class="focus-screen-time pixel-type" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
           <div class="focus-screen-cycle">
             <span>집중 사이클</span>
