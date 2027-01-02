@@ -117,10 +117,13 @@ const arrowKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowLeft']);
 const panKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 const PREFERENCES = 'sweetsants-room-v1';
 const NOTE = 'sweetsants-notebook-v1';
+const seatLayoutVersion = 1;
 const previousBenchSeats = new Map([
   ['wall-b', 'lower-bench-1'], ['lower-bench-2', 'lower-bench-1'],
   ['left-bench-1', 'lower-bench-1'], ['left-bench-2', 'lower-bench-1'],
-  ['left-bench-3', 'window-bench-1'], ['left-bench-4', 'window-bench-2'], ['left-bench-5', 'window-bench-3']
+  ['left-bench-3', 'window-bench-2'], ['left-bench-4', 'window-bench-3'], ['left-bench-5', 'window-bench-3'],
+  ['window-bench-1', 'window-bench-2'], ['window-bench-2', 'window-bench-3'],
+  ['right-front-bench-1', 'right-front-bench-2']
 ]);
 let scene;
 let presence;
@@ -161,7 +164,9 @@ const savedSeat = typeof preferences?.seat === 'string' ? preferences.seat : 'wi
 if (Number.isFinite(preferences?.cameraHeight)) cameraHeight.input.valueAsNumber = preferences.cameraHeight;
 const session = {
   space: nickname && preferences?.space === 'my-room' ? 'my-room' : 'cafe',
-  seat: previousBenchSeats.get(savedSeat) ?? savedSeat,
+  // The old and new layouts both use window-bench-2 for different seats.
+  seat: preferences?.seatLayoutVersion === seatLayoutVersion
+    ? savedSeat : (previousBenchSeats.get(savedSeat) ?? savedSeat),
   seated: Boolean(preferences?.seated && nickname && order),
   nickname,
   showNames: preferences?.showNames !== false,
@@ -462,7 +467,7 @@ function showRoomClock() {
 
 function persist() {
   try {
-    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides,
+    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides, seatLayoutVersion,
       style: { ...preferences?.style, prop: tableStyle.prop, propColor: tableStyle.propColor }
     }));
   } catch {

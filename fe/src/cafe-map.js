@@ -1,9 +1,15 @@
 import * as THREE from './vendor/three.module.min.js';
-import { addMesh, batch, box, canvasTexture, cylinder, groupAt, lathe, mapped, offsetMeshDepth, plane, randomFrom, rod, roundedBlock, tagOutlineMeshes } from './scene-mesh.js';
+import { addMesh, batch, box, canvasTexture, cylinder, groupAt, lathe, mapped, offsetMeshDepth, plane, randomFrom, rod, roundedBlock, tagOutlineMeshes, tagPropContours } from './scene-mesh.js';
 import { ink, leafTexture } from './cafe-materials.js';
 import { chair } from './furniture/cafe-chair.js';
 import { buildPlant } from './furniture/cafe-potted-plant.js';
 import { buildCounterShelf } from './furniture/cafe-counter-shelf.js';
+import { buildCounterCorner } from './furniture/cafe-counter-corner.js';
+import { buildCafeCounterPromoPoster } from './furniture/cafe-counter-promo-poster.js';
+import { buildCounterHangingPlant } from './furniture/cafe-counter-hanging-plant.js';
+import { buildWallHangingPlant } from './furniture/cafe-wall-hanging-plant.js';
+import { buildCafeWallPoster } from './furniture/cafe-wall-poster.js';
+import { buildCafePrepDishes } from './furniture/cafe-prep-dishes.js';
 import { buildDisplayCase } from './furniture/cafe-display-case.js';
 import { spillDisplayLight } from './furniture/cafe-display-lighting.js';
 import { buildCafeSeating } from './cafe-seating.js';
@@ -12,7 +18,7 @@ import { bakeCafeFloorShadow } from './cafe-floor-shadow.js';
 import { cafeRearInterior, cafeRoomInterior, shadeCafeBeam, shadeCafeCeilings, shadeCafeWall, shadeRoomTrim } from './cafe-room-shadows.js';
 import { bakeCounterShadows, prepTop } from './counter-lighting.js';
 import { bakeryDisplay, counterTop, dessertDisplay } from './cafe-counter-layout.js';
-import { addCafeCounterPanel, buildCafeCounterSection } from './furniture/cafe-counter.js';
+import { addCafeCounterPanel, buildCafeCounterSection, buildCafeCounterSlab } from './furniture/cafe-counter.js';
 import { buildBakeryDisplay } from './furniture/cafe-bakery-display.js';
 import { buildEspressoMachine } from './furniture/cafe-espresso-machine.js';
 import { buildCoffeeGrinder } from './furniture/cafe-coffee-grinder.js';
@@ -261,6 +267,26 @@ function buildRearSpace(wall, cut, ground, plaster) {
   for (let i = -2; i <= 2; i++) box(vent, '#94998a', 0, i * .041, .052, .25 - Math.abs(i) * .035, .010, .009, false);
 }
 
+function buildWallDecor(walls) {
+  const mount = (side, y, z) => groupAt(walls[side].full,
+    (z - roomCenterZ) * (side === 'left' ? -1 : 1), y, .082);
+  const random = randomFrom(8243);
+  const posters = [0, 1, 2];
+  for (const [side, y, start, end] of [
+    ['left', 2.54, -4.26, -2.92], ['right', 2.41, -2.72, -1.59], ['right', 2.40, 2.56, 3.58]
+  ]) {
+    const [design] = posters.splice(Math.floor(random() * posters.length), 1);
+    const poster = mount(side, y, start + (end - start) * random());
+    buildCafeWallPoster(poster, design, (random() - .5) * .052);
+  }
+  for (const [index, [side, y, z]] of [
+    ['left', 2.17, -.33], ['right', 2.38, 1.0], ['right', 2.43, 5.17]
+  ].entries()) {
+    const plant = mount(side, y, z);
+    buildWallHangingPlant(plant, index);
+  }
+}
+
 function roundedPipe(points, width, bendRadius = .23) {
   const path = new THREE.CurvePath();
   const joints = points.map(point => new THREE.Vector3(...point));
@@ -408,6 +434,11 @@ function buildCeiling(scene) {
     rod(full, '#aa9c86', [x - .03, 3.485, -1.51], [x + .03, 3.485, -1.51], .090, 8, false);
     box(full, '#a2927a', x, 3.581, -1.51, .023, .194, .035, false);
   }
+
+  const ceilingUnderside = wallH - .015;
+  buildCounterHangingPlant(ceiling, {
+    x: 3.46, y: ceilingUnderside - .83, z: -5.61, ceiling: ceilingUnderside, finish: '#f7eedf'
+  });
 
   shadeCafeCeilings(ceiling, mainCeiling, rearCeiling);
   batch(ceiling);
@@ -691,11 +722,12 @@ function buildBackCounter(parent, backWall) {
   };
   const topBack = prepTop.back - front;
   const topFront = prepTop.front - front;
-  counterSlab(prep, center, surface, (topBack + topFront) / 2, prepTop.right - prepTop.left, topFront - topBack);
+  buildCafeCounterSlab(prep, center, surface, (topBack + topFront) / 2, prepTop.right - prepTop.left, topFront - topBack);
 
   const goods = groupAt(prep);
   worktopMicrowave(goods, -2.276, surface, -.376);
   worktopBlender(goods, -1.371, surface, -.333, '#dfd7c4');
+  buildCafePrepDishes(goods, { y: surface, z: -.337 });
   const tubs = new THREE.MeshLambertMaterial({ color: '#b4afa4', transparent: true, opacity: .37, depthWrite: false });
   for (const [column, x] of [-.79, -.51].entries()) for (let i = 0; i < 3; i++) {
     const at = surface + .071 + i * .139;
@@ -821,6 +853,7 @@ function countertopDisplay(parent) {
   for (const { x, z, yaw, ...jar } of teaJars) {
     buildCafeTeaJar(groupAt(counterProps, x, surface, z, yaw), jar);
   }
+  tagPropContours(counterProps, { staticModel: true });
 
   // Keep a pick volume where the clipboard will be after the counter is batched.
   board.updateWorldMatrix(true, false);
@@ -829,17 +862,6 @@ function countertopDisplay(parent) {
   mesh.matrix.copy(board.matrixWorld).multiply(new THREE.Matrix4().makeTranslation(0, 0, .012));
   mesh.updateMatrixWorld(true);
   return { id, mesh, anchor: board.localToWorld(new THREE.Vector3(0, .17, .047)) };
-}
-
-const counterVarnish = new THREE.MeshLambertMaterial({ color: '#bc8f62', flatShading: true });
-counterVarnish.userData.counterFinish = true;
-
-function counterSlab(parent, x, surface, z, width, depth) {
-  box(parent, '#a97b52', x, surface - .031, z, width, .062, depth);
-  const color = surface === counterTop.level ? counterVarnish : '#bd9367';
-  const top = plane(parent, color, x, surface + .0015, z, width, depth);
-  top.rotation.x = -Math.PI / 2;
-  top.receiveShadow = true;
 }
 
 function displayCake(parent, x, y, z, variant) {
@@ -860,7 +882,7 @@ function displayCake(parent, x, y, z, variant) {
   box(slice, '#f3c29c', -.009, .164, .002, .024, .009, .024);
 }
 
-function buildCounter(parent, backWall, leafMaterials) {
+function buildCounter(parent, backWall) {
   const g = groupAt(parent);
   const { left, split: step, right, front, depth, displayLevel: dessertSurface, level: counterSurface } = counterTop;
   const centerZ = front - depth / 2;
@@ -888,12 +910,17 @@ function buildCounter(parent, backWall, leafMaterials) {
   const goods = groupAt(g);
   const espresso = groupAt(goods, 1.58, counterSurface, -4.83);
   const service = buildEspressoMachine(espresso);
+  for (const [offset, tone, seed] of [[-.50, 'cream', 731], [.034, 'rose', 518]]) {
+    const stand = groupAt(goods, espresso.position.x + offset, counterSurface + .002, espresso.position.z + .551, -.045);
+    buildCafeCounterPromoPoster(stand, { copy: 'Advertise\nHere', tone, seed });
+    tagPropContours(stand, { staticModel: true });
+  }
   const equipmentPoint = ({ position }, [x, y, z]) => [(position.x + x) * room.widthScale, position.y + y, position.z + z];
   const grinder = groupAt(goods, 2.88, counterSurface, -5.16);
   const grind = buildCoffeeGrinder(grinder);
 
   const menuBoard = countertopDisplay(goods);
-  buildPlant(goods, leafMaterials, 231, 3.78, -4.79, .48, '#88654c', counterSurface + .002);
+  buildCounterCorner(goods, counterSurface);
   const { shelf, speaker } = counterShelf(backWall);
   const prep = buildBackCounter(parent, backWall);
   for (const group of [goods, prep.goods]) group.traverse(mesh => {
@@ -957,16 +984,12 @@ export function createCafeMap(scene) {
   const interior = groupAt(scene);
   interior.scale.x = room.widthScale;
   const { walls, neutralGlazing } = buildEnvelope(interior);
+  buildWallDecor(walls);
   const ceiling = buildCeiling(interior);
   const furnishings = groupAt(interior);
-  const leafMaterials = [
-    ['#354a35','#536c43','#829263'],
-    ['#354a3c','#50694b','#6f8a63'],
-    ['#2e4636','#425d3e','#7f965c']
-  ].map(colors => mapped(leafTexture(colors), '#ffffff', { alphaTest: .5, side: THREE.DoubleSide }));
-  const { speaker, menuBoard, shadows, displayLights, baristaStation } = buildCounter(furnishings, walls.back.full, leafMaterials);
+  const { speaker, menuBoard, shadows, displayLights, baristaStation } = buildCounter(furnishings, walls.back.full);
   interior.cafeCounterShadows = shadows;
-  const seats = buildCafeSeating(furnishings, leafMaterials).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
+  const seats = buildCafeSeating(furnishings).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
   interior.roomFloorShadow = bakeCafeFloorShadow(furnishings, Object.values(walls).map(wall => wall.full));
   // Keep the display lights and their targets attached while batching the static furniture meshes.
   interior.attach(displayLights);
