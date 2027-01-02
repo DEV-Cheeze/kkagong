@@ -22,8 +22,7 @@ const fragmentShader = `
   }
 `;
 
-export function createDisplaySpillPass(frameDepth) {
-  const frameTexel = { value: new THREE.Vector2() };
+export function createDisplaySpillPass(frameDepth, frameTexel) {
   const stage = new THREE.Scene();
   const geometry = new THREE.PlaneGeometry(1, 1);
   const scale = new THREE.Vector3();
@@ -48,8 +47,6 @@ export function createDisplaySpillPass(frameDepth) {
       renderer.compile(stage, camera);
     },
     render(renderer, camera, glows) {
-      renderer.getDrawingBufferSize(frameTexel.value);
-      frameTexel.value.set(1 / frameTexel.value.x, 1 / frameTexel.value.y);
       for (const [index, glow] of glows.entries()) {
         const plane = planes[index] ?? addPlane();
         const { width, height } = glow.geometry.parameters;

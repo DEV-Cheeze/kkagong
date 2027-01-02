@@ -1,6 +1,7 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { addMesh, box, canvasTexture, cylinder, groupAt, horizontalPlane, offsetMeshDepth, plane, rod, roundedBlock, roundedShape } from '../scene-mesh.js';
 import { radialGlow } from '../pixel-glow.js';
+import { compositeDisplaySpill } from '../props/device-display-glow.js';
 import { buildCroissant } from './bakery/croissant.js';
 import { steelEnvironment } from './cafe-steel.js';
 
@@ -98,7 +99,7 @@ function buildOvenLights(oven) {
   const insideLights = [-.325, .325].map(x => {
     covers.push(box(oven, bulbs, x, .662, -.093, .065, .030, .056, false));
     const glow = plane(oven, halo, x, .648, -.052, .28, .24);
-
+    compositeDisplaySpill(glow);
     glows.push(glow);
     const spot = new THREE.SpotLight(lampColor, 0, .73, .58, .78, 2);
     spot.name = 'oven-interior-light';
@@ -108,11 +109,11 @@ function buildOvenLights(oven) {
     return spot;
   });
   const glassGlow = plane(oven, halo, 0, .525, faceZ - .041, .82, .29);
-
+  compositeDisplaySpill(glassGlow);
   glows.push(glassGlow);
   const floor = horizontalPlane(oven, spill, 0, -.124, .758, 1.28, .95);
   floor.name = 'oven-floor-glow';
-
+  compositeDisplaySpill(floor);
   const outward = new THREE.SpotLight(lampColor, 0, 1.17, .66, .82, 2);
   outward.name = 'oven-spill-light';
   outward.position.set(0, .45, faceZ + .026);

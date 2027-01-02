@@ -14,7 +14,7 @@ import { cafeCounterShadowShader, counterReflectLevel } from './counter-lighting
 import { glassFootLighting, glassLampProfiles, glassLightLevels, glassReflectionShader, glassSunResponse } from './glass-lighting.js';
 import { tabletopShadowLimit, tabletopShadowShader } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
-import { counterFinishAlpha, counterReflectionLayer, counterReflectionShader, createCounterMirror } from './counter-mirror.js';
+import { counterFinishAlpha, counterWoodAlpha, counterReflectionLayer, counterReflectionShader, createCounterMirror } from './counter-mirror.js';
 import { cloudInk, inkStyle, propContourStyle, riverInkBand, streetInkBand } from './pixel-style.js';
 import { activeCafeLampMask, cafeContactShadowStrength, cafeLampLightShader, cafeLightVolume, createCafeLampTextures,
   defaultCafeLampAppearance, lampBounce, lampGain, lampHighlights, lampOcclusionShader, lightningBounce, roomExposure, trackLightColor, worldLampBounds } from './cafe-lighting.js';
@@ -125,11 +125,12 @@ const cafeLightFragment = THREE.ShaderChunk.lights_fragment_begin.replace('Incid
 function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeLighting, glassLights, streetUniforms, streetGlassUniforms, cupRefraction) {
   const litSurface = material.isMeshLambertMaterial || material.isMeshStandardMaterial;
   const tabletopPaper = material.userData.tabletopPaper;
-  const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade || tabletopPaper) && material.depthWrite && !material.transparent;
+  const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade || material.userData.counterWood || tabletopPaper) && material.depthWrite && !material.transparent;
   const marksModels = material.userData.outlineSlots && material.depthWrite && !material.transparent;
   const ceramicShadow = material.userData.ceramicShadow;
   const guestMarker = 'vec4(1.0, 0.0, 0.0, 0.0)';
   const surfaceAlpha = material.userData.counterFinish ? counterFinishAlpha.toFixed(2)
+    : material.userData.counterWood ? counterWoodAlpha.toFixed(3)
     : material.userData.streetLeaves ? '.54 + .38 * clamp(vMapUv.y, 0.0, 1.0)'
     : material.userData.streetSurface ? '.97'
     : tabletopPaper ? tabletopPaperAlpha.toFixed(3)
@@ -140,9 +141,12 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   // Nonzero red without normal alpha marks visible pixels of the selected guest.
   // Two full components distinguish cloud coverage from any encoded unit normal.
   const displayLight = material.userData.displayLight;
+  const independentExposure = material.userData.independentExposure;
   const surface = displayLight ? 'vec4(' + (selected ? '1.0' : '0.0') + ', avatarLight, 1.0, .125)'
     : selected ? guestMarker
     : material.cloudOutline ? 'vec4(gl_FragColor.a, 1.0, 1.0, 1.0)'
+    : independentExposure === 'outlined' ? 'vec4(normal * .5 + .5, .625)'
+    : independentExposure ? 'vec4(0.0, 0.0, 0.0, .25)'
     : material.userData.glassFoot ? 'vec4(0.0, 0.0, .75, 1.0)'
     : receivesSun ? 'vec4(' + surfaceNormal + ', ' + surfaceAlpha + ')' : 'vec4(0.0)';
   const riverShadows = material.riverShadows;
@@ -337,6 +341,7 @@ const fragmentShader = `
   ${cafeCounterShadowShader}
   ${displayBounceShader}
   ${displayDaylightShader}
+  ${displayDaylightShader}
   ${windowLightShader}
   ${tabletopShadowShader}
   ${cafeLampLightShader}
@@ -406,11 +411,11 @@ const fragmentShader = `
       + lift * vec3(${glassFootLighting.tint.map(value => value.toFixed(2)).join(', ')});
   }
 
-  vec3 applyRoomLighting(vec3 rgb, float depth, vec3 normal, out float inkExposure, out vec3 position) {
+  vec3 applyRoomLighting(vec3 rgb, float depth, vec3 normal, out float inkExposure, out vec3 position, float surface) {
     vec2 ray = (vUv * 2.0 - 1.0 - cameraOffset) * cameraScale;
     if (perspective) ray *= depth;
     position = (cameraWorld * vec4(ray, -depth, 1.0)).xyz;
-    rgb = reflectCounter(rgb, position);
+    rgb = reflectCounter(rgb, position, surface);
     vec3 roomPoint = (position - roomOrigin) / roomSpan;
     if (any(lessThan(roomPoint, vec3(0.0))) || any(greaterThan(roomPoint, vec3(1.0)))) {
       inkExposure = 1.0;
@@ -424,10 +429,13 @@ const fragmentShader = `
     float albedo = .34 + .66 * max(rgb.r, max(rgb.g, rgb.b));
     vec4 reflectedLamp = vec4(0.0);
     vec4 flux = vec4(0.0);
-    vec3 specular;
+    bool wood = abs(surface - ${counterWoodAlpha}) < .003 || abs(surface - ${counterFinishAlpha}) < .006;
+    vec3 woodView = wood ? (perspective ? normalize(cameraWorld[3].xyz - position) : cameraWorld[2].xyz) : vec3(0.0);
+    vec3 specular = vec3(0.0);
     if (lampStrength > 0.0) {
-      flux = sampleCafeLampLight(position, normal, true, reflectedLamp, vec3(0.0), specular) * lampStrength;
+      flux = sampleCafeLampLight(position, normal, true, reflectedLamp, woodView, specular) * lampStrength;
       reflectedLamp *= lampStrength;
+      specular *= lampStrength;
     }
     float intensity = flux.a;
     float excess = max(0.0, intensity - ${lampHighlights.knee});
@@ -440,7 +448,8 @@ const fragmentShader = `
     float bounce = flash * mix(${lightningBounce.minimum}, 1.0, roomPoint.z * roomPoint.z);
     inkExposure = .12 + .88 * exposure;
     return (rgb * interiorGrade + albedo * insideFill) * exposure
-      + albedo * (directLight + reflectedLamp.rgb * ${lampBounce.color} + lightningTint * bounce);
+      + albedo * (directLight + reflectedLamp.rgb * ${lampBounce.color} + lightningTint * bounce)
+      + specular / (1.0 + 3.0 * max(specular.r, max(specular.g, specular.b)));
   }
 
   ${streetLightEffectsShader}
@@ -502,6 +511,11 @@ const fragmentShader = `
       float down = worldDepth(vUv - vec2(0.0, texel.y));
       float up = worldDepth(vUv + vec2(0.0, texel.y));
       vec4 surface = texture2D(frameSurface, vUv);
+      if (abs(surface.a - .25) < .01 && max(surface.r, max(surface.g, surface.b)) < .01) {
+        gl_FragColor = vec4(rgb, source.a);
+        return;
+      }
+      bool fixedExposure = abs(surface.a - .625) < .006;
       bool smoothProp = abs(surface.a - ${smoothPropContourAlpha}) < .003;
       bool tabletopPaper = abs(surface.a - ${tabletopPaperAlpha}) < .003 || abs(surface.a - ${selectedTabletopPaperAlpha}) < .002;
       bool propContour = tabletopPaper || smoothProp || abs(surface.a - ${propContourAlpha}) < .003;
@@ -511,7 +525,23 @@ const fragmentShader = `
       bool glassFoot = surface.a > .95 && surface.r < .04 && surface.g < .04 && abs(surface.b - .75) < .035;
       vec3 normal = surface.a > .5 && !glassFoot ? normalize(mat3(cameraWorld) * (surface.xyz * 2.0 - 1.0)) : vec3(0.0);
       vec3 baseColor = rgb;
-      rgb = applyRoomLighting(rgb, center, normal, inkExposure, position);
+      if (fixedExposure) {
+        vec2 ray = (vUv * 2.0 - 1.0 - cameraOffset) * cameraScale;
+        if (perspective) ray *= center;
+        position = (cameraWorld * vec4(ray, -center, 1.0)).xyz;
+        vec4 bounce;
+        vec3 specular;
+        vec3 lamp = vec3(0.0);
+        if (lampStrength > 0.0) {
+          lamp = sampleCafeLampLight(position, normal, false, bounce, vec3(0.0), specular).rgb
+            * lampStrength * (.14 + .19 * max(0.0, normal.y));
+        }
+        float sky = sampleDisplayDaylight(normal);
+        rgb += (.25 + .75 * baseColor) * (lamp + sky * vec3(${displayDaylightTint.map(channel => channel.toFixed(2)).join(', ')}));
+        inkExposure = 1.0;
+      } else {
+        rgb = applyRoomLighting(rgb, center, normal, inkExposure, position, surface.a);
+      }
       float bend = max(left + right, up + down) - 2.0 * center;
       bool street = perspective && hasStreet && position.z >= ${streetInkBand.frontZ.toFixed(2)}
         && position.y >= ${streetInkBand.bottom} && position.y <= ${streetInkBand.top};
@@ -525,15 +555,17 @@ const fragmentShader = `
       rgb = clamp(floor(rgb / colorStep + 0.5) * colorStep, 0.0, 1.0);
       rgb = applyStreetSunlight(rgb, position);
       rgb += streetLightBloom(center) + streetAtmosphere(position);
-      rgb = applyRoomFloorShadow(rgb, position, cafeContactStrength);
-      if (hasCafeDisplayLight && surface.a > .5 && !glassFoot) {
+      if (!fixedExposure) rgb = applyRoomFloorShadow(rgb, position, cafeContactStrength);
+      if (hasCafeDisplayLight && !fixedExposure && surface.a > .5 && !glassFoot) {
         float bounce = sampleCafeDisplayLight(position, normal);
         rgb += bounce * vec3(${displayBounceTint.map(channel => channel.toFixed(2)).join(', ')}) * (.22 + .78 * baseColor);
       }
       if (!glassFoot) rgb = applyWindowSunlight(rgb, baseColor, position, surface);
-      rgb = applyCafeCounterShadow(rgb, position, cafeContactStrength);
-      if (glassFoot) rgb = lightGlassFoot(rgb);
-      else if (!tabletopPaper) rgb = applyTabletopShadow(rgb, position);
+      if (!fixedExposure) {
+        rgb = applyCafeCounterShadow(rgb, position, cafeContactStrength);
+        if (glassFoot) rgb = lightGlassFoot(rgb);
+        else if (!tabletopPaper) rgb = applyTabletopShadow(rgb, position);
+      }
       if (surface.a > .98) {
         // Ignore small normal-length errors from the 8-bit render target.
         float shade = max(0.0, .993 - length(surface.xyz * 2.0 - 1.0)) * cafeContactStrength;
@@ -625,7 +657,6 @@ export class WebGLPixelRenderer {
     this.target.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
     this.target.depthTexture.magFilter = THREE.NearestFilter;
     this.target.depthTexture.minFilter = THREE.NearestFilter;
-    this.displaySpillPass = createDisplaySpillPass({ value: this.target.depthTexture });
 
     this.streetReflection = createStreetReflection();
     this.streetLightEffects = createStreetLightEffects(this.target.textures[2]);
@@ -748,6 +779,7 @@ export class WebGLPixelRenderer {
     this.output.add(quad);
     this.screen = new THREE.Camera();
     this.renderer.compile(this.output, this.screen);
+    this.displaySpillPass = createDisplaySpillPass(this.uniforms.frameDepth, this.uniforms.texel);
     this.displaySpillPass.compile(this.renderer, this.screen);
   }
 
@@ -1392,7 +1424,10 @@ export class WebGLPixelRenderer {
       if (object.staticDraws) staticDraws.push(object.staticDraws);
       if (!object.isMesh) return;
       const { material } = object;
-      if (material.userData.displaySpill) this.displayGlows.push(object);
+      if (material.userData.displaySpill) {
+        if (material.opacity > 0) this.displayGlows.push(object);
+        return;
+      }
       if (material.cloudOutline) hasClouds = true;
       if (material.userData.streetSurface) hasStreet = true;
       if (material.userData.cupRefraction && material.visible && object.layers.test(camera.layers)) {

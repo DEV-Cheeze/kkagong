@@ -1,6 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { box, groupAt, horizontalPlane, offsetMeshDepth, plane, roundedBlock } from '../scene-mesh.js';
-import { lightDisplayShelves } from './cafe-display-lighting.js';
 import { buildCroissant } from './bakery/croissant.js';
 import { buildVanillaMadeleine } from './bakery/vanilla-madeleine.js';
 import { buildBerryMousse } from './desserts/berry-mousse.js';
@@ -14,6 +13,7 @@ import { buildLemonCupcake } from './desserts/lemon-cupcake.js';
 import { buildStrawberry } from './desserts/strawberry.js';
 import { buildStrawberryCup } from './desserts/strawberry-cup.js';
 import { buildVanillaParfait } from './desserts/vanilla-parfait.js';
+import { lightDisplayShelves } from './cafe-display-lighting.js';
 import { displayCaseGlass as glass } from './cafe-display-glass.js';
 import { buildDisplayIntake, displayIntake } from './cafe-display-intake.js';
 

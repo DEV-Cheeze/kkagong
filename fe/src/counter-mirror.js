@@ -6,8 +6,9 @@ import { StaticDrawRanges } from './static-draw-ranges.js';
 
 export const counterReflectionLayer = 1;
 export const counterFinishAlpha = .94;
+export const counterWoodAlpha = .927;
 export const counterMirrorBounds = new THREE.Box3(
-  new THREE.Vector3(prepTop.left * room.widthScale, counterReflectLevel - .026, prepTop.back),
+  new THREE.Vector3(Math.min(prepTop.left, counterTop.left) * room.widthScale, counterReflectLevel - .026, prepTop.back),
   new THREE.Vector3(counterTop.right * room.widthScale, counterReflectLevel + .026, counterTop.front)
 );
 
@@ -114,9 +115,8 @@ export const counterReflectionShader = `
   uniform mat4 counterMirrorProjection;
   uniform vec2 counterMirrorTexel;
 
-  vec3 reflectCounter(vec3 rgb, vec3 point) {
+  vec3 reflectCounter(vec3 rgb, vec3 point, float surface) {
     if (!hasCounterMirror || abs(point.y - ${counterReflectLevel.toFixed(4)}) > .010) return rgb;
-    float surface = texture2D(frameSurface, vUv).a;
     if (abs(surface - ${counterFinishAlpha.toFixed(2)}) > .006) return rgb;
     vec4 projected = counterMirrorProjection * vec4(point, 1.0);
     if (projected.w <= 0.0) return rgb;

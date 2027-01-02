@@ -2,7 +2,7 @@ import { canvasTexture, randomFrom } from './scene-mesh.js';
 
 export const ink = {
   base: '#8b6b54', lowerBase: '#b08c70', trim: '#b5a086',
-  cream: '#fff2d7', white: '#fff6e3', tableRim: '#a38c73', tableEdge: '#dfcdb1',
+  cream: '#fff2d7', white: '#fff6e3',
   welt: '#9d866e', metal: '#6d5c4d', metalLight: '#b8a58c', dark: '#40362f',
   lightWood: '#d7a074', wood: '#b98056', woodDark: '#80563e', woodLight: '#edbc89',
   seat: '#e7d3b1', seatTan: '#ce9a70',
