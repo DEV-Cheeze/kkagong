@@ -18,6 +18,15 @@ public class GuestNotificationRepository {
 
   private final NamedParameterJdbcTemplate jdbc;
 
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void saveNoticeBroadcast(long noticeId, Instant publishedAt) {
+    jdbc.update("""
+        INSERT INTO notice_broadcast_notification (notice_id, created_at)
+        VALUES (:noticeId, :publishedAt)
+        ON CONFLICT (notice_id) DO NOTHING
+        """, Map.of("noticeId", noticeId, "publishedAt", publishedAt.atOffset(ZoneOffset.UTC)));
+  }
+
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void saveIfAbsent(long guestId, GuestNotificationType type, long sourceId, Instant createdAt) {
     // 수신자 삭제와 삽입을 같은 게스트 행으로 조율한다. 이미 삭제됐다면 SELECT 결과가 없다.
@@ -52,10 +61,37 @@ public class GuestNotificationRepository {
         .stream().findFirst());
   }
 
+  public Optional<Instant> markBroadcastRead(long guestId, long notificationId, Instant now) {
+    var parameters = Map.of("guestId", guestId, "id", notificationId, "now", now.atOffset(ZoneOffset.UTC));
+    // 정리 배치나 계정 삭제와 겹쳐도 읽음 기록의 대상이 삽입 중 사라지지 않게 한다.
+    var inserted = jdbc.query("""
+        WITH target AS (
+          SELECT id, created_at FROM notice_broadcast_notification
+          WHERE id = :id AND expires_at > :now FOR KEY SHARE
+        ), recipient AS (
+          SELECT guest_id FROM guest WHERE guest_id = :guestId FOR KEY SHARE
+        )
+        INSERT INTO notice_broadcast_read (notification_id, guest_id, read_at)
+        SELECT target.id, recipient.guest_id, GREATEST(target.created_at, :now)
+        FROM target CROSS JOIN recipient
+        ON CONFLICT (notification_id, guest_id) DO NOTHING
+        RETURNING read_at
+        """, parameters, (row, index) -> row.getObject("read_at", OffsetDateTime.class).toInstant());
+    // 별도 조회에서는 먼저 커밋된 다른 탭의 읽음 시각도 확인할 수 있다.
+    return inserted.stream().findFirst().or(() -> jdbc.query("""
+        SELECT r.read_at FROM notice_broadcast_read r
+        JOIN notice_broadcast_notification n ON n.id = r.notification_id
+        WHERE r.notification_id = :id AND r.guest_id = :guestId AND n.expires_at > :now
+        """, parameters, (row, index) -> row.getObject("read_at", OffsetDateTime.class).toInstant())
+        .stream().findFirst());
+  }
+
   @Transactional
   public void deleteExpired(Instant cutoff) {
     // 읽음 여부와 관계없이 생성 시각으로 산출된 만료 기한에 도달한 알림만 삭제한다.
     jdbc.update("DELETE FROM guest_notification WHERE expires_at <= :cutoff",
+        Map.of("cutoff", cutoff.atOffset(ZoneOffset.UTC)));
+    jdbc.update("DELETE FROM notice_broadcast_notification WHERE expires_at <= :cutoff",
         Map.of("cutoff", cutoff.atOffset(ZoneOffset.UTC)));
   }
 }

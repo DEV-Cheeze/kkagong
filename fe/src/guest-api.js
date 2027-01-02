@@ -12,6 +12,8 @@ const drinks = {
   ChocolateLatte_ICE: 'iced-chocolate-latte'
 };
 const drinkTypes = Object.fromEntries(Object.entries(drinks).map(([type, id]) => [id, type]));
+export const roomDrinkId = type => Object.hasOwn(drinks, type) ? drinks[type] : undefined;
+export const roomDrinkType = id => Object.hasOwn(drinkTypes, id) ? drinkTypes[id] : undefined;
 
 export function guestProfile(profile) {
   return {

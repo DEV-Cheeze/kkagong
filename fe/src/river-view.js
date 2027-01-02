@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
-import { addMesh, batch, box, canvasTexture, groupAt, plane, randomFrom, rod } from './cafe-map.js';
+import { addMesh, batch, box, canvasTexture as createCanvasTexture, groupAt, plane, randomFrom, rod } from './cafe-map.js';
 import { polygonOnFloor, surface } from './street-materials.js';
 import { radialGlow } from './pixel-glow.js';
 import { createOutdoorWeather, createStreetSky } from './street-weather.js';
@@ -13,6 +13,8 @@ import { makeRiverfrontBuilding } from './riverfront-balcony.js';
 import { createRiverShadows } from './river-shadows.js';
 
 const photoWidth = 640;
+// Facade atlases are drawn in small tiles and then read by both renderers.
+const canvasTexture = (width, height, paint) => createCanvasTexture(width, height, paint, { willReadFrequently: true });
 const waterY = -3.35;
 const visibleWaterDepth = 1.65;
 const bankY = -3.13;
@@ -1226,6 +1228,7 @@ function makeRiver(parent, view, { shore, bridge, windows }, landmarks) {
   let skyGlintAmount = 0;
   let daytimeGlint = false;
   return {
+    surface: waterMesh,
     setLook(look, lit, nightBlend, veil, bridgeLevel, windowLevel) {
       depthMaterial.color.copy(deepColors[1]).lerp(deepColors[0], nightBlend).multiplyScalar(1 - veil * .25);
       shoreTint.copy(shoreNight).lerp(shoreDay, look.interiorDaylight).multiplyScalar(1 - veil * .17);
@@ -1370,6 +1373,11 @@ export function createRiverView(parent, eye, window, skySeed, cloudField, balcon
   let sunlight = 1;
   root.visible = false;
   return {
+    surface: river.surface,
+    prepareShadows() {
+      shadows.setVisible(true);
+      shadows.setVisible(root.visible);
+    },
     setVisible(value) {
       root.visible = value;
       shadows.setVisible(value);

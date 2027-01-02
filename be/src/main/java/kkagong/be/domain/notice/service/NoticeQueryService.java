@@ -29,17 +29,19 @@ public class NoticeQueryService {
     // 게시된 공지와 전체 페이지 건수를 같은 DB 스냅샷으로 읽는다.
     var result = notices.findPublishedNotices(guestId, PageRequest.of(page, size))
         .map(row -> new NoticeItem(row.getNoticeId(), row.getTitle(), row.getFirstPublishedAt(), row.getLikeCount(),
-            guestId == null ? null : row.isLikedByMe()));
+            guestId == null ? null : row.isLikedByMe(), row.getViewCount(),
+            guestId == null ? null : row.isReadByMe()));
     return new NoticeListResponse(result.getContent(), result.getNumber(), result.getSize(), result.getTotalElements(),
-        result.getTotalPages());
+        result.getTotalPages(), true);
   }
 
   @Transactional(readOnly = true)
   public NoticeDetailResponse getNotice(long noticeId, Long guestId) {
     var notice = notices.findPublishedNotice(noticeId, guestId)
         .orElseThrow(() -> new ErrorException(ErrorCode.NOTICE_NOT_FOUND));
-    // 비로그인 방문자는 좋아요 수만 확인하고 본인 선택 상태는 null로 받는다.
+    // 비로그인 방문자에게는 공지별 합계와 null인 본인 상태를 반환한다.
     return new NoticeDetailResponse(notice.getNoticeId(), notice.getTitle(), notice.getBody(), notice.getFirstPublishedAt(),
-        notice.getLikeCount(), guestId == null ? null : notice.isLikedByMe());
+        notice.getLikeCount(), guestId == null ? null : notice.isLikedByMe(), notice.getViewCount(),
+        guestId == null ? null : notice.isReadByMe());
   }
 }

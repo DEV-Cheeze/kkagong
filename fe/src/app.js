@@ -1,10 +1,15 @@
+import { createSpeechTyper } from './speech-text.js';
+import { attachCheerNotes } from './cheer-notes.js';
+import { attachGuestActions } from './guest-actions.js';
 import { attachTimer } from './timer.js';
 import { attachFocusTimer } from './focus-timer.js';
 import { fullCupMs } from './coffee-state.js';
 import { formatClock, isRainWeather, normalizeCloudAmount, seoulClock, validWeather } from './atmosphere.js';
-import { readLampSettings, restoreLampSettings } from './cafe-lighting.js';
+import { readCafeLampSettings, readLampSettings, restoreLampSettings } from './cafe-lighting.js';
+import { attachCafeLightMap } from './cafe-light-map.js';
 import { attachOutdoorClock } from './outdoor-clock.js';
-import { readPersonalStyle } from './personal-style.js';
+import { readPersonalStyle, sharedTableProp } from './personal-style.js';
+import { attachPropPicker } from './prop-picker.js';
 import { attachTasks } from './task-list.js';
 import { attachWeatherMenu } from './weather-menu.js';
 import { attachRoomAudio } from './room-audio.js';
@@ -12,13 +17,16 @@ import { attachCafePresence } from './presence.js';
 import { attachRoomNotices } from './room-notices.js';
 import { attachAnnouncementBoard } from './announcement-board.js';
 import { attachReports } from './reports.js';
+import { attachAdCarousel } from './ad-carousel.js';
 import { attachGuestNotebook } from './guest-notebook.js';
+import { createAvatarLabel } from './avatar-label.js';
 import { attachProfileNotebook } from './profile-notebook.js';
 import { attachButtonTooltips } from './button-tooltips.js';
 import { attachCafeTutorial } from './cafe-tutorial.js';
 import { attachSpaceSwitcher } from './space-switcher.js';
 import { attachInquiry } from './inquiry.js';
 import { coffeeMenu, validCoffee } from './coffee-menu.js';
+import { attachCoffeePreparation } from './coffee-preparation.js';
 import { attachVisit, readNickname } from './visit.js';
 import { initializeLanguage, onLanguageChange, seatLabel, setAttribute, setText, t } from './localization.js';
 import { isApiMissing } from './api.js';
@@ -29,9 +37,12 @@ import { createStompClient } from './stomp.js';
 import { createFocusStats } from './focus-api.js';
 import { focusDay } from './focus-history.js';
 import { taskDateFromStamp } from './task-store.js';
+import { entryLoading } from './entry-loading.js';
 
 initializeLanguage();
 const socialResult = readSocialResult();
+const sceneModule = import('./scene.js');
+sceneModule.catch(() => {}); // A guest connection error can end entry before the module is used.
 let guest;
 let preview = false;
 let guestError;
@@ -52,8 +63,19 @@ const stageStatus = get('stage-status');
 const canvas = get('cafe-canvas');
 const viewport = get('scene-viewport');
 const pin = get('seat-pin');
+const selfNameplate = createAvatarLabel(pin);
 const menuBoardButton = get('menu-board-order');
 const presenceLabels = get('presence-labels');
+const baristaBubble = get('barista-speech');
+const baristaAnnouncement = get('barista-announcement');
+const baristaTyper = createSpeechTyper(get('barista-speech-text'), get('barista-speech-remainder'));
+const coffeePreparation = attachCoffeePreparation();
+const localBaristaGuest = Symbol('local barista guest');
+let baristaMessage;
+let baristaUiArrival;
+let cafeWelcome = 'waiting';
+let tutorialOnReturn = false;
+let baristaFarewellTimer;
 const visitorPins = new Map();
 const guests = new Map();
 const occupiedSeats = new Set();
@@ -72,6 +94,7 @@ const seatHover = get('seat-hover');
 const note = get('session-note');
 const settingsPanel = get('settings-panel');
 const settingsToggle = get('settings-toggle');
+const nameplatesToggle = get('toggle-nameplates');
 const socialLinkButton = get('open-social-link');
 const socialLinkStatus = get('settings-social-link-status');
 const socialLinkValue = get('settings-social-link-value');
@@ -97,22 +120,32 @@ const lighting = {
   intensity: get('lamp-intensity'), intensityValue: get('lamp-intensity-value')
 };
 const arrowKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowLeft']);
+const panKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 const PREFERENCES = 'sweetsants-room-v1';
 const NOTE = 'sweetsants-notebook-v1';
+const seatLayoutVersion = 1;
+const cafeLightingVersion = 1;
 const previousBenchSeats = new Map([
   ['wall-b', 'lower-bench-1'], ['lower-bench-2', 'lower-bench-1'],
   ['left-bench-1', 'lower-bench-1'], ['left-bench-2', 'lower-bench-1'],
-  ['left-bench-3', 'window-bench-1'], ['left-bench-4', 'window-bench-2'], ['left-bench-5', 'window-bench-3']
+  ['left-bench-3', 'window-bench-2'], ['left-bench-4', 'window-bench-3'], ['left-bench-5', 'window-bench-3'],
+  ['window-bench-1', 'window-bench-2'], ['window-bench-2', 'window-bench-3'],
+  ['right-front-bench-1', 'right-front-bench-2']
 ]);
 let scene;
 let presence;
 let refreshFocusAudio;
 let activity = 'idle';
 let activityEnd = 0;
+let selfPresence;
+let nameplateTimer;
+let focusSessionActive = false;
 let joinedAt = 0;
+let connectionToastPending = false;
 let checkingSeat = false;
 let view = 'iso';
 let viewBeforeReport;
+let viewBeforeTutorial;
 let preferences;
 try {
   preferences = JSON.parse(localStorage.getItem(PREFERENCES));
@@ -134,15 +167,20 @@ const nickname = readNickname(fromServer
 const order = validCoffee(fromServer
   ? (profileOverrides?.order?.server === fromServer.order ? profileOverrides.order.value : fromServer.order)
   : preferences?.order);
+let coffeeOrder = order && preferences?.coffeePending && preferences.order === order
+  ? { id: Symbol(), drink: order, receiptRecorded: preferences.coffeePendingReceiptRecorded !== false } : null;
 const savedSeat = typeof preferences?.seat === 'string' ? preferences.seat : 'window-a';
 if (Number.isFinite(preferences?.cameraHeight)) cameraHeight.input.valueAsNumber = preferences.cameraHeight;
 const session = {
   space: nickname && preferences?.space === 'my-room' ? 'my-room' : 'cafe',
-  seat: previousBenchSeats.get(savedSeat) ?? savedSeat,
+  // The old and new layouts both use window-bench-2 for different seats.
+  seat: preferences?.seatLayoutVersion === seatLayoutVersion
+    ? savedSeat : (previousBenchSeats.get(savedSeat) ?? savedSeat),
   seated: Boolean(preferences?.seated && nickname && order),
   nickname,
+  showNames: preferences?.showNames !== false,
   order,
-  orderPlacedAt: order ? (preferences?.order === order && Number.isSafeInteger(preferences?.orderPlacedAt) && preferences.orderPlacedAt > 0
+  orderPlacedAt: order && !coffeeOrder ? (preferences?.order === order && Number.isSafeInteger(preferences?.orderPlacedAt) && preferences.orderPlacedAt > 0
     && preferences.orderPlacedAt <= Date.now() ? preferences.orderPlacedAt : Date.now()) : 0,
   avatar: fromServer?.avatar ?? (preferences?.avatar === 'man' ? 'man' : 'woman'),
   weather: validWeather(preferences?.weather),
@@ -150,7 +188,21 @@ const session = {
   lighting: restoreLampSettings(preferences?.lighting),
   cameraHeight: cameraHeight.input.valueAsNumber
 };
-const tableProp = readPersonalStyle(preferences?.style).prop;
+const upgradeCafeLighting = preferences?.cafeLightingVersion !== cafeLightingVersion;
+const cafeLightingFallback = upgradeCafeLighting && preferences?.lighting?.intensity === 80
+  ? { white: session.lighting.white } : session.lighting;
+session.cafeLighting = readCafeLampSettings(preferences?.cafeLighting, cafeLightingFallback);
+const cafeLights = Object.values(session.cafeLighting);
+if (upgradeCafeLighting && cafeLights.every(light => light.intensity === 80)) {
+  // Update the old uniform default while retaining individually set dimmers.
+  const { intensity } = readLampSettings();
+  for (const light of cafeLights) light.intensity = intensity;
+}
+const tableStyle = readPersonalStyle(preferences?.style);
+const propPlacementBlocked = '테이블 위 물건과 겹쳐 소품을 놓을 수 없어요.';
+const propPlacementWarningDelay = 500;
+let propPlacementWarningTimer;
+let dismissPropPlacementWarning;
 if (order && session.orderPlacedAt !== preferences?.orderPlacedAt) persist();
 
 attachButtonTooltips();
@@ -160,8 +212,13 @@ const tutorial = attachCafeTutorial({
   inMyRoom,
   trackMenuBoard(listener) {
     if (listener) {
+      viewBeforeTutorial ??= view;
       selectView('iso');
       scene.restoreView();
+    } else if (viewBeforeTutorial) {
+      const previous = viewBeforeTutorial;
+      viewBeforeTutorial = undefined;
+      selectView(previous);
     }
     scene?.trackMenuBoard(listener);
   }
@@ -176,7 +233,12 @@ function hasSeat() {
 }
 
 function startTutorialWhenReady() {
-  if (scene && session.nickname && hasSeat() && tutorial.start()) scene.clearKeys();
+  if (get('bulletin-dialog').open) return;
+  if (scene && !stage.inert && session.nickname && hasSeat()
+    && (inMyRoom() || cafeWelcome === 'finished')) {
+    if (document.hidden) tutorialOnReturn = true;
+    else if (tutorial.start()) scene.clearKeys();
+  }
 }
 
 const outdoorClock = attachOutdoorClock({
@@ -220,6 +282,10 @@ const notices = attachRoomNotices({
   }
 });
 const bulletin = attachAnnouncementBoard({
+  stomp,
+  viewer: () => guest?.userId ?? null,
+  onEntryClose: startTutorialWhenReady,
+  onPublication: () => notices.refresh({ followUp: true }),
   onOpen() {
     closeSettingsPanels();
     tasks.close();
@@ -227,6 +293,7 @@ const bulletin = attachAnnouncementBoard({
     scene?.clearKeys();
   }
 });
+const adCarousel = attachAdCarousel();
 const tasks = attachTasks({
   isGuest,
   onError: reportError,
@@ -249,6 +316,7 @@ const reports = attachReports({
   },
   onPickingChange(picking) {
     if (picking) {
+      guestActions.close();
       clearSeatChoice();
       viewBeforeReport ??= view;
       selectView('iso');
@@ -267,6 +335,30 @@ const reports = attachReports({
 function paintNotebookAvatar(target, member) {
   scene?.paintAvatarPreview(target, member.activity, member.avatar, 1);
 }
+const cheerNoteHint = get('cheer-note-hint');
+const cheerNotes = attachCheerNotes({
+  accountId: () => guest?.userId ?? null,
+  nickname: () => session.nickname,
+  onStack: unread => scene?.setCheerNote(unread),
+  onSend: (...args) => presence.sendCheerNote(...args),
+  onCooldownChange: () => guestActions.updateCooldown(),
+  announce,
+  beforeRead() {
+    closeSettingsPanels();
+    guestActions.close();
+    scene?.clearKeys();
+  },
+  fallbackFocus: canvas
+});
+const guestActions = attachGuestActions({
+  viewport,
+  fallbackFocus: canvas,
+  showsTask: id => session.showNames && Boolean(guests.get(id)?.taskTitle),
+  onSelection: id => scene?.setSelectedGuest(id),
+  onProfile: openGuest,
+  onCheer: cheerNotes.send,
+  getCooldownUntil: cheerNotes.cooldownUntil
+});
 const guestNotebook = attachGuestNotebook({
   paintAvatar: paintNotebookAvatar,
   onReport: reports.open,
@@ -274,7 +366,27 @@ const guestNotebook = attachGuestNotebook({
   fallbackFocus: canvas
 });
 const focusStats = createFocusStats(isGuest, reportError);
+const propPicker = attachPropPicker({
+  current: () => ({ ...tableStyle, placed: scene?.seated && !scene.tablePropBlocked && tableStyle.prop !== 'none' }),
+  onPreview(prop, color, signal) {
+    return scene?.prepareTableProp(prop, color, signal);
+  },
+  async onApply(prop, color = tableStyle.propColor, signal) {
+    if (signal.aborted) return;
+    if (prop !== 'none' && !hasSeat()) return '자리에 앉은 뒤 소품을 놓을 수 있어요.';
+    if (prop === 'laptop' && scene?.focusSessionActive) {
+      await scene.prepareTableProp(prop, color, signal).catch(failure => console.warn(failure));
+      if (signal.aborted) return;
+    }
+    if (!scene?.setTableProp(prop, color)) return propPlacementBlocked;
+    tableStyle.prop = prop;
+    tableStyle.propColor = color;
+    persist();
+    announce(prop === 'none' ? '테이블의 소품을 치웠어요.' : '선택한 소품을 테이블에 놓았어요.');
+  }
+});
 attachProfileNotebook({
+  propPicker,
   getProfile() {
     const summary = focusStats.summary();
     const today = focusDay();
@@ -294,6 +406,7 @@ attachProfileNotebook({
     tasks.close();
     notices.close();
     bulletin.close();
+    clearSeatChoice();
     scene?.clearKeys();
   }
 });
@@ -301,13 +414,25 @@ presence = attachCafePresence({
   stomp, isGuest,
   isInCafe: () => Boolean(scene && !inMyRoom() && session.nickname && session.order),
   getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
-  onMembers(members, online, serverTime) {
+  getCoffee: () => session.seated && session.order && !coffeeOrder ? coffeeSample() : null,
+  getTableProp(seatId) {
+    if (inMyRoom() || !session.seated || !scene?.seated || scene.selection.id !== seatId) return null;
+    return scene.tablePropBlocked ? 'NONE' : sharedTableProp(scene.tableProp, scene.tablePropColor);
+  },
+  onCheerNote: cheerNotes.receive,
+  onCoffeeOrder({ nickname, drink }) {
+    announce(nickname + ': ' + t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[drink]) }));
+  },
+  onBarista: interaction => scene?.requestBarista(interaction),
+  onMembers(members, online, serverTime, self = null) {
+    selfPresence = self;
     guests.clear();
     occupiedSeats.clear();
     for (const member of members) {
       guests.set(member.id, member);
       if (member.seat) occupiedSeats.add(member.seat);
     }
+    if (guestActions.selected && (online === null || !guests.has(guestActions.selected))) guestActions.close(true);
     const choice = scene?.previewedSeat;
     if (choice && !canSelectSeat(choice)) {
       clearSeatChoice(true);
@@ -333,14 +458,34 @@ presence = attachCafePresence({
   onGuestPending: guestNotebook.reconnecting,
   onError: reportError,
   onNotice(type, details) {
-    if (type === 'connected' && !joinedAt) joinedAt = Date.now();
-    if (type === 'disconnected') setText(roomOnline, '연결 끊김');
-    if (type === 'outage') setText(roomOnline, '서버 장애');
+    if (type === 'connected') {
+      joinedAt ||= Date.now();
+      connectionToastPending = stage.inert;
+      if (connectionToastPending) return;
+    } else if (type === 'disconnected' || type === 'outage') {
+      connectionToastPending = false;
+      setText(roomOnline, type === 'disconnected' ? '연결 끊김' : '서버 장애');
+    }
     notices.receive(type, details);
   }
 });
+applyNameplateSetting();
 lighting.white.value = session.lighting.white;
 lighting.intensity.value = session.lighting.intensity;
+const cafeLightMap = attachCafeLightMap({
+  current: () => session.cafeLighting,
+  onChange(settings) {
+    session.cafeLighting = settings;
+    scene?.setCafeLampSettings(session.cafeLighting);
+    persist();
+  },
+  onOpen() {
+    showSettings(false);
+    scene?.clearKeys();
+  },
+  onClose: () => settingsToggle.focus({ preventScroll: true })
+});
+updateSpaceLightingControls();
 updateLightingLabels();
 updateCameraHeightLabel();
 showRoomClock();
@@ -358,7 +503,11 @@ function showRoomClock() {
 
 function persist() {
   try {
-    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides }));
+    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides, seatLayoutVersion, cafeLightingVersion,
+      coffeePending: Boolean(coffeeOrder),
+      coffeePendingReceiptRecorded: coffeeOrder ? Boolean(coffeeOrder.receiptRecorded) : undefined,
+      style: { ...preferences?.style, prop: tableStyle.prop, propColor: tableStyle.propColor }
+    }));
   } catch {
     // Room controls remain available with in-memory preferences.
   }
@@ -375,6 +524,7 @@ function reportError(message) {
 
 function updateRoomControls() {
   const solo = inMyRoom();
+  get('settings-nameplates').hidden = solo;
   const seated = Boolean(scene && hasSeat());
   const ordered = Boolean(scene && session.nickname && session.order);
   get('room-settings').hidden = !solo && !ordered;
@@ -383,12 +533,14 @@ function updateRoomControls() {
   get('task-anchor').hidden = !seated;
   cameraControls.hidden = !seated;
   if (!seated) {
+    cafeLightMap.close();
     tutorial.pause();
     showOutdoorSettings(false);
     roomAudio.close();
   }
   timerStack.hidden = !seated;
   roomStatus.hidden = !scene;
+  updateAdVisibility();
   setAttribute(roomStatus, 'aria-label', solo ? '마이룸 현황' : '카페 현황');
   roomOnlineGroup.hidden = solo || !ordered;
   get('report-toggle').hidden = solo;
@@ -396,6 +548,14 @@ function updateRoomControls() {
   setText(get('space-shortcut'), solo ? '카페로 돌아가기' : '혼자 집중');
   updateCanvasLabel();
   dock.hidden = !notebook.hidden;
+  waitForBaristaUi(entryLoading.showNewControls(stage));
+}
+
+function updateAdVisibility() {
+  adCarousel.setVisible({
+    room: Boolean(scene && !inMyRoom() && hasSeat() && activity !== 'focus'),
+    bulletin: true
+  });
 }
 
 function updateCanvasLabel() {
@@ -416,13 +576,25 @@ function refreshProfile() {
   get('settings-user-id').textContent = guest?.userId ?? '–';
   updateSocialLinkStatus();
   setText(get('settings-order'), coffeeMenu[session.order] ?? '');
-  scene?.setAvatar(session.avatar, session.order || 'mug');
+  scene?.setAvatar(session.avatar, coffeeOrder ? null : session.order || 'mug');
   if (scene) scene.setCoffeeAmount(coffeeSample());
   presence.refresh();
+  presence.updateCoffee();
+}
+
+function prepareOrderedCoffee() {
+  const pending = coffeeOrder;
+  if (!scene || !pending) return;
+  coffeePreparation.show(pending.drink);
+  scene.requestBarista({
+    type: 'order', orderId: pending.id, drink: pending.drink, nickname: session.nickname, guestKey: localBaristaGuest,
+    onProgress(progress, ice, phase) { if (coffeeOrder === pending) coffeePreparation.update(progress, ice, phase); }
+  });
 }
 
 function activateGuest() {
   if (!guest) return;
+  cheerNotes.refresh();
   timer.connect(guest.guestSettings);
   tasks.connect(guest.guestSettings);
   roomAudio.connect(guest.guestSettings);
@@ -479,6 +651,7 @@ function showSettings(open) {
   settingsPanel.inert = !open;
   settingsToggle.setAttribute('aria-expanded', String(open));
   if (!open) return;
+  cafeLightMap.close();
   showOutdoorSettings(false);
   roomAudio.close();
   tasks.close();
@@ -494,6 +667,7 @@ function showOutdoorSettings(open) {
     weatherMenu.close();
     return;
   }
+  cafeLightMap.close();
   showSettings(false);
   roomAudio.close();
   tasks.close();
@@ -504,6 +678,7 @@ function showOutdoorSettings(open) {
 }
 
 function closeSettingsPanels() {
+  cafeLightMap.close();
   showSettings(false);
   showOutdoorSettings(false);
   roomAudio.close();
@@ -546,6 +721,7 @@ window.addEventListener('pageshow', updateSocialLinkStatus);
 window.addEventListener('storage', updateSocialLinkStatus);
 onLanguageChange(updateSocialLinkStatus);
 closeSocialLink.addEventListener('click', () => socialLinkDialog.close());
+socialLinkDialog.addEventListener('close', () => scene?.invalidate());
 socialLinkDialog.addEventListener('cancel', event => {
   if (closeSocialLink.disabled) event.preventDefault();
 });
@@ -567,6 +743,11 @@ socialLinkForm.addEventListener('submit', async event => {
 });
 
 settingsToggle.addEventListener('click', () => showSettings(settingsPanel.inert));
+nameplatesToggle.addEventListener('click', () => {
+  session.showNames = !session.showNames;
+  applyNameplateSetting();
+  persist();
+});
 outsideToggle.addEventListener('click', () => showOutdoorSettings(outsidePanel.inert));
 for (const [index, tab] of settingsTabs.entries()) {
   tab.addEventListener('click', () => showSettingsTab(tab));
@@ -665,18 +846,31 @@ const visit = attachVisit({
     persist();
     refreshProfile();
   },
+  onCoffeeChoice(choice) {
+    scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
+  },
   async onOrder(choice) {
+    scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
     await saveProfile({ order: choice });
-    session.orderPlacedAt = Date.now();
+    coffeeOrder = { id: Symbol(), drink: choice };
+    session.orderPlacedAt = 0;
     persist();
     refreshProfile();
     updateRoomControls();
-    announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
+    presence.shareCoffeeOrder(choice);
+    greetOnCafeEntry();
+    prepareOrderedCoffee();
     if (!session.seated) requestAnimationFrame(() => canvas.focus({ preventScroll: true }));
   },
   onSolo() { moveSpace('my-room'); }
 });
-get('visit-dialog').addEventListener('close', startTutorialWhenReady);
+get('visit-dialog').addEventListener('close', () => {
+  greetOnCafeEntry();
+  scene?.invalidate();
+  if (session.nickname && (inMyRoom() || session.order)) {
+    bulletin.enter().then(startTutorialWhenReady);
+  }
+});
 get('open-profile').addEventListener('click', () => {
   canvas.focus({ preventScroll: true });
   visit.editProfile();
@@ -688,6 +882,19 @@ get('space-shortcut').addEventListener('click', () => {
   moveSpace(inMyRoom() ? 'cafe' : 'my-room');
   if (!get('visit-dialog').open) canvas.focus({ preventScroll: true });
 });
+const developerCoffeeDialog = get('developer-coffee-dialog');
+const developerCoffeeMethods = developerCoffeeDialog.querySelectorAll('input[type="radio"]');
+function updateDeveloperCoffeeMethod() {
+  for (const choice of developerCoffeeMethods) {
+    get(choice.getAttribute('aria-controls')).inert = !choice.checked;
+  }
+}
+developerCoffeeDialog.addEventListener('change', updateDeveloperCoffeeMethod);
+get('open-developer-coffee').addEventListener('click', () => {
+  scene?.clearKeys();
+  updateDeveloperCoffeeMethod();
+  developerCoffeeDialog.showModal();
+});
 attachInquiry({
   onOpen() {
     closeSettingsPanels();
@@ -698,15 +905,17 @@ attachInquiry({
 
 function moveSpace(next) {
   if (!scene || !session.nickname || next === session.space) return;
+  guestActions.close();
   clearSeatChoice();
   reports.cancelPicking(false);
   closeSettingsPanels();
   tasks.close();
   notices.close();
   bulletin.close();
-  selectView('iso');
   const solo = next === 'my-room';
+  if (solo) applyView('iso');
   session.space = next;
+  updateSpaceLightingControls();
   checkingSeat = false;
   if (solo) {
     presence.leave();
@@ -715,6 +924,18 @@ function moveSpace(next) {
     session.seated = false;
   }
   scene.setSpace(next, session.seat);
+  clearTimeout(baristaFarewellTimer);
+  if (solo) {
+    cafeWelcome = 'waiting';
+    showBaristaSpeech({ type: 'farewell', nickname: session.nickname });
+    baristaFarewellTimer = setTimeout(() => {
+      if (inMyRoom()) showBaristaSpeech(null);
+    }, 4600);
+  } else {
+    showBaristaSpeech(null);
+    greetOnCafeEntry();
+  }
+  if (!solo) applyView('first');
   outdoorClock.refresh();
   spaceSwitcher.setSpace(next);
   refreshProfile();
@@ -740,7 +961,7 @@ for (const input of [lighting.white, lighting.intensity]) {
   input.addEventListener('input', () => {
     session.lighting = readLampSettings({ white: lighting.white.valueAsNumber, intensity: lighting.intensity.valueAsNumber });
     updateLightingLabels();
-    scene?.setLampSettings(session.lighting);
+    scene?.setLampSettings(session.lighting, session.cafeLighting);
     persist();
   });
 }
@@ -762,9 +983,15 @@ function canSelectSeat(seat) {
     && !occupiedSeats.has(seat.id);
 }
 
+function updateSpaceLightingControls() {
+  const solo = inMyRoom();
+  get('open-cafe-light-map').hidden = solo;
+  get('my-room-light-settings').hidden = !solo;
+}
+
 function chooseSeat(seat) {
   if (!seat) return clearSeatChoice();
-  if (!canSelectSeat(seat) || document.querySelector('dialog[open]')) return;
+  if (!canSelectSeat(seat) || document.querySelector('dialog:modal')) return;
   scene.previewSeat(seat);
   updateRoomControls();
 }
@@ -855,6 +1082,7 @@ function handleSeatResult({ seat: id, accepted, seated, error }) {
   session.seated = true;
   scene.setSeat(id);
   scene.setSeated(true);
+  presence.updateCoffee();
   updateRoomControls();
   persist();
   if (moved) announce(t('{name}에 앉았어요.', { name: seatLabel(seat.name) }));
@@ -863,10 +1091,48 @@ function handleSeatResult({ seat: id, accepted, seated, error }) {
 
 function showMarker(point) {
   positionPin(pin, hasSeat() ? point : null);
+  if (pin.hidden) return;
+  if (inMyRoom() || !session.showNames) selfNameplate.update({ nickname: t('나') }, 'name');
+  else updateSelfNameplate(Date.now());
+}
+
+function applyNameplateSetting() {
+  nameplatesToggle.setAttribute('aria-checked', String(session.showNames));
+  setText(get('nameplates-switch-state'), session.showNames ? '켜짐' : '꺼짐');
+  presence.setNameplatesVisible(session.showNames);
+  clearInterval(nameplateTimer);
+  if (session.showNames) nameplateTimer = setInterval(updateNameplateDetails, 1000);
+  scene?.invalidate();
+}
+
+function visitFocus(member, now) {
+  const extra = Math.max(0, Math.min(now, member.focusUntil) - member.focusAt);
+  return member.focusMs + extra;
+}
+
+function updateSelfNameplate(now) {
+  selfNameplate.update({
+    nickname: t('나'),
+    activity,
+    focusMs: selfPresence ? visitFocus(selfPresence, now) : timer.focusSince(joinedAt || now, now),
+    taskTitle: tasks.publicTitle()
+  });
+}
+
+function updateNameplateDetails() {
+  if (document.hidden || inMyRoom()) return;
+  const now = Date.now();
+  if (!pin.hidden) updateSelfNameplate(now);
+  for (const [id, label] of visitorPins) {
+    const member = guests.get(id);
+    if (member && !label.element.hidden && label.element.hasAttribute('data-nameplate')) {
+      label.update({ ...member, focusMs: visitFocus(member, now) });
+    }
+  }
 }
 
 function canOpenCoffeeMenu() {
-  return session.nickname && !reports.isPicking() && !document.querySelector('dialog[open]');
+  return session.nickname && !reports.isPicking() && !document.querySelector('dialog:modal');
 }
 
 function showMenuBoard(point) {
@@ -888,45 +1154,130 @@ function positionPin(element, point) {
   element.style.transform = 'translate(' + x + 'px,' + y + 'px) translate(-50%,-106%)';
 }
 
+function typeBaristaSpeech(speech, animate = true) {
+  const message = speech.type === 'order' ? '{name}님, 주문하신 {drink} 나왔습니다!'
+    : speech.type === 'welcome' ? '{name}님, 어서 오세요!' : '{name}님, 안녕히 가세요!';
+  const text = t(message, { name: speech.nickname, drink: t(coffeeMenu[speech.drink] ?? '') });
+  baristaAnnouncement.textContent = text;
+  baristaTyper.show(text, animate);
+}
+
+function canBaristaRespond() {
+  return !document.hidden && !stage.inert && !baristaUiArrival && !get('visit-dialog').open && !socialLinkDialog.open;
+}
+
+function greetOnCafeEntry() {
+  if (!scene || inMyRoom() || cafeWelcome !== 'waiting' || !session.nickname || !session.order) return;
+  if (document.hidden) {
+    cafeWelcome = 'finished';
+    startTutorialWhenReady();
+    return;
+  }
+  cafeWelcome = 'queued';
+  scene.requestBarista({ type: 'welcome', nickname: session.nickname, guestKey: localBaristaGuest, entryWelcome: true });
+}
+
+function waitForBaristaUi(arrival) {
+  if (!arrival) return;
+  baristaUiArrival = arrival;
+  function resume() {
+    if (baristaUiArrival !== arrival) return;
+    baristaUiArrival = null;
+    scene?.invalidate();
+  }
+  arrival.then(resume, resume);
+}
+
+function showBaristaSpeech(speech, point) {
+  if (speech?.nickname && speech !== baristaMessage && !canBaristaRespond()) return;
+  if (speech !== baristaMessage) {
+    const welcomeEnded = cafeWelcome === 'queued' && baristaMessage?.entryWelcome && !inMyRoom();
+    if (speech?.nickname) {
+      if (coffeeOrder && speech.orderId === coffeeOrder.id) {
+        const served = coffeeOrder;
+        coffeeOrder = null;
+        session.orderPlacedAt = Date.now();
+        persist();
+        refreshProfile();
+        coffeePreparation.complete(served.drink, { previouslyRecorded: served.receiptRecorded });
+      }
+      baristaMessage = speech;
+      typeBaristaSpeech(speech);
+    } else {
+      if (baristaMessage) {
+        baristaTyper.cancel();
+        baristaAnnouncement.textContent = '';
+      }
+      baristaMessage = null;
+    }
+    if (welcomeEnded) {
+      cafeWelcome = 'finished';
+      startTutorialWhenReady();
+    }
+  }
+  if (!speech?.nickname) {
+    baristaBubble.hidden = true;
+    return;
+  }
+  const anchored = point && point.z >= -1 && point.z <= 1 && Math.abs(point.x) < .70 && Math.abs(point.y) < .71;
+  if (anchored) positionPin(baristaBubble, point);
+  else {
+    baristaBubble.style.transform = '';
+    baristaBubble.hidden = false;
+  }
+  baristaBubble.toggleAttribute('data-anchored', Boolean(anchored));
+}
+
+onLanguageChange(() => {
+  if (baristaMessage) typeBaristaSpeech(baristaMessage, false);
+  scene?.invalidate();
+});
+
 function showVisitorMarkers(markers, hovered) {
   const connected = new Set();
-  const picking = reports.isPicking();
+  const mode = reports.isPicking() ? 'report' : session.showNames ? 'details' : 'name';
+  const now = Date.now();
   for (const { id, nickname, point } of markers) {
     connected.add(id);
     let label = visitorPins.get(id);
     if (!label) {
-      label = document.createElement('button');
-      label.type = 'button';
-      label.className = 'avatar-name visitor-name';
-      label.addEventListener('click', () => selectGuest(id, label));
-      label.addEventListener('focus', () => scene.setReportGuestFocus(id));
-      label.addEventListener('blur', () => scene.setReportGuestFocus(null));
-      presenceLabels.append(label);
+      const element = document.createElement('button');
+      element.type = 'button';
+      element.className = 'avatar-name visitor-name';
+      element.addEventListener('click', () => selectGuest(id, element));
+      element.addEventListener('focus', () => scene.setReportGuestFocus(id));
+      element.addEventListener('blur', () => scene.setReportGuestFocus(null));
+      label = createAvatarLabel(element);
+      presenceLabels.append(element);
       visitorPins.set(id, label);
     }
-    const text = picking ? t('{name} 신고', { name: nickname }) : nickname;
-    if (label.textContent !== text) {
-      label.textContent = text;
-      label.setAttribute('aria-label', picking ? text : t('{name} 손님 공책 열기', { name: nickname }));
-    }
-    label.toggleAttribute('data-hovered', id === hovered);
-    positionPin(label, point);
+    const member = guests.get(id);
+    label.update(mode === 'details' && member ? { ...member, focusMs: visitFocus(member, now) } : { nickname }, mode);
+    label.element.toggleAttribute('data-hovered', id === hovered || id === guestActions.selected);
+    positionPin(label.element, point);
   }
   for (const [id, label] of visitorPins) {
     if (connected.has(id)) continue;
-    label.remove();
+    label.element.remove();
     visitorPins.delete(id);
   }
+  guestActions.update(markers);
 }
 
-function selectGuest(id, trigger) {
+function selectGuest(id, trigger = canvas) {
+  const member = guests.get(id);
   if (reports.isPicking()) reports.select(id);
-  else openGuest(id, trigger);
+  else if (member && !document.querySelector('dialog:modal')) {
+    clearSeatChoice();
+    closeSettingsPanels();
+    scene.clearKeys();
+    guestActions.open(member, trigger);
+  }
 }
 
 function openGuest(id, trigger = canvas) {
   const guest = guests.get(id);
-  if (!guest || document.querySelector('dialog[open]')) return;
+  if (!guest || document.querySelector('dialog:modal')) return;
   clearSeatChoice();
   closeSettingsPanels();
   tasks.close();
@@ -958,7 +1309,13 @@ cameraHeight.input.addEventListener('input', () => {
 });
 
 function selectView(next) {
-  if (!scene || !hasSeat() || next === view || (next === 'first' && reports.isPicking())) return;
+  if (!scene || !hasSeat() || (next === 'first' && reports.isPicking())) return;
+  applyView(next);
+}
+
+function applyView(next) {
+  if (next === view) return;
+  guestActions.close();
   view = next;
   const first = view === 'first';
   if (first) spaceSwitcher.setGap(null);
@@ -1003,9 +1360,12 @@ note.addEventListener('input', () => {
 });
 
 document.addEventListener('keydown', event => {
-  if (!scene || document.querySelector('dialog[open]') || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+  if (!scene || stage.inert || document.querySelector('dialog:modal') || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
   if (event.key === 'Escape') {
+    if (document.querySelector('.timer-chime-popover:popover-open')) return;
+    if (cafeLightMap.close()) return;
     if (reports.cancelPicking()) return;
+    if (guestActions.close(true)) return;
     if (clearSeatChoice(true)) return;
     if (!settingsPanel.inert) {
       showSettings(false);
@@ -1026,38 +1386,53 @@ document.addEventListener('keydown', event => {
     }
     return;
   }
-  if (event.target.closest('input, select, textarea, [contenteditable], #room-settings, #camera-controls, #timer-settings, #space-switcher, #youtube-dock, #seat-choice')) return;
+  if (event.target.closest('input, select, textarea, [contenteditable], #room-settings, #camera-controls, #timer-settings, #space-switcher, #youtube-dock, #seat-choice, #guest-actions')) return;
   if (event.code === 'Digit1' || event.code === 'Digit2') selectView(event.code === 'Digit1' ? 'iso' : 'first');
   if (event.code === 'KeyR') restoreView();
   if (view === 'iso' && (event.key === '+' || event.key === '=' || event.key === '-')) {
     event.preventDefault();
     scene.zoomBy(event.key === '-' ? 1 / 1.18 : 1.18);
   }
-  if (arrowKeys.has(event.code)) {
+  if (arrowKeys.has(event.code) || (view === 'iso' && panKeys.has(event.code))) {
     event.preventDefault();
     scene.setKey(event.code, true);
   }
 });
 document.addEventListener('keyup', event => {
-  if (arrowKeys.has(event.code)) scene?.setKey(event.code, false);
+  if (arrowKeys.has(event.code) || panKeys.has(event.code)) scene?.setKey(event.code, false);
 });
 window.addEventListener('blur', () => scene?.clearKeys());
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) scene?.clearKeys();
-  else {
-    showRoomClock();
-    scene?.invalidate();
+  scene?.setBaristaBackgrounded(document.hidden);
+  if (document.hidden) {
+    scene?.clearKeys();
+    clearTimeout(baristaFarewellTimer);
+    if (cafeWelcome === 'queued') {
+      cafeWelcome = 'finished';
+      startTutorialWhenReady();
+    }
+    showBaristaSpeech(null);
+    return;
+  }
+  showRoomClock();
+  scene?.invalidate();
+  if (tutorialOnReturn) {
+    tutorialOnReturn = false;
+    startTutorialWhenReady();
   }
 });
 
 const timer = attachTimer({
-  announce, stomp, onError: reportError,
-  onActivity(next, end) {
+  announce, stomp, onError: reportError, firstVisit: !session.nickname,
+  onActivity(next, end, focusActive) {
     activity = next;
     activityEnd = end;
+    focusSessionActive = focusActive;
+    updateAdVisibility();
     if (scene) {
-      scene.setActivity(activity);
+      scene.setActivity(activity, focusSessionActive);
       scene.setCoffeeAmount(coffeeSample());
+      presence.updateCoffee();
     }
   }
 });
@@ -1077,6 +1452,13 @@ refreshFocusAudio = attachFocusTimer({
 });
 
 get('retry-connection').addEventListener('click', () => location.reload());
+
+function revealStage() {
+  connectionToastPending = false;
+  entryLoading.dismiss();
+  stage.inert = false;
+}
+
 function showGuestError(error) {
   const expires = error.data?.expiresAt && new Date(error.data.expiresAt);
   const message = error.status === 401 ? '게스트 세션을 다시 확인해 주세요.' : error.message || '카페에 연결할 수 없어요.';
@@ -1092,7 +1474,10 @@ function beginVisit() {
     visit.begin(socialSignup ? 'profile' : 'start', missingSession ? '로그인 세션을 확인하지 못했어요. 다시 시작해 주세요.' : undefined);
   } else if (!session.nickname) visit.begin();
   else if (!inMyRoom() && !session.order) visit.begin('menu');
-  else startTutorialWhenReady();
+  else {
+    greetOnCafeEntry();
+    bulletin.enter().then(startTutorialWhenReady);
+  }
 }
 
 window.addEventListener('guest-access-changed', ({ detail }) => {
@@ -1101,28 +1486,56 @@ window.addEventListener('guest-access-changed', ({ detail }) => {
   showGuestError(detail);
 });
 if (guestError) {
+  revealStage();
   showGuestError(guestError);
   stage.classList.add('fallback');
 } else try {
-  const { createScene } = await import('./scene.js');
+  entryLoading.update(15, '카페를 준비하고 있어요');
+  const { createScene } = await sceneModule;
+  entryLoading.update(30, '카페 공간을 만드는 중이에요');
   scene = await createScene({
     canvas, viewport,
     onSeat: chooseSeat,
     canSelectSeat,
     onSeatMarker: showSeatMarker,
     onGuest: selectGuest,
+    onCheerNote: () => cheerNotes.openInbox(),
+    onCheerNoteHover: point => positionPin(cheerNoteHint, point && {
+      x: Math.max(-.8, Math.min(.8, point.x)),
+      y: Math.max(-.88, Math.min(.84, point.y))
+    }),
+
     menuBoardButton,
     onMenuBoard: showMenuBoard,
     onOrderMenu: openCoffeeMenu,
+    onBaristaSpeech: showBaristaSpeech,
+    canBaristaRespond,
     onZoom: showZoom,
     onMarker: showMarker,
     onVisitors: showVisitorMarkers,
     onSpaceGap: spaceSwitcher.setGap,
     onBlind: showBlindControl,
+    onTablePropBlocked() {
+      // Consecutive room updates can clear an overlap before the table settles.
+      propPlacementWarningTimer = setTimeout(() => {
+        if (!scene?.tablePropBlocked) return;
+        dismissPropPlacementWarning = propPicker.showPlacementFeedback(propPlacementBlocked) ?? notices.warn(propPlacementBlocked);
+      }, propPlacementWarningDelay);
+    },
+    onTablePropChange() {
+      if (!scene?.tablePropBlocked) {
+        clearTimeout(propPlacementWarningTimer);
+        dismissPropPlacementWarning?.();
+        dismissPropPlacementWarning = undefined;
+      }
+      presence.updateTableProp();
+    },
     spaceHeadroom: spaceSwitcher.headroom,
     seated: false,
-    tableProp
+    tableProp: tableStyle.prop,
+    tablePropColor: tableStyle.propColor
   });
+  entryLoading.update(65, '첫 화면을 그리는 중이에요');
   if (!scene.seats.some(seat => seat.id === session.seat)) {
     session.seated = false;
     session.seat = scene.selection.id;
@@ -1138,13 +1551,24 @@ if (guestError) {
   }
   scene.setCloudAmount(session.cloudAmount);
   outdoorClock.refresh();
-  scene.setLampSettings(session.lighting);
+  scene.setLampSettings(session.lighting, session.cafeLighting);
   scene.setFirstHeightOffset(session.cameraHeight / 100);
-  scene.setActivity(activity);
+  if (!inMyRoom()) applyView('first');
+  scene.setActivity(activity, focusSessionActive);
   activateGuest();
   refreshProfile();
+  prepareOrderedCoffee();
   updateRoomControls();
-  get('stage-feedback').hidden = true;
+  await scene.prepareInitialView(progress => entryLoading.update(83 + Math.floor(16 * progress), '주변을 둘러볼 준비를 하고 있어요'));
+  if (scene.renderer.context?.isContextLost?.()) throw new Error('Rendering context lost during entry');
+  await entryLoading.finish('카페가 준비됐어요');
+  const arrival = entryLoading.showStage(stage);
+  waitForBaristaUi(arrival);
+  await arrival;
+  if (connectionToastPending) {
+    connectionToastPending = false;
+    if (stomp.connected) notices.receive('connected');
+  }
   const needsLink = socialResult?.status === 'LINK_REQUIRED' || socialResult?.status === 'SIGNUP_REQUIRED';
   if (needsLink && openSocialLink(socialResult.provider)) {
     socialLinkDialog.addEventListener('close', beginVisit, { once: true });
@@ -1152,5 +1576,8 @@ if (guestError) {
 } catch (error) {
   console.error(error);
   stage.classList.add('fallback');
-  setText(stageStatus, '이 브라우저에서 3D 카페를 열 수 없어요.');
+  setText(stageStatus, '3D 카페를 불러오지 못했어요. 다시 연결해 주세요.');
+  get('stage-feedback').hidden = false;
+  get('retry-connection').hidden = false;
+  revealStage();
 }

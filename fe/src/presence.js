@@ -1,20 +1,39 @@
+import { readSharedTableProp } from './personal-style.js';
 import { api } from './api.js';
-import { guestProfile } from './guest-api.js';
+import { remainingCoffee } from './coffee-state.js';
+import { guestProfile, roomDrinkId, roomDrinkType } from './guest-api.js';
 
 const reportTypes = {
   harassment: 'OFFENSIVE_BEHAVIOR', nickname: 'INAPPROPRIATE_NICKNAME',
   'bug-abuse': 'BUG_ABUSE', 'unauthorized-program': 'UNAUTHORIZED_SOFTWARE', other: 'OTHER'
 };
 const rooms = '/rooms';
+const publicTaskRefreshMs = 20_000;
+const coffeeOrderNoticeMs = 5000;
+
+function elapsedPublicFocus(timer, until) {
+  if (timer?.phase !== 'FOCUS' || timer.status !== 'RUNNING') return 0;
+  const end = Math.min(Date.parse(timer.endsAt), until);
+  const start = Date.parse(timer.serverNow);
+  return Number.isFinite(end - start) ? Math.max(0, end - start) : 0;
+}
 
 function visitor(participant, seats) {
   const profile = guestProfile(participant.profile);
-  const { timer } = participant;
+  const { timer, coffee, coffeeReceivedAt } = participant;
   return {
     id: participant.participationId, seat: seats[participant.seatIndex],
     nickname: profile.nickname, avatar: profile.avatar, drink: profile.order,
+    ...readSharedTableProp(participant.tableProp),
+    drinkMs: coffee?.remainingMs, drinkAt: coffeeReceivedAt,
+    drinkUntil: coffee ? coffeeReceivedAt + coffee.drainingMs : 0,
+    focused: timer?.phase === 'FOCUS' && (timer.status === 'RUNNING' || timer.status === 'PAUSED'),
     activity: timer?.status !== 'RUNNING' ? 'idle' : timer.phase === 'FOCUS' ? 'focus' : 'break',
-    joinedAt: Date.parse(participant.visitStartedAt), focusMs: participant.visitFocusMs ?? 0
+    joinedAt: Date.parse(participant.visitStartedAt), focusMs: participant.visitFocusMs ?? 0,
+    focusAt: participant.focusReceivedAt ?? 0,
+    focusUntil: (participant.focusReceivedAt ?? 0) + elapsedPublicFocus(timer, Infinity),
+    taskTitle: participant.shareCurrentTask === false || typeof participant.currentTaskTitle !== 'string'
+      ? '' : participant.currentTaskTitle
   };
 }
 
@@ -22,8 +41,14 @@ function taskList(tasks, count) {
   return { items: tasks.map(task => task.title), more: Math.max(0, count - tasks.length) };
 }
 
-export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembers,
-  onSeatResult, onSeatLost, onGuest, onGuestPending, onNotice, onError }) {
+export function attachCafePresence({
+  stomp, isGuest, isInCafe, getSeats, getCoffee,
+  getTableProp = () => undefined,
+  onCoffeeOrder = () => {},
+  onCheerNote, onMembers,
+  onSeatResult, onSeatLost, onGuest, onGuestPending, onNotice, onError,
+  onBarista = () => {}
+}) {
   let assignment;
   let room;
   let membershipVersion = 0;
@@ -37,7 +62,10 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
   let pendingSeat;
   let updatingSeat = false;
   let watched;
+  let nameplatesVisible = false;
+  let nameplateRefreshTimer;
   let status;
+  let pendingOrder;
 
   function report(next) {
     if (status === next) return;
@@ -64,18 +92,177 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
   function clearRoom() {
     clearTimeout(roomRetry);
     clearGuest();
+    clearTimeout(room?.coffeeRetry);
+    clearTimeout(room?.propRetry);
     room?.unsubscribe();
     room = null;
     onMembers([], null);
   }
 
+  function emitBaristaMembership(current, visitors) {
+    const previous = current.baristaVisitors;
+    current.baristaVisitors = visitors;
+    const event = current.baristaMembershipEvent;
+    if (!event || event.revision > current.revision) return;
+    current.baristaMembershipEvent = null;
+    // A snapshot alone does not indicate a new arrival or departure.
+    if (!previous) return;
+    const joining = event.type === 'ROOM_MEMBER_JOINED';
+    for (const [guestKey, { nickname, participationId }] of joining ? visitors : previous) {
+      if (participationId !== event.data.participationId || (joining ? previous : visitors).has(guestKey)) continue;
+      onBarista({
+        type: joining ? 'welcome' : 'farewell', nickname, guestKey, receivedAt: event.receivedAt,
+        isCurrent: () => room === current && (joining
+          ? current.baristaVisitors.get(guestKey)?.participationId === participationId
+          : !current.baristaVisitors.has(guestKey))
+      });
+      break;
+    }
+  }
+
+  function emitBaristaOrder(current, member, order) {
+    const { guestId, participationId } = member;
+    onBarista({ ...order, guestKey: guestId ?? participationId,
+      isCurrent: () => room === current && current.members.has(participationId) });
+  }
+
   function emitMembers(current) {
     const seats = getSeats();
-    const members = Array.from(current.members.values())
-      .filter(member => member.participationId !== assignment?.participationId)
-      .map(member => visitor(member, seats));
-    onMembers(members, current.members.size);
+    const members = [];
+    const visitors = new Map();
+    for (const member of current.members.values()) {
+      const { participationId, guestId } = member;
+      if (participationId === assignment?.participationId) continue;
+      const guest = visitor(member, seats);
+      members.push(guest);
+      if (guest.nickname) visitors.set(guestId ?? participationId, { nickname: guest.nickname, participationId });
+    }
+    emitBaristaMembership(current, visitors);
+    for (const [id, order] of current.baristaOrders) {
+      const member = current.members.get(id);
+      if (!member) continue;
+      current.baristaOrders.delete(id);
+      emitBaristaOrder(current, member, order);
+    }
+    const self = current.members.get(assignment?.participationId);
+    onMembers(members, current.members.size, undefined, self ? visitor(self, seats) : null);
     report('connected');
+    syncCoffee(current);
+    syncTableProp(current);
+    flushCoffeeOrders();
+  }
+
+  async function syncTableProp(current = room) {
+    if (!current || current !== room || !confirmed || !assignment || !stomp.connected
+      || current.loading) return;
+    const { participationId, seatIndex } = assignment;
+    const member = current.members.get(participationId);
+    if (!member || member.seatIndex !== seatIndex || !Object.hasOwn(member, 'tableProp')) return;
+    const tableProp = getTableProp(getSeats()[seatIndex]);
+    if (!tableProp) return;
+    const previous = current.propIntent;
+    if (previous?.participationId !== participationId || previous.seatIndex !== seatIndex
+      || previous.tableProp !== tableProp) {
+      current.propIntent = { participationId, seatIndex, tableProp, resolved: false };
+      clearTimeout(current.propRetry);
+      current.propRetry = null;
+    }
+    const intent = current.propIntent;
+    // An update made in another tab should not be overwritten by replaying a completed choice.
+    if (intent.resolved || current.propRequest || current.propRetry) return;
+    if (tableProp === member.tableProp) {
+      intent.resolved = true;
+      return;
+    }
+
+    current.propRequest = true;
+    let reload = false;
+    let saved = false;
+    try {
+      await api(rooms + '/me/table-prop', {
+        method: 'PATCH', body: { participationId, tableProp, expectedRevision: current.revision }
+      });
+      intent.resolved = true;
+      current.propSyncFailed = false;
+      saved = true;
+      reload = current.members.get(participationId)?.tableProp !== tableProp;
+    } catch (error) {
+      if (room !== current) return;
+      if (error.status === 409) {
+        // A room update may have changed the revision or the seat assignment.
+        await readMembership().catch(() => {});
+        reload = true;
+      } else {
+        if (!current.propSyncFailed) onError('다른 이용자에게 소품을 공유하지 못했어요.');
+        current.propSyncFailed = true;
+        if (!error.status || error.status >= 500) {
+          current.propRetry = setTimeout(() => {
+            current.propRetry = null;
+            syncTableProp(current);
+          }, 2500);
+        }
+      }
+    } finally {
+      current.propRequest = false;
+    }
+    if (room !== current) return;
+    if (reload) loadRoom(current);
+    else if (saved) syncTableProp(current);
+  }
+
+  async function syncCoffee(current = room) {
+    if (!current || current !== room || !confirmed || !assignment || !stomp.connected
+      || current.loading || current.coffeePending || current.coffeeRetry) return;
+    const { participationId } = assignment;
+    const member = current.members.get(participationId);
+    if (!member || !Object.hasOwn(member, 'coffee')) return;
+    const coffee = getCoffee();
+    if (!coffee) return;
+
+    const now = Date.now();
+    const ms = remainingCoffee(coffee, now);
+    const drainingMs = Math.min(ms, Math.max(0, coffee.until - now));
+    const until = drainingMs ? now + drainingMs : 0;
+    const previous = current.coffeeSample;
+    // Other clients can animate from one sample until the amount or draining period changes.
+    if (previous?.participationId === participationId
+      && Math.abs(remainingCoffee(previous, now) - ms) < 250
+      && Math.abs((previous.until > now ? previous.until : 0) - until) < 250) return;
+
+    const sent = { ms, since: now, until, participationId };
+    current.coffeePending = true;
+    try {
+      await api(rooms + '/me/coffee', {
+        method: 'PATCH', body: { participationId, remainingMs: ms, drainingMs }
+      });
+      current.coffeeSample = sent;
+    } catch (error) {
+      if (room !== current) return;
+      if (error.code === 'ROOM_PARTICIPATION_CHANGED') await readMembership().catch(() => {});
+      else if (error.status && error.status < 500) {
+        current.coffeeSample = sent;
+        onError('커피 잔량을 다른 이용자에게 공유하지 못했어요.');
+        return;
+      }
+      if (room === current) current.coffeeRetry = setTimeout(() => {
+        current.coffeeRetry = null;
+        syncCoffee(current);
+      }, 2500);
+      return;
+    } finally {
+      current.coffeePending = false;
+    }
+    syncCoffee(current);
+  }
+
+  function flushCoffeeOrders() {
+    if (!assignment || !confirmed || !stomp.connected || !pendingOrder) return;
+    const { participationId } = assignment;
+    const { drinkType, until } = pendingOrder;
+    pendingOrder = null;
+    if (until <= Date.now()) return;
+    api(rooms + '/me/coffee-orders', { method: 'POST', query: { participationId, drinkType } })
+      .catch(error => onError(error.message));
   }
 
   function applyRoomEvent(current, event) {
@@ -84,6 +271,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     if (event.type === 'ROOM_MEMBER_JOINED') return current.members.has(id);
     if (event.type === 'ROOM_MEMBER_LEFT') {
       current.members.delete(id);
+      current.baristaOrders.delete(id);
       if (id === watched?.id) {
         clearGuest();
         onGuest(id, null);
@@ -93,6 +281,15 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     if (event.type === 'ROOM_MEMBER_UPDATED') {
       const member = current.members.get(id);
       if (!member) return false;
+      if (Object.hasOwn(data, 'coffee')) member.coffeeReceivedAt = event.receivedAt;
+      if (data.timer) {
+        if (!Object.hasOwn(data, 'visitFocusMs')) {
+          member.visitFocusMs = (member.visitFocusMs ?? 0) + elapsedPublicFocus(member.timer, Date.parse(data.timer.serverNow));
+        }
+        member.focusReceivedAt = event.receivedAt;
+      }
+      if (data.shareCurrentTask === true && member.shareCurrentTask !== true
+        && !Object.hasOwn(data, 'currentTaskTitle')) current.refreshPublicTasks = true;
       Object.assign(member, data);
       if (id === watched?.id) updateGuest(member, data);
     }
@@ -113,15 +310,28 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       current.buffer.shift();
     }
     emitMembers(current);
+    if (current.refreshPublicTasks) {
+      current.refreshPublicTasks = false;
+      refreshNameplates();
+    }
   }
 
-  async function loadRoom(current) {
+  function refreshNameplates() {
+    if (nameplatesVisible && !document.hidden && !watched && room?.revision !== undefined && isInCafe()) {
+      // A room snapshot includes only titles the server currently considers public.
+      loadRoom(room, true);
+    }
+  }
+
+  async function loadRoom(current, refresh = false) {
     if (current.loading) return;
     current.loading = true;
     try {
       const snapshot = await api(`${rooms}/${current.id}/state`);
       if (room !== current) return;
-      current.members = new Map(snapshot.participants.map(member => [member.participationId, member]));
+      const coffeeReceivedAt = Date.now();
+      current.members = new Map(snapshot.participants.map(member => [member.participationId,
+        { ...member, coffeeReceivedAt, focusReceivedAt: coffeeReceivedAt }]));
       current.revision = snapshot.revision;
       if (watched) {
         clearGuest();
@@ -131,12 +341,13 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
         } else onGuest(watched.id, null);
       }
     } catch {
-      if (room === current) {
+      if (room !== current) return;
+      if (!refresh) {
         report('disconnected');
         clearTimeout(roomRetry);
         roomRetry = setTimeout(() => { if (room === current) loadRoom(current); }, 2500);
+        return;
       }
-      return;
     } finally {
       current.loading = false;
     }
@@ -157,11 +368,29 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     clearTimeout(joinTimeout);
     if (room?.id !== assignment.roomId && stomp.connected) {
       clearRoom();
-      const current = { id: assignment.roomId, buffer: [], members: new Map() };
+      const current = { id: assignment.roomId, buffer: [], members: new Map(), baristaOrders: new Map() };
       room = current;
-      current.unsubscribe = stomp.subscribe(`/topic/rooms/${current.id}`, event => {
+      current.unsubscribe = stomp.subscribe(`/topic/rooms/${current.id}`, (event, receivedAt = Date.now()) => {
         if (room !== current || event.roomId !== current.id || !event.data) return;
-        current.buffer.push(event);
+        if (event.type === 'CAFE_COFFEE_ORDERED') {
+          const { participationId, nickname, drinkType } = event.data;
+          const drink = roomDrinkId(drinkType);
+          if (typeof participationId === 'string' && participationId !== assignment?.participationId
+            && typeof nickname === 'string' && drink) {
+            if (Date.now() - receivedAt >= coffeeOrderNoticeMs) return;
+            if (!document.hidden) onCoffeeOrder({ nickname, drink });
+            const order = { type: 'order', nickname, drink, receivedAt };
+            const member = current.members.get(participationId);
+            if (member) emitBaristaOrder(current, member, order);
+            else if (current.loading) current.baristaOrders.set(participationId, order);
+          }
+          return;
+        }
+        const received = { ...event, receivedAt };
+        if ((event.type === 'ROOM_MEMBER_JOINED' || event.type === 'ROOM_MEMBER_LEFT')
+          && event.revision > (current.revision ?? -1)
+          && event.revision > (current.baristaMembershipEvent?.revision ?? -1)) current.baristaMembershipEvent = received;
+        current.buffer.push(received);
         drain(current);
       });
       loadRoom(current);
@@ -214,7 +443,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
   async function updateSeat() {
     if (updatingSeat || !assignment || !pendingSeat) return;
     const seatNumber = getSeats().indexOf(pendingSeat.seat) + 1;
-    if (!seatNumber || seatNumber > 20) return finishSeat(false, '카페 좌석 정보를 확인해 주세요.');
+    if (!seatNumber) return finishSeat(false, '카페 좌석 정보를 확인해 주세요.');
     if (assignment.seatIndex === seatNumber - 1) return finishSeat(true);
     updatingSeat = true;
     const requested = pendingSeat;
@@ -307,6 +536,11 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       onError(event.message);
     }
   });
+  stomp.subscribe('/user/queue/cheer-notes', event => {
+    if (event.type === 'CAFE_CHEER_NOTE' && event.data && event.data.recipientId === assignment?.participationId) {
+      onCheerNote?.(event.data);
+    }
+  });
   stomp.onConnection((connected, event) => {
     if (!enabled) return;
     if (connected) ensureRoom();
@@ -318,7 +552,24 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       report([1011, 1012, 1013].includes(event.code) ? 'outage' : 'disconnected');
     }
   });
+  document.addEventListener('visibilitychange', refreshNameplates);
   return {
+    setNameplatesVisible(visible) {
+      if (nameplatesVisible === visible) return;
+      nameplatesVisible = visible;
+      clearInterval(nameplateRefreshTimer);
+      if (!visible) return;
+      refreshNameplates();
+      nameplateRefreshTimer = setInterval(refreshNameplates, publicTaskRefreshMs);
+    },
+    updateCoffee() { syncCoffee(); flushCoffeeOrders(); },
+    updateTableProp() { syncTableProp(); },
+    shareCoffeeOrder(drink) {
+      const drinkType = roomDrinkType(drink);
+      if (!isGuest() || !isInCafe() || !drinkType) return;
+      pendingOrder = { drinkType, until: Date.now() + coffeeOrderNoticeMs };
+      flushCoffeeOrders();
+    },
     refresh() {
       if (enabled || !isGuest() || !isInCafe()) return;
       enabled = true;
@@ -333,6 +584,7 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       pendingSeat = assignment = null;
       confirmed = false;
       status = null;
+      pendingOrder = null;
       clearRoom();
       watched = null;
       if (isGuest()) leaving = api(rooms + '/me', { method: 'DELETE' }).catch(error => onError(error.message));
@@ -349,6 +601,20 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
       clearTimeout(seatTimeout);
       seatTimeout = setTimeout(() => finishSeat(false, '좌석을 확인하지 못했어요. 다시 시도해 주세요.'), 12_000);
       return true;
+    },
+    async sendCheerNote(recipientId, messageId, paperId) {
+      if (!enabled || !stomp.connected || !assignment || !isInCafe()) {
+        throw new Error('카페에 연결된 뒤에 쪽지를 보낼 수 있어요.');
+      }
+      if (!room?.members.has(recipientId)) throw new Error('이 손님은 카페에서 나갔어요.');
+      try {
+        await api(rooms + '/me/cheer-notes', {
+          method: 'POST', body: { participationId: assignment.participationId, recipientId, messageId, paperId }
+        });
+      } catch (error) {
+        if (error.status === 409) throw new Error('손님의 접속 상태가 바뀌었어요.');
+        throw error;
+      }
     },
     async submitReport({ target, reason, description }) {
       if (!room) return 'offline';
@@ -370,7 +636,8 @@ export function attachCafePresence({ stomp, isGuest, isInCafe, getSeats, onMembe
     watchGuest(id) {
       clearGuest();
       watched = id ? { id, details: null, request: null } : null;
-      fetchGuest();
+      if (watched) fetchGuest();
+      else refreshNameplates();
     }
   };
 }

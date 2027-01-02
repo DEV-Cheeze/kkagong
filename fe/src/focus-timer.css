@@ -113,15 +113,27 @@ body:has(.timer-focus-screen[open]) .stage-status { visibility: hidden; }
   container-type: inline-size; min-width: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center; padding-block: 12px 24px;
 }
+.focus-screen-heading {
+  position: relative; width: 100%; margin-bottom: 10px;
+  font: clamp(1.05rem, 2.7cqi, 1.5rem)/1.4 var(--pixel);
+}
 .focus-screen-status {
   display: flex; align-items: center; justify-content: center; gap: 10px;
-  margin-bottom: 10px; font: clamp(1.05rem, 2.7cqi, 1.5rem)/1.4 var(--pixel);
 }
 .focus-screen-status::before {
   content: ""; width: 7px; height: 7px; border: 1px solid var(--screen-accent);
 }
 .timer-focus-screen[data-timer-running="true"] .focus-screen-status::before { background: var(--screen-accent); }
 #focus-screen-state { color: var(--screen-muted); font-size: .72em; }
+.focus-screen-heading:has(.focus-screen-cheer:not([hidden])) .focus-screen-status { opacity: 0; }
+.focus-screen-cheer {
+  position: absolute; z-index: 1; inset: 0; padding-inline: 4px;
+  display: flex; align-items: center; justify-content: center; gap: clamp(4px, 1.2cqi, 8px);
+  color: #ffdfb4; white-space: nowrap; pointer-events: none; text-shadow: 0 1px #362119;
+}
+.focus-screen-cheer .cheer-message-icon { display: block; width: clamp(20px, 3.2cqi, 28px); height: auto; }
+#focus-screen-cheer-title, .focus-screen-cheer-sender { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.focus-screen-cheer-sender { max-width: 32%; color: #e4b993; font-size: .72em; }
 .focus-screen-time {
   display: block; width: 100%; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums;
   font-size: clamp(3.1rem, min(19cqi, 28dvh), 13rem); line-height: 1.1;
@@ -381,9 +393,11 @@ body:has(.timer-focus-screen[open]) .stage-status { visibility: hidden; }
 .focus-effect-volume[inert] { grid-template-rows: 0fr; opacity: 0; transform: translateY(-4px); }
 .focus-effect-volume > div { min-height: 0; overflow: clip; }
 .focus-effects .focus-sound-volume { padding: 0 9px 6px 25px; }
-.focus-timer-sound { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; padding-bottom: 0; }
-.focus-timer-sound select { min-height: 32px; background: #34251c; border-color: var(--screen-edge); font-size: .85rem; }
-.focus-timer-sound .focus-sound-button:disabled { background: #c19a7012; color: var(--screen-accent); opacity: .85; }
+.focus-timer-sound { padding-block: 0; }
+.focus-timer-sound select { background: #34251c; border-color: var(--screen-edge); color: var(--screen-cream); }
+.focus-timer-sound .timer-chime-popover { background: #34251c; color: var(--screen-cream); border-color: var(--screen-edge); }
+.focus-timer-sound .timer-chime-volume input { accent-color: var(--screen-accent); }
+.focus-timer-sound .timer-chime-volume output { color: var(--screen-muted); }
 
 @media (max-width: 1120px) {
   .focus-screen-header {

@@ -4,12 +4,14 @@ import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.UUID;
 import kkagong.be.domain.notice.entity.Notice;
 import kkagong.be.domain.notice.enums.NoticeStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -19,7 +21,10 @@ public interface NoticeRepository extends JpaRepository<Notice, Long> {
       n.noticeId AS noticeId, n.title AS title, n.firstPublishedAt AS firstPublishedAt,
       (SELECT COUNT(l) FROM NoticeLike l WHERE l.id.noticeId = n.noticeId) AS likeCount,
       CASE WHEN EXISTS (SELECT 1 FROM NoticeLike l WHERE l.id.noticeId = n.noticeId AND l.id.guestId = :guestId)
-          THEN TRUE ELSE FALSE END AS likedByMe
+          THEN TRUE ELSE FALSE END AS likedByMe,
+      n.viewCount AS viewCount,
+      CASE WHEN EXISTS (SELECT 1 FROM NoticeRead r WHERE r.noticeId = n.noticeId AND r.guestId = :guestId)
+          THEN TRUE ELSE FALSE END AS readByMe
       """;
   String FROM_PUBLISHED_NOTICES = """
       FROM Notice n WHERE n.status = kkagong.be.domain.notice.enums.NoticeStatus.PUBLISHED
@@ -54,6 +59,15 @@ public interface NoticeRepository extends JpaRepository<Notice, Long> {
   @Query("SELECT n FROM Notice n WHERE n.noticeId = :noticeId")
   Optional<Notice> findByIdForUpdate(@Param("noticeId") long noticeId);
 
+  @Modifying
+  @Query(value = """
+      INSERT INTO notice_read (notice_id, guest_id, browser_id)
+      VALUES (:noticeId, :guestId, :browserId)
+      ON CONFLICT DO NOTHING
+      """, nativeQuery = true)
+  int insertRead(@Param("noticeId") long noticeId, @Param("guestId") Long guestId,
+      @Param("browserId") UUID browserId);
+
   interface NoticeListRow {
     long getNoticeId();
 
@@ -78,6 +92,10 @@ public interface NoticeRepository extends JpaRepository<Notice, Long> {
     long getLikeCount();
 
     boolean isLikedByMe();
+
+    long getViewCount();
+
+    boolean isReadByMe();
   }
 
   interface PublishedNoticeDetailRow extends PublishedNoticeRow {

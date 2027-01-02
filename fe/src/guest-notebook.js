@@ -4,6 +4,7 @@ import { coffeeMenu } from './coffee-menu.js';
 import { focusDay } from './focus-history.js';
 import { attachFocusHeatmap, focusDateLabel, focusLabel, focusMonth } from './profile-focus-calendar.js';
 import { paintFocusBadge } from './profile-focus-badge.js';
+import { countFocusStreak, paintStreakBadge } from './profile-streak-badge.js';
 import { createTaskRow } from './task-row.js';
 
 export const statusLabels = {
@@ -42,6 +43,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
   const name = get('guest-name');
   const socialBadge = get('guest-social-badge');
   const focusBadge = get('guest-focus-badge');
+  const streakBadge = get('guest-streak-badge');
   const report = get('guest-report');
   const portrait = get('guest-portrait');
   const activity = get('guest-activity');
@@ -111,11 +113,13 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     dayDetail.hidden = true;
     if (!available) {
       paintFocusBadge(focusBadge, 0);
+      paintStreakBadge(streakBadge);
       return;
     }
 
     const now = Date.now();
     const today = focusDay(now);
+    paintStreakBadge(streakBadge, countFocusStreak(today, day => focusByDay.get(day)));
     const getFocus = (first, count) => ({
       rows: Array.from({ length: count }, (_, index) => {
         const day = first + index;
@@ -138,6 +142,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     stamp = listsKey = '';
     showSummary(guest);
     paintFocusBadge(focusBadge, 0);
+    paintStreakBadge(streakBadge);
     details.hidden = true;
     status.hidden = false;
     setText(status, '손님 공책을 불러오고 있어요.');
@@ -154,6 +159,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
     if (!guest) {
       socialBadge.hidden = true;
       paintFocusBadge(focusBadge, 0);
+      paintStreakBadge(streakBadge);
       report.disabled = true;
       details.hidden = true;
       status.hidden = false;
@@ -210,6 +216,7 @@ export function attachGuestNotebook({ paintAvatar, onReport, onClose, fallbackFo
   function reconnecting() {
     if (!dialog.open) return;
     paintFocusBadge(focusBadge, 0);
+    paintStreakBadge(streakBadge);
     report.disabled = true;
     details.hidden = true;
     status.hidden = false;

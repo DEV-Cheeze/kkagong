@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -85,8 +86,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.AfterReturningAdvice;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -198,8 +202,11 @@ class RoomStompIntegrationTest {
   @Autowired
   private SimpUserRegistry userRegistry;
 
-  @MockitoSpyBean
+  @Autowired
   private GuestStompSessionRegistry sessionRegistry;
+
+  @Autowired
+  private HandledDisconnectProbe disconnectProbe;
 
   @Autowired
   private GuestSessionRecoveryService recoveryService;
@@ -279,6 +286,7 @@ class RoomStompIntegrationTest {
         http.close();
       }
     } finally {
+      disconnectProbe.clear();
       guestIdsWithFixtures.forEach(roomManager::removeParticipation);
       focusIdsWithFixtures.forEach(id -> {
         // 미정산분을 조회한 타이머도 고정 시각까지 정산해 종료 훅의 저장 대상에 다시 들어가지 않게 한다.
@@ -949,9 +957,9 @@ class RoomStompIntegrationTest {
   void createsFiftiethRoomWhenFortyNineRoomsAreFull() throws Exception {
     GuestSession existing = signUp("만석기존참여자");
     GuestSession newcomer = signUp("새방참여자");
-    List<Room> fullRooms = seedOccupiedRooms(existing.guestId(), 49 * 20);
+    List<Room> fullRooms = seedOccupiedRooms(existing.guestId(), 49 * RoomSettings.DEFAULT_SEAT_COUNT);
     assertThat(fullRooms).hasSize(49).allSatisfy(room ->
-        assertThat(roomManager.findParticipantsByRoomId(room.getRoomId())).hasSize(20));
+        assertThat(roomManager.findParticipantsByRoomId(room.getRoomId())).hasSize(RoomSettings.DEFAULT_SEAT_COUNT));
     RoomConnection connection = connect(newcomer);
 
     connection.requestJoin();
@@ -960,7 +968,7 @@ class RoomStompIntegrationTest {
     assertThat(response.path("code").asInt()).isEqualTo(200);
     RoomParticipant assignment = roomManager.findParticipation(newcomer.guestId()).orElseThrow();
     assertThat(assignment.roomId()).isGreaterThan(fullRooms.getLast().getRoomId());
-    assertThat(assignment.seatIndex()).isBetween(0, 19);
+    assertThat(assignment.seatIndex()).isBetween(0, RoomSettings.DEFAULT_SEAT_COUNT - 1);
     JsonNode data = response.path("data");
     assertThat(data.path("roomId").asLong()).isEqualTo(assignment.roomId());
     assertAssignment(data.path("participants").path(Long.toString(newcomer.guestId())), assignment);
@@ -970,8 +978,8 @@ class RoomStompIntegrationTest {
   }
 
   @Test
-  void assignsTwentyAndOneSeatsWithoutDuplicatesForTwentyOneConcurrentJoins() throws Exception {
-    List<GuestSession> guests = signUpGuests("동시배정", 21);
+  void assignsOneFullRoomAndOneOverflowSeatWithoutDuplicates() throws Exception {
+    List<GuestSession> guests = signUpGuests("동시배정", RoomSettings.DEFAULT_SEAT_COUNT + 1);
     List<RoomConnection> connections = new ArrayList<>();
     for (GuestSession guest : guests) {
       connections.add(connect(guest));
@@ -993,7 +1001,7 @@ class RoomStompIntegrationTest {
     }
 
     var assignmentsByRoom = assignments.stream().collect(Collectors.groupingBy(RoomParticipant::roomId));
-    assertThat(assignmentsByRoom.values()).extracting(List::size).containsExactlyInAnyOrder(20, 1);
+    assertThat(assignmentsByRoom.values()).extracting(List::size).containsExactlyInAnyOrder(RoomSettings.DEFAULT_SEAT_COUNT, 1);
     assertThat(assignmentsByRoom.values()).allSatisfy(roomAssignments ->
         assertThat(roomAssignments).extracting(RoomParticipant::seatIndex).doesNotHaveDuplicates());
     verify(roomFactory, times(2)).createRoom();
@@ -1004,7 +1012,7 @@ class RoomStompIntegrationTest {
     GuestSession existing = signUp("기존참여자");
     GuestSession first = signUp("신규참여자하나");
     GuestSession second = signUp("신규참여자둘");
-    List<Room> rooms = seedOccupiedRooms(existing.guestId(), 999);
+    List<Room> rooms = seedOccupiedRooms(existing.guestId(), 50 * RoomSettings.DEFAULT_SEAT_COUNT - 1);
     RoomParticipant original = roomManager.findParticipation(existing.guestId()).orElseThrow();
     StudyState firstStudy = prepareStudyState(first);
     StudyState secondStudy = prepareStudyState(second);
@@ -1028,12 +1036,12 @@ class RoomStompIntegrationTest {
     assertThat(conflict.path("message").asString())
         .isEqualTo(ErrorCode.ROOM_CAPACITY_REACHED.getMessage());
     assertThat(roomManager.findParticipation(winner.guestId()).orElseThrow().seatIndex())
-        .isEqualTo(19);
+        .isEqualTo(17);
     assertThat(roomManager.findParticipation(rejected.guestId())).isEmpty();
     assertThat(readStudyState(rejected)).as("정원 초과로 거절된 게스트의 공부 상태")
         .isEqualTo(firstJoined ? secondStudy : firstStudy);
     assertThat(rooms).hasSize(50).allSatisfy(room ->
-        assertThat(roomManager.findParticipantsByRoomId(room.getRoomId())).hasSize(20));
+        assertThat(roomManager.findParticipantsByRoomId(room.getRoomId())).hasSize(RoomSettings.DEFAULT_SEAT_COUNT));
 
     RoomConnection existingConnection = connect(existing);
     existingConnection.requestJoin();
@@ -1049,6 +1057,75 @@ class RoomStompIntegrationTest {
     assertThatExceptionOfType(ErrorException.class).isThrownBy(roomManager::generateRoom)
         .satisfies(error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.ROOM_CAPACITY_REACHED));
     verify(roomFactory, times(50)).createRoom();
+  }
+
+  @Test
+  void deliversCheerNotesOnlyToTheIntendedGuestInTheSameCafe() throws Exception {
+    GuestSession sender = signUp("CheerSender");
+    GuestSession recipient = signUp("NoteReceiver");
+    GuestSession secondRecipient = signUp("SecondGuest");
+    GuestSession outsider = signUp("Outsider");
+    RoomConnection senderTab = joinRoom(sender);
+    RoomConnection recipientTab = joinRoom(recipient);
+    joinRoom(secondRecipient);
+    RoomParticipant senderSeat = roomManager.findParticipation(sender.guestId()).orElseThrow();
+    RoomParticipant recipientSeat = roomManager.findParticipation(recipient.guestId()).orElseThrow();
+    assertThat(recipientSeat.roomId()).isEqualTo(senderSeat.roomId());
+
+    JsonFrames senderInbox = new JsonFrames();
+    JsonFrames recipientInbox = new JsonFrames();
+    senderTab.session.subscribe("/user/queue/cheer-notes", senderInbox);
+    recipientTab.session.subscribe("/user/queue/cheer-notes", recipientInbox);
+    awaitSubscriptionProbe(senderTab.session);
+    awaitSubscriptionProbe(recipientTab.session);
+
+    Room otherRoom = roomManager.generateRoom();
+    UUID otherParticipation = UUID.randomUUID();
+    roomManager.addParticipation(new RoomParticipant(otherParticipation, outsider.guestId(),
+        otherRoom.getRoomId(), 0, NOW));
+    StompSession outsiderTab = openSession(outsider);
+    JsonFrames outsiderInbox = new JsonFrames();
+    outsiderTab.subscribe("/user/queue/cheer-notes", outsiderInbox);
+    awaitSubscriptionProbe(outsiderTab);
+
+    String url = ROOM_MEMBERSHIP_URL + "/cheer-notes";
+    String request = """
+        {"participationId":"%s","recipientId":"%s","messageId":"cheer","paperId":"toast"}
+        """.formatted(senderSeat.participationId(), recipientSeat.participationId());
+    assertThat(send("POST", url, request, null).statusCode()).isEqualTo(401);
+    assertThat(send("POST", url, request.replace("toast", "unknown"), sender).statusCode())
+        .isEqualTo(400);
+    assertThat(send("POST", url, request.replace(recipientSeat.participationId().toString(),
+        otherParticipation.toString()), sender).statusCode()).isEqualTo(409);
+    assertThat(send("POST", url, request.replace(recipientSeat.participationId().toString(),
+        senderSeat.participationId().toString()), sender).statusCode()).isEqualTo(400);
+
+    assertNoContent(send("POST", url, request, sender));
+    JsonNode event = recipientInbox.next("Received cheer note");
+    assertThat(event.path("type").asString()).isEqualTo("CAFE_CHEER_NOTE");
+    JsonNode note = event.path("data");
+    assertThat(note.path("sender").asString()).isEqualTo("CheerSender");
+    assertThat(note.path("sentAt").asString()).isEqualTo(NOW.toString());
+    assertThat(note.path("recipientId").asString()).isEqualTo(recipientSeat.participationId().toString());
+    assertThat(note.path("messageId").asString()).isEqualTo("cheer");
+    assertThat(note.path("paperId").asString()).isEqualTo("toast");
+
+    assertThat(send("POST", url, request, sender).statusCode()).isEqualTo(429);
+    RoomParticipant secondRecipientSeat = roomManager.findParticipation(secondRecipient.guestId()).orElseThrow();
+    assertThat(secondRecipientSeat.roomId()).isEqualTo(senderSeat.roomId());
+    String anotherNote = request.replace(recipientSeat.participationId().toString(),
+        secondRecipientSeat.participationId().toString());
+    roomTestClock.set(NOW.plusMillis(29_999));
+    assertThat(send("POST", url, anotherNote, sender).statusCode()).isEqualTo(429);
+    assertThat(recipientInbox.messages.poll(200, MILLISECONDS)).isNull();
+
+    Instant nextAllowedAt = NOW.plusSeconds(30);
+    roomTestClock.set(nextAllowedAt);
+    assertNoContent(send("POST", url, request, sender));
+    JsonNode followingNote = recipientInbox.next("Received cheer note after cooldown").path("data");
+    assertThat(followingNote.path("sentAt").asString()).isEqualTo(nextAllowedAt.toString());
+    assertThat(senderInbox.messages.poll(200, MILLISECONDS)).isNull();
+    assertThat(outsiderInbox.messages.poll(200, MILLISECONDS)).isNull();
   }
 
   @Test
@@ -1164,13 +1241,13 @@ class RoomStompIntegrationTest {
     Room fullRoom = seedRoom(Set.of(),
         signUp("만석접속하나"), signUp("만석접속둘"), signUp("만석접속셋"));
 
-    // 19석을 차지한 방에는 같은 게스트의 두 탭이 연결되어 있다.
+    // 17석을 차지한 방에는 같은 게스트의 두 탭이 연결되어 있다.
     GuestSession guestWithTwoTabs = signUp("두탭참여자");
-    Room moreOccupiedRoom = seedRoom(Set.of(19), guestWithTwoTabs);
+    Room moreOccupiedRoom = seedRoom(Set.of(RoomSettings.DEFAULT_SEAT_COUNT - 1), guestWithTwoTabs);
     connect(guestWithTwoTabs);
     awaitConnectedTabs(guestWithTwoTabs, 2);
 
-    // 18석을 차지한 방에는 서로 다른 두 게스트가 연결되어 있다.
+    // 16석을 차지한 방에는 서로 다른 두 게스트가 연결되어 있다.
     Set<Integer> freeSeats = Set.of(4, 13);
     Room moreConnectedRoom = seedRoom(freeSeats, signUp("우선접속하나"), signUp("우선접속둘"));
     GuestSession firstGuest = signUp("빈자리요청하나");
@@ -1187,19 +1264,19 @@ class RoomStompIntegrationTest {
     assertThat(List.of(firstSeat.seatIndex(), secondSeat.seatIndex()))
         .containsExactlyInAnyOrderElementsOf(freeSeats);
     assertThat(roomManager.findParticipation(firstGuest.guestId())).contains(firstSeat);
-    assertThat(roomManager.findParticipantsByRoomId(fullRoom.getRoomId())).hasSize(20);
-    assertThat(roomManager.findParticipantsByRoomId(moreOccupiedRoom.getRoomId())).hasSize(19);
-    assertThat(roomManager.findParticipantsByRoomId(moreConnectedRoom.getRoomId())).hasSize(20);
+    assertThat(roomManager.findParticipantsByRoomId(fullRoom.getRoomId())).hasSize(RoomSettings.DEFAULT_SEAT_COUNT);
+    assertThat(roomManager.findParticipantsByRoomId(moreOccupiedRoom.getRoomId())).hasSize(RoomSettings.DEFAULT_SEAT_COUNT - 1);
+    assertThat(roomManager.findParticipantsByRoomId(moreConnectedRoom.getRoomId())).hasSize(RoomSettings.DEFAULT_SEAT_COUNT);
     verify(roomFactory, times(3)).createRoom();
   }
 
   @Test
   void selectsRoomWithVacanciesWhenSmallerRoomIsFull() throws Exception {
-    doReturn(Room.create(41L, new RoomSettings(16)), Room.create(42L, new RoomSettings(20)))
+    doReturn(Room.create(41L, new RoomSettings(16)), Room.create(42L, new RoomSettings(RoomSettings.DEFAULT_SEAT_COUNT)))
         .when(roomFactory).createRoom();
     List<GuestSession> smallerRoomGuests = signUpGuests("소형방기존", 16);
     List<GuestSession> largerRoomGuests = signUpGuests("기본방기존", 15);
-    Set<Integer> freeSeats = Set.of(15, 16, 17, 18, 19);
+    Set<Integer> freeSeats = Set.of(15, 16, 17);
     Room smallerRoom = seedRoom(Set.of(), smallerRoomGuests.toArray(GuestSession[]::new));
     Room largerRoom = seedRoom(freeSeats, largerRoomGuests.toArray(GuestSession[]::new));
     GuestSession newcomer = signUp("다른정원입장");
@@ -1218,10 +1295,10 @@ class RoomStompIntegrationTest {
   @Test
   void favorsEarlierRoomWhenConnectedGuestCountsTie() throws Exception {
     // HashMap 순회에서 나중 방이 먼저 나올 수 있는 ID로 생성 순서 비교를 확인한다.
-    RoomSettings settings = new RoomSettings(20);
+    RoomSettings settings = new RoomSettings(RoomSettings.DEFAULT_SEAT_COUNT);
     doReturn(Room.create(31L, settings), Room.create(32L, settings)).when(roomFactory).createRoom();
     Room olderRoom = seedRoom(Set.of(3, 14), signUp("이전방접속자"));
-    Room newerRoom = seedRoom(Set.of(19), signUp("최근방접속자"));
+    Room newerRoom = seedRoom(Set.of(RoomSettings.DEFAULT_SEAT_COUNT - 1), signUp("최근방접속자"));
     GuestSession guest = signUp("동률방요청자");
 
     joinRoom(guest);
@@ -1229,7 +1306,7 @@ class RoomStompIntegrationTest {
     RoomParticipant assignment = roomManager.findParticipation(guest.guestId()).orElseThrow();
     assertThat(assignment.roomId()).isEqualTo(olderRoom.getRoomId());
     assertThat(assignment.seatIndex()).isIn(3, 14);
-    assertThat(roomManager.findParticipantsByRoomId(newerRoom.getRoomId())).hasSize(19);
+    assertThat(roomManager.findParticipantsByRoomId(newerRoom.getRoomId())).hasSize(RoomSettings.DEFAULT_SEAT_COUNT - 1);
     verify(roomFactory, times(2)).createRoom();
   }
 
@@ -1484,7 +1561,7 @@ class RoomStompIntegrationTest {
   }
 
   @Test
-  void movesToSeatTwentyAndKeepsTheCurrentRoomSubscriptions() throws Exception {
+  void movesToSeatEighteenAndKeepsTheCurrentRoomSubscriptions() throws Exception {
     GuestSession owner = signUp("좌석변경당사자");
     GuestSession viewer = signUp("좌석변경관찰자");
     Room room = roomManager.generateRoom();
@@ -1501,17 +1578,17 @@ class RoomStompIntegrationTest {
     StompSession viewerTab = openSession(viewer);
     JsonFrames viewerEvents = subscribeToRoom(viewerTab, roomId);
 
-    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), null).statusCode()).isEqualTo(401);
-    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 21), owner).statusCode()).isEqualTo(400);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 18), null).statusCode()).isEqualTo(401);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 19), owner).statusCode()).isEqualTo(400);
     assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 2.5), owner).statusCode()).isEqualTo(400);
     assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 2), owner).statusCode()).isEqualTo(409);
-    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), viewer).statusCode()).isEqualTo(409);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 18), viewer).statusCode()).isEqualTo(409);
     assertThat(roomManager.findParticipation(owner.guestId())).contains(seat);
 
-    HttpResponse<String> response = send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), owner);
+    HttpResponse<String> response = send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 18), owner);
     assertThat(response.statusCode()).isEqualTo(200);
     JsonNode membership = objectMapper.readTree(response.body()).path("data");
-    assertThat(membership.path("assignment").path("seatIndex").asInt()).isEqualTo(19);
+    assertThat(membership.path("assignment").path("seatIndex").asInt()).isEqualTo(17);
     assertThat(membership).isEqualTo(nextMembership(membershipEvents));
     assertThat(membership).isEqualTo(getData(ROOM_MEMBERSHIP_URL, owner));
     RoomParticipant moved = roomManager.findParticipation(owner.guestId()).orElseThrow();
@@ -1519,13 +1596,13 @@ class RoomStompIntegrationTest {
     assertThat(moved.joinedAt()).isEqualTo(seat.joinedAt());
 
     JsonNode update = viewerEvents.next("좌석 업데이트");
-    assertThat(roomMemberUpdateData(update, seat).path("seatIndex").asInt()).isEqualTo(19);
+    assertThat(roomMemberUpdateData(update, seat).path("seatIndex").asInt()).isEqualTo(17);
     assertThat(ownerEvents.next("이동한 사용자에게 전달된 방 업데이트")).isEqualTo(update);
     JsonNode state = getData(roomStateUrl(roomId), viewer);
     assertThat(state.path("revision").asLong()).isEqualTo(update.path("revision").asLong());
-    assertThat(findPublicParticipant(state, owner.guestId()).path("seatIndex").asInt()).isEqualTo(19);
+    assertThat(findPublicParticipant(state, owner.guestId()).path("seatIndex").asInt()).isEqualTo(17);
 
-    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 20), owner).statusCode()).isEqualTo(200);
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 18), owner).statusCode()).isEqualTo(200);
     awaitSubscriptionProbe(ownerTab);
     awaitSubscriptionProbe(viewerTab);
     assertThat(viewerEvents.messages).isEmpty();
@@ -1535,6 +1612,141 @@ class RoomStompIntegrationTest {
     assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(viewerSeat, 1), viewer).statusCode())
         .isEqualTo(200);
     assertThat(roomManager.findParticipation(viewer.guestId()).orElseThrow().seatIndex()).isZero();
+  }
+
+  @Test
+  void announcesRepeatCoffeeOrdersToTheRoomWithoutChangingItsRevision() throws Exception {
+    GuestSession owner = signUp("CoffeeOwner");
+    GuestSession viewer = signUp("CoffeeViewer");
+    long roomId = roomManager.generateRoom().getRoomId();
+    var seat = new RoomParticipant(UUID.randomUUID(), owner.guestId(), roomId, 0, NOW);
+    roomManager.addParticipation(seat);
+    roomManager.addParticipation(new RoomParticipant(UUID.randomUUID(), viewer.guestId(), roomId, 1, NOW));
+    JsonFrames viewerEvents = subscribeToRoom(openSession(viewer), roomId);
+    long revision = getData(roomStateUrl(roomId), viewer).path("revision").asLong();
+    String order = ROOM_MEMBERSHIP_URL + "/coffee-orders?participationId=" + seat.participationId()
+        + "&drinkType=Americano_ICE";
+
+    assertThat(send("POST", order, null, null).statusCode()).isEqualTo(401);
+    assertThat(send("POST", order, null, viewer).statusCode()).isEqualTo(409);
+    for (int attempt = 0; attempt < 2; attempt++) {
+      assertNoContent(send("POST", order, null, owner));
+      JsonNode event = viewerEvents.next("coffee order");
+      assertThat(event.path("type").asString()).isEqualTo("CAFE_COFFEE_ORDERED");
+      assertThat(event.path("roomId").asLong()).isEqualTo(roomId);
+      assertThat(event.path("data").path("participationId").asString()).isEqualTo(seat.participationId().toString());
+      assertThat(event.path("data").path("nickname").asString()).isEqualTo("CoffeeOwner");
+      assertThat(event.path("data").path("drinkType").asString()).isEqualTo("Americano_ICE");
+    }
+    assertThat(getData(roomStateUrl(roomId), viewer).path("revision").asLong()).isEqualTo(revision);
+  }
+
+  @Test
+  void sharesTablePropsInRoomEventsAndSnapshots() throws Exception {
+    GuestSession owner = signUp("PropOwner");
+    GuestSession viewer = signUp("PropViewer");
+    long roomId = roomManager.generateRoom().getRoomId();
+    var seat = new RoomParticipant(UUID.randomUUID(), owner.guestId(), roomId, 0, NOW);
+    var viewerSeat = new RoomParticipant(UUID.randomUUID(), viewer.guestId(), roomId, 1, NOW);
+    roomManager.addParticipation(seat);
+    roomManager.addParticipation(viewerSeat);
+    JsonFrames viewerEvents = subscribeToRoom(openSession(viewer), roomId);
+    String url = ROOM_MEMBERSHIP_URL + "/table-prop";
+    String selection = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", 0, "tableProp", "LAPTOP_WHITE"));
+
+    assertThat(send("PATCH", url, selection, null).statusCode()).isEqualTo(401);
+    assertThat(send("PATCH", url, selection, viewer).statusCode()).isEqualTo(409);
+    assertNoContent(send("PATCH", url, selection, owner));
+    JsonNode placed = viewerEvents.next("shared laptop");
+    assertThat(roomMemberUpdateData(placed, seat).path("tableProp").asString())
+        .isEqualTo("LAPTOP_WHITE");
+    JsonNode snapshot = getData(roomStateUrl(roomId), viewer);
+    assertThat(findPublicParticipant(snapshot, owner.guestId()).path("tableProp").asString())
+        .isEqualTo("LAPTOP_WHITE");
+
+    String staleSelection = objectMapper.writeValueAsString(Map.of(
+        "participationId", viewerSeat.participationId(), "expectedRevision", 0,
+        "tableProp", "LAPTOP_BLACK"));
+    assertThat(send("PATCH", url, staleSelection, viewer).statusCode()).isEqualTo(409);
+
+    String clear = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", placed.path("revision").asLong(), "tableProp", "NONE"));
+    assertNoContent(send("PATCH", url, clear, owner));
+    JsonNode cleared = viewerEvents.next("removed laptop");
+    assertThat(roomMemberUpdateData(cleared, seat).path("tableProp").asString()).isEqualTo("NONE");
+
+    String tablet = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", cleared.path("revision").asLong(), "tableProp", "TABLET_WHITE"));
+    assertNoContent(send("PATCH", url, tablet, owner));
+    JsonNode tabletEvent = viewerEvents.next("shared white tablet");
+    assertThat(roomMemberUpdateData(tabletEvent, seat).path("tableProp").asString()).isEqualTo("TABLET_WHITE");
+    assertThat(findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("tableProp").asString()).isEqualTo("TABLET_WHITE");
+
+    String replace = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "expectedRevision", tabletEvent.path("revision").asLong(), "tableProp", "LAPTOP_GOLD"));
+    assertNoContent(send("PATCH", url, replace, owner));
+    JsonNode goldEvent = viewerEvents.next("gold laptop");
+    assertThat(roomMemberUpdateData(goldEvent, seat)
+        .path("tableProp").asString()).isEqualTo("LAPTOP_GOLD");
+    assertThat(findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("tableProp").asString()).isEqualTo("LAPTOP_GOLD");
+    JsonNode latest = goldEvent;
+    for (String tableProp : List.of("LAPTOP_SILVER", "TABLET_SILVER", "TABLET_ROSE_GOLD",
+        "WORKBOOK", "NOTEBOOK", "LEGAL_PAD", "BOOK_RED", "BOOK_YELLOW", "BOOK_GREEN", "BOOK_BLUE")) {
+      String propSelection = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+          "expectedRevision", latest.path("revision").asLong(), "tableProp", tableProp));
+      assertNoContent(send("PATCH", url, propSelection, owner));
+      latest = viewerEvents.next("shared " + tableProp);
+      assertThat(roomMemberUpdateData(latest, seat).path("tableProp").asString()).isEqualTo(tableProp);
+      assertThat(findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+          .path("tableProp").asString()).isEqualTo(tableProp);
+    }
+
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 3), owner).statusCode())
+        .isEqualTo(200);
+    assertThat(roomMemberUpdateData(viewerEvents.next("moved with clean table"), seat)
+        .path("tableProp").asString()).isEqualTo("NONE");
+  }
+
+  @Test
+  void sharesCoffeeProgressAcrossEventsAndRoomSnapshots() throws Exception {
+    GuestSession owner = signUp("CupOwner");
+    GuestSession viewer = signUp("CupPeer");
+    long roomId = roomManager.generateRoom().getRoomId();
+    var seat = new RoomParticipant(UUID.randomUUID(), owner.guestId(), roomId, 0, NOW);
+    roomManager.addParticipation(seat);
+    roomManager.addParticipation(new RoomParticipant(UUID.randomUUID(), viewer.guestId(), roomId, 1, NOW));
+    JsonFrames viewerEvents = subscribeToRoom(openSession(viewer), roomId);
+    String url = ROOM_MEMBERSHIP_URL + "/coffee";
+    String running = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "remainingMs", 900_000, "drainingMs", 600_000));
+
+    assertThat(send("PATCH", url, running, null).statusCode()).isEqualTo(401);
+    assertThat(send("PATCH", url, running, viewer).statusCode()).isEqualTo(409);
+    assertNoContent(send("PATCH", url, running, owner));
+    JsonNode shared = roomMemberUpdateData(viewerEvents.next("running coffee"), seat).path("coffee");
+    assertThat(shared.path("remainingMs").asLong()).isEqualTo(900_000);
+    assertThat(shared.path("drainingMs").asLong()).isEqualTo(600_000);
+
+    roomTestClock.set(NOW.plusSeconds(30));
+    JsonNode elapsed = findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("coffee");
+    assertThat(elapsed.path("remainingMs").asLong()).isEqualTo(870_000);
+    assertThat(elapsed.path("drainingMs").asLong()).isEqualTo(570_000);
+
+    String paused = objectMapper.writeValueAsString(Map.of("participationId", seat.participationId(),
+        "remainingMs", 870_000, "drainingMs", 0));
+    assertNoContent(send("PATCH", url, paused, owner));
+    JsonNode stopped = roomMemberUpdateData(viewerEvents.next("paused coffee"), seat).path("coffee");
+    assertThat(stopped.path("drainingMs").asLong()).isZero();
+    assertThat(send("PATCH", ROOM_SEAT_URL, seatSelection(seat, 3), owner).statusCode()).isEqualTo(200);
+    roomTestClock.set(NOW.plusSeconds(60));
+    JsonNode still = findPublicParticipant(getData(roomStateUrl(roomId), viewer), owner.guestId())
+        .path("coffee");
+    assertThat(still.path("remainingMs").asLong()).isEqualTo(870_000);
+    assertThat(still.path("drainingMs").asLong()).isZero();
   }
 
   @Test
@@ -2926,15 +3138,7 @@ class RoomStompIntegrationTest {
   }
 
   private BlockingQueue<SessionDisconnectEvent> observeHandledDisconnects(GuestSession guest) {
-    BlockingQueue<SessionDisconnectEvent> handledDisconnects = new LinkedBlockingQueue<>();
-    String guestName = Long.toString(guest.guestId());
-    doAnswer(invocation -> {
-      invocation.callRealMethod();
-      handledDisconnects.add(invocation.getArgument(0, SessionDisconnectEvent.class));
-      return null;
-    }).when(sessionRegistry).onDisconnected(argThat(event -> event.getUser() != null
-        && guestName.equals(event.getUser().getName())));
-    return handledDisconnects;
+    return disconnectProbe.observe(Long.toString(guest.guestId()));
   }
 
   private ApplicationListener<ApplicationEvent> observeLastDisconnects(GuestSession guest,
@@ -3193,7 +3397,7 @@ class RoomStompIntegrationTest {
   private List<Room> seedOccupiedRooms(long existingGuestId, int occupiedSeats) {
     List<Room> rooms = new ArrayList<>();
     for (int index = 0; index < occupiedSeats; index++) {
-      int seatIndex = index % 20;
+      int seatIndex = index % RoomSettings.DEFAULT_SEAT_COUNT;
       if (seatIndex == 0) {
         rooms.add(roomManager.generateRoom());
       }
@@ -3314,9 +3518,46 @@ class RoomStompIntegrationTest {
   static class FixedClockConfig {
 
     @Bean
+    static HandledDisconnectProbe handledDisconnectProbe() {
+      return new HandledDisconnectProbe();
+    }
+
+    @Bean
     @Primary
     RoomTestClock roomTestClock() {
       return new RoomTestClock(new AtomicReference<>(NOW), ZoneOffset.UTC);
+    }
+  }
+
+  private static final class HandledDisconnectProbe implements BeanPostProcessor {
+
+    private final Map<String, BlockingQueue<SessionDisconnectEvent>> observations = new ConcurrentHashMap<>();
+
+    @Override
+    public Object postProcessAfterInitialization(Object bean, String beanName) {
+      if (!(bean instanceof GuestStompSessionRegistry)) {
+        return bean;
+      }
+      // STOMP 스레드가 실행 중인 레지스트리를 테스트마다 다시 스텁하지 않는다.
+      var proxy = new ProxyFactory(bean);
+      proxy.setProxyTargetClass(true);
+      proxy.addAdvice((AfterReturningAdvice) (result, method, args, target) -> {
+        if (args.length == 1 && args[0] instanceof SessionDisconnectEvent event && event.getUser() != null) {
+          var events = observations.get(event.getUser().getName());
+          if (events != null) {
+            events.add(event);
+          }
+        }
+      });
+      return proxy.getProxy();
+    }
+
+    BlockingQueue<SessionDisconnectEvent> observe(String guestName) {
+      return observations.computeIfAbsent(guestName, ignored -> new LinkedBlockingQueue<>());
+    }
+
+    void clear() {
+      observations.clear();
     }
   }
 

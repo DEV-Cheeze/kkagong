@@ -1,0 +1,80 @@
+.ad-carousel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 5px;
+  background: #fff0d7;
+}
+.room-status > .ad-carousel { width: 304px; height: 58px; }
+body:has(#timer-focus-screen[open]) .room-status > .ad-carousel,
+.stage:has(#timer-notebook[data-timer-running]:not([hidden])) .room-status > .ad-carousel { display: none; }
+#bulletin-ad-slot > .ad-carousel {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.ad-copy {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.ad-copy[data-dragging] { scroll-snap-type: none; }
+.ad-copy[data-swipe] { user-select: none; }
+@media (any-pointer: fine) {
+  .ad-copy[data-swipe] .ad-slide { cursor: grab; }
+  .ad-copy[data-dragging], .ad-copy[data-dragging] .ad-slide { cursor: grabbing; }
+}
+.ad-slide {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 2px 1px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  scroll-snap-align: start;
+  text-align: left;
+}
+.ad-slide:hover { background: #ead9bc; }
+.ad-slide:focus-visible { outline-offset: -2px; }
+#bulletin-ad-slot .ad-slide {
+  --ad-fill: #eef0dc;
+  --ad-hover: #e5e8cf;
+  min-height: 88px;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 0;
+  background: var(--ad-fill);
+}
+#bulletin-ad-slot .ad-slide:has(.ad-art-coffee) { --ad-fill: #f6e7d2; --ad-hover: #efdfc5; }
+#bulletin-ad-slot .ad-slide:hover { background: var(--ad-hover); }
+.ad-art {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 34px;
+  border: 1px solid #aab18b;
+  border-radius: 2px;
+  background: #d8debd;
+  color: #493729;
+}
+.ad-art-coffee { background: #eed4b9; border-color: #c79f7b; }
+.ad-art .icon { width: 21px; height: 21px; }
+#bulletin-ad-slot .ad-art { border: 0; background: transparent; }
+#bulletin-ad-slot .ad-art .icon { width: 26px; height: 26px; }
+.ad-text { min-width: 0; white-space: normal; }
+.ad-label, .ad-title { display: block; }
+.ad-label { color: var(--muted); font-size: .625rem; }
+.ad-title { font-size: .76rem; line-height: 1.35; overflow-wrap: anywhere; }
+@media (max-width: 960px) {
+  .room-status > .ad-carousel { display: none; }
+}

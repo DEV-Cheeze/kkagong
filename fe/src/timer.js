@@ -1,4 +1,5 @@
-import { onLanguageChange, setAttribute, setText, t } from './localization.js';
+import { cloneLocalized, onLanguageChange, setAttribute, setText, t } from './localization.js';
+import { attachTimerNotifications } from './timer-notifications.js';
 import { attachTimerSettings, validDuration } from './timer-settings.js';
 import { createFocusHistory, focusDay } from './focus-history.js';
 import { guestSettings } from './guest-api.js';
@@ -26,6 +27,8 @@ const PHASE_CHIMES = {
   ]
 };
 const STORE = 'sweetsants-timer-v1';
+const CHIME_VOLUME_STORES = ['kkagong-timer-chime-volumes-v3', 'kkagong-timer-chime-volumes-v2', 'kkagong-timer-chime-volumes-v1'];
+const CHIME_REFERENCE_VOLUME = 25;
 const FOCUS_PER_CYCLE = 4;
 const DEFAULT_DURATIONS = Object.fromEntries(Object.entries(PHASES).map(([phase, { duration }]) => [phase, duration]));
 
@@ -63,6 +66,7 @@ function readState() {
       autoStart: saved.autoStart === true,
       browserPhase: saved.browserPhase === true,
       customSettings: saved.customSettings === true,
+      startGuide: typeof saved.startGuide === 'boolean' ? saved.startGuide : undefined,
       lastCompletedInterval: saved.lastCompletedInterval
     };
   } catch {
@@ -70,7 +74,46 @@ function readState() {
   }
 }
 
-export function attachTimer({ onActivity, announce, stomp, onError }) {
+function readChimeVolumes() {
+  let saved;
+  let divisor = 1;
+  try {
+    for (const [index, key] of CHIME_VOLUME_STORES.entries()) {
+      const stored = localStorage.getItem(key);
+      if (stored === null) continue;
+      saved = JSON.parse(stored);
+      divisor = 2 ** index;
+      break;
+    }
+  } catch {}
+  return Object.fromEntries(Object.keys(PHASES).map(phase => {
+    const volume = saved?.[phase];
+    if (!Number.isFinite(volume)) return [phase, CHIME_REFERENCE_VOLUME];
+    const clamped = Math.min(100, Math.max(0, volume));
+    return [phase, Math.round(clamped / divisor)];
+  }));
+}
+
+function buildChimeControls(container) {
+  const template = document.getElementById('timer-chime-control-template');
+  const row = cloneLocalized(template);
+  const phase = row.querySelector('select');
+  const volume = row.querySelector('input');
+  const level = row.querySelector('output');
+  const button = row.querySelector('.timer-chime-preview');
+  const volumeButton = row.querySelector('.timer-chime-volume-button');
+  const popup = row.querySelector('.timer-chime-popover');
+  const volumeLabel = row.querySelector('label');
+  volume.id = `${container.id}-volume`;
+  popup.id = `${volume.id}-popup`;
+  volumeLabel.htmlFor = volume.id;
+  level.setAttribute('for', volume.id);
+  volumeButton.setAttribute('popovertarget', popup.id);
+  container.append(row);
+  return { phase, volume, level, button, volumeLabel, volumeButton };
+}
+
+export function attachTimer({ onActivity, announce, stomp, onError, firstVisit = false }) {
   const get = id => document.getElementById(id);
   const dockCycleMeter = get('dock-cycle-meter');
   const dockCycleMarks = [...dockCycleMeter.children];
@@ -81,6 +124,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     progress: get('timer-progress'),
     dockMeter: get('dock-meter'),
     statuses: ['timer-status', 'dock-status', 'focus-screen-state'].map(get),
+    notebook: get('timer-notebook'),
     phaseLabels: ['timer-mode', 'dock-mode', 'focus-screen-mode'].map(get),
     dockStart: get('dock-start'),
     focusScreen: get('timer-focus-screen'),
@@ -89,14 +133,18 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     summaryCount: get('today-sessions').querySelector('strong'),
     startLabels: ['timer-start-label', 'focus-screen-start-label'].map(get),
     focusSound: get('focus-timer-sound'),
-    audioPreviews: ['sound-preview', 'focus-timer-sound-preview'].map(id => ({
-      button: get(id), phase: get(id + '-phase')
-    })),
+    audioPreviews: [
+      buildChimeControls(get('timer-chime-controls')),
+      buildChimeControls(get('focus-timer-chime-controls'))
+    ],
     modes: [...document.querySelectorAll('[data-phase]')]
   };
   const buttonsFor = action => [...document.querySelectorAll('[data-timer-action="' + action + '"]')];
   const actions = { start: buttonsFor('start'), pause: buttonsFor('pause'), stop: buttonsFor('stop'), skip: buttonsFor('skip') };
   const state = readState();
+  const dock = get('timer-dock');
+  const otherDockActions = dock.querySelector('.dock-extra-actions');
+  state.startGuide ??= firstVisit && !state.end && state.remaining === state.total && !state.count;
   const history = createFocusHistory();
   const cupHistory = createFocusHistory('kkagong-server-focus-segment:');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -112,6 +160,8 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   let serverFocusStart = 0;
   let endRefreshAt = 0;
   let muted = false;
+  let previewing = false;
+  let chimeVolumes = readChimeVolumes();
 
   const usesServer = () => enabled && !state.browserPhase && !state.customSettings;
   const isFocusReady = () => remote?.phase === 'focus' && remote.status === 'READY';
@@ -142,17 +192,20 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   }
 
   function chime(phase) {
+    const volume = chimeVolumes[phase] / CHIME_REFERENCE_VOLUME;
+    if (!volume) return true;
     if (audio?.state !== 'running' || muted) return false;
     const start = audio.currentTime;
+    const baseline = .0001 * volume;
     for (const { frequency, offset, decay } of PHASE_CHIMES[phase]) {
       const when = start + offset;
       const oscillator = audio.createOscillator();
       const gain = audio.createGain();
       oscillator.type = 'sine';
       oscillator.frequency.value = frequency;
-      gain.gain.setValueAtTime(.0001, when);
-      gain.gain.exponentialRampToValueAtTime(.093, when + .026);
-      gain.gain.exponentialRampToValueAtTime(.0001, when + decay);
+      gain.gain.setValueAtTime(baseline, when);
+      gain.gain.exponentialRampToValueAtTime(.093 * volume, when + .026);
+      gain.gain.exponentialRampToValueAtTime(baseline, when + decay);
       oscillator.connect(gain).connect(audio.destination);
       oscillator.start(when);
       oscillator.stop(when + decay + .01);
@@ -170,6 +223,19 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     const running = serverFocusStart && remote?.phase === 'focus' && remote.status === 'RUNNING'
       ? { start: serverFocusStart, end: Math.min(remote.end, now) } : null;
     return cupHistory.elapsedSince(start, now, running);
+  }
+
+  const notify = attachTimerNotifications();
+
+  function announceCompletion(phase, next, id) {
+    const message = phase !== 'focus' ? '휴식이 끝났어요. 다시 집중할 수 있어요.'
+      : next === 'long' ? '집중을 완료했어요. 긴 휴식 시간이에요.' : '집중을 완료했어요. 짧게 쉬어가세요.';
+    announce(message);
+    notify(message, id);
+  }
+
+  function notifyMode(phase, id) {
+    notify(t('{phase} 모드로 넘겼어요.', { phase: t(PHASES[phase].label) }), id);
   }
 
   function applyServerState(next) {
@@ -199,9 +265,12 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
         if (saved.lastCompletedInterval !== previous.intervalId) state.count++;
         state.day = day;
         state.lastCompletedInterval = previous.intervalId;
-        announce(next.phase === 'long' ? '집중을 완료했어요. 긴 휴식 시간이에요.' : '집중을 완료했어요. 짧게 쉬어가세요.');
-      } else announce('휴식이 끝났어요. 다시 집중할 수 있어요.');
+      }
+      announceCompletion(previous.phase, next.phase, 'server-' + previous.intervalId);
       save();
+    } else if (previous && previous.phase !== next.phase) {
+      const id = previous.intervalId ?? next.intervalId;
+      if (id) notifyMode(next.phase, 'server-' + id);
     }
     const { phase, total, remaining, end } = next;
     Object.assign(state, { phase, total, remaining, end });
@@ -232,7 +301,9 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   function sync(now = Date.now()) {
     let changed = false;
     if (!usesServer() && state.end && now >= state.end) {
-      const finishedOn = localDay(state.end);
+      const finishedPhase = state.phase;
+      const finishedEnd = state.end;
+      const finishedOn = localDay(finishedEnd);
       const finishedFocus = state.phase === 'focus';
       if (finishedFocus) {
         state.count = state.day === finishedOn ? state.count + 1 : 1;
@@ -241,8 +312,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       const next = advance(finishedFocus, state.end);
       if (state.autoStart) state.end = now + state.remaining;
       if (state.sound) chime(next);
-      if (finishedFocus) announce(next === 'long' ? '집중을 완료했어요. 긴 휴식 시간이에요.' : '집중을 완료했어요. 짧게 쉬어가세요.');
-      else announce('휴식이 끝났어요. 다시 집중할 수 있어요.');
+      announceCompletion(finishedPhase, next, 'local-' + finishedPhase + '-' + finishedEnd);
       rejoinServer();
       changed = true;
     }
@@ -284,6 +354,12 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     const end = next ? state.end + next.duration : state.end;
     const total = next ? next.duration : state.total;
     const running = end > now;
+    const startedFirstFocus = state.startGuide && running && shownPhase === 'focus';
+    const revealActions = startedFirstFocus && dock.hasAttribute('data-start-guide') && !reducedMotion.matches;
+    if (startedFirstFocus) {
+      state.startGuide = false;
+      save();
+    }
     const remaining = end ? Math.max(0, end - now) : state.remaining;
     const seconds = Math.ceil(remaining / 1000);
     if (seconds !== lastSeconds) {
@@ -305,18 +381,30 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       lastMeterRemaining = remaining;
     }
     const paused = serverManaged ? remote?.status === 'PAUSED' : !running && state.remaining < state.total;
+    const intro = state.startGuide && shownPhase === 'focus' && !running && !paused;
     const blocked = busy || expired || (serverManaged && !remote);
     const skipUnavailable = serverManaged && isFocusReady();
-    const signature = [shownPhase, end, running, paused, blocked, skipUnavailable, serverManaged, state.count, state.sound].join(',');
+    const signature = [shownPhase, end, running, paused, blocked, skipUnavailable, serverManaged, state.count, state.sound, intro].join(',');
     if (signature === lastControls) return;
     lastControls = signature;
     for (const label of nodes.phaseLabels) setText(label, phase.label);
     const status = running ? '진행 중' : paused ? '일시 정지' : '대기';
     for (const label of nodes.statuses) setText(label, status);
+    nodes.notebook.toggleAttribute('data-timer-running', running);
     const startLabel = paused ? '계속' : '시작';
     for (const label of nodes.startLabels) setText(label, startLabel);
-    setAttribute(nodes.dockStart, 'aria-label', startLabel);
-    setAttribute(nodes.dockStart, 'data-tooltip', startLabel);
+    if (intro) dock.removeAttribute('data-start-reveal');
+    dock.toggleAttribute('data-start-guide', intro);
+    otherDockActions.inert = intro;
+    if (revealActions) {
+      dock.setAttribute('data-start-reveal', '');
+      const animations = otherDockActions.getAnimations({ subtree: true });
+      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+        dock.removeAttribute('data-start-reveal');
+      });
+    }
+    setAttribute(nodes.dockStart, 'aria-label', intro ? '집중 시작하기' : startLabel);
+    setAttribute(nodes.dockStart, 'data-tooltip', intro ? '집중 시작하기' : startLabel);
     for (const button of actions.start) button.disabled = blocked || running;
     for (const button of actions.pause) button.disabled = blocked || !running;
     for (const button of actions.stop) button.disabled = blocked || !running && !paused;
@@ -352,7 +440,8 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
       mode.disabled = blocked;
       mode.setAttribute('aria-pressed', String(mode.dataset.phase === shownPhase));
     }
-    onActivity(running ? (shownPhase === 'focus' ? 'focus' : 'break') : 'idle', end);
+    onActivity(running ? (shownPhase === 'focus' ? 'focus' : 'break') : 'idle', end,
+      shownPhase === 'focus' && (running || paused));
   }
 
   function refresh() {
@@ -433,6 +522,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     save();
     paint();
     announce(t('{phase} 모드로 넘겼어요.', { phase: t(PHASES[next].label) }));
+    notifyMode(next, 'manual-' + now + '-' + next);
   }
 
   for (const [name, handler] of Object.entries({ start, pause, stop, skip })) {
@@ -456,10 +546,12 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   }
 
   function setPreviewDisabled(disabled) {
-    for (const { button } of nodes.audioPreviews) button.disabled = disabled;
+    previewing = disabled;
+    for (const { button, phase } of nodes.audioPreviews) button.disabled = previewing || !chimeVolumes[phase.value];
   }
 
   async function previewSound(phase) {
+    if (!chimeVolumes[phase]) return;
     if (muted) { onError('전체 소리가 꺼져 있어요.'); return; }
     setPreviewDisabled(true);
     try {
@@ -472,9 +564,29 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     }
   }
 
+  function paintChimeVolume({ phase, volume, level, button, volumeLabel, volumeButton }) {
+    const value = chimeVolumes[phase.value];
+    const label = PHASES[phase.value].label;
+    volume.valueAsNumber = value;
+    volume.style.setProperty('--sound-level', value + '%');
+    level.textContent = value + '%';
+    button.disabled = previewing || !value;
+    setText(volumeLabel, '{sound} 볼륨', { sound: t(label) });
+    setAttribute(volumeButton, 'aria-label', '{sound} 볼륨', { sound: t(label) });
+    setAttribute(button, 'aria-label', '{sound} 미리듣기', { sound: t(label) });
+  }
+
   nodes.focusSound.addEventListener('click', toggleSound);
-  for (const { button, phase } of nodes.audioPreviews) {
+  for (const view of nodes.audioPreviews) {
+    const { button, phase, volume } = view;
     button.addEventListener('click', () => previewSound(phase.value));
+    phase.addEventListener('change', () => paintChimeVolume(view));
+    volume.addEventListener('input', () => {
+      chimeVolumes[phase.value] = volume.valueAsNumber;
+      try { localStorage.setItem(CHIME_VOLUME_STORES[0], JSON.stringify(chimeVolumes)); } catch {}
+      for (const control of nodes.audioPreviews) if (control.phase.value === phase.value) paintChimeVolume(control);
+    });
+    paintChimeVolume(view);
   }
   function changeMode(phase) {
     const now = Date.now();
@@ -487,6 +599,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
         state.browserPhase = true;
         select(phase);
         save();
+        notifyMode(phase, 'manual-' + now + '-' + phase);
       });
       return;
     }
@@ -494,6 +607,7 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     rejoinServer();
     save();
     paint();
+    notifyMode(phase, 'manual-' + now + '-' + phase);
   }
   for (const mode of nodes.modes) mode.addEventListener('click', () => changeMode(mode.dataset.phase));
 
@@ -554,6 +668,10 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
   });
 
   window.addEventListener('storage', event => {
+    if (CHIME_VOLUME_STORES.includes(event.key) || event.key === null) {
+      chimeVolumes = readChimeVolumes();
+      for (const view of nodes.audioPreviews) paintChimeVolume(view);
+    }
     if (event.key !== STORE) return;
     Object.assign(state, readState());
     if (usesServer() && remote) applyServerState(remote);
@@ -564,13 +682,18 @@ export function attachTimer({ onActivity, announce, stomp, onError }) {
     refresh();
   });
   nodes.focusScreen.addEventListener('close', () => {
-    if (!nodes.focusScreen.open) nodes.focusFeedback.hidden = true;
+    if (!nodes.focusScreen.open) {
+      nodes.focusFeedback.hidden = true;
+      nodes.focusScreen.querySelector('.timer-chime-popover:popover-open')?.hidePopover();
+    }
   });
   onLanguageChange(() => {
+    for (const view of nodes.audioPreviews) paintChimeVolume(view);
     lastControls = '';
     paint();
   });
   setInterval(refresh, 250);
+  if (state.startGuide) save();
   refresh();
   return {
     openSettings,

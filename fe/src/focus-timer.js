@@ -47,7 +47,7 @@ export function attachFocusTimer({ roomAudio, onOpen, onClosing }) {
     }
     idleTimer = 0;
     screen.dataset.actionsIdle = '';
-    if (!audioPanel.inert && !audioPanel.querySelector(':focus-visible')) setAudioQuiet(true);
+    if (!audioPanel.inert && !audioPanel.querySelector(':focus-visible, .timer-chime-popover:popover-open')) setAudioQuiet(true);
     if (!taskPanel.inert && !taskEntry.matches(':focus-within') && !taskInput.readOnly) taskEntry.inert = true;
   }
 
@@ -97,6 +97,13 @@ export function attachFocusTimer({ roomAudio, onOpen, onClosing }) {
   screen.addEventListener('pointermove', showActions, { passive: true });
   screen.addEventListener('pointerdown', showActions, { passive: true });
   screen.addEventListener('wheel', showActions, { passive: true });
+  screen.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const volume = screen.querySelector('.timer-chime-popover:popover-open');
+    if (!volume) return;
+    event.preventDefault();
+    volume.hidePopover();
+  });
   taskEntry.addEventListener('focusout', event => {
     if (!taskEntry.contains(event.relatedTarget)) showActions();
   });

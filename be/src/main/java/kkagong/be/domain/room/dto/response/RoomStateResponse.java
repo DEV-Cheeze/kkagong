@@ -1,11 +1,14 @@
 package kkagong.be.domain.room.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import kkagong.be.domain.guest.dto.GuestProfile;
 import kkagong.be.domain.timer.entity.TimerState;
+import kkagong.be.global.room.RoomCoffee;
+import kkagong.be.global.room.RoomParticipant.TableProp;
 
 public record RoomStateResponse(long roomId, long revision, List<Participant> participants) {
 
@@ -17,7 +20,9 @@ public record RoomStateResponse(long roomId, long revision, List<Participant> pa
       PublicTimer timer,
       Instant visitStartedAt,
       long visitFocusMs,
-      String currentTaskTitle
+      String currentTaskTitle,
+      TableProp tableProp,
+      @JsonInclude(JsonInclude.Include.ALWAYS) RoomCoffee.Snapshot coffee
   ) {
   }
 

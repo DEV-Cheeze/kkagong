@@ -20,14 +20,20 @@
   <link rel="icon" href="./assets/kkagong_brand_logo.webp" type="image/webp">
   <link rel="preload" href="./assets/galmuri11.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./cafe-light-map.css">
+  <link rel="stylesheet" href="./entry-loading.css">
   <link rel="stylesheet" href="./coffee-menu.css">
   <link rel="stylesheet" href="./task-notebook.css">
   <link rel="stylesheet" href="./room-tools.css">
   <link rel="stylesheet" href="./timer-notebook.css">
+  <link rel="stylesheet" href="./ad-carousel.css">
   <link rel="stylesheet" href="./guest-notebook.css">
+  <link rel="stylesheet" href="./cheer-notes.css">
   <link rel="stylesheet" href="./profile-notebook.css">
+  <link rel="stylesheet" href="./prop-picker.css">
   <link rel="stylesheet" href="./focus-timer.css">
   <link rel="stylesheet" href="./cafe-tutorial.css">
+  <script type="module" src="./entry-loading.js"></script>
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -190,6 +196,7 @@
       <path fill="#b96344" d="M21 17h2v6h-1v-1h-1z"/>
     </symbol>
     <symbol id="play-glyph" viewBox="0 0 16 16"><path d="M4 2h2v1h2v1h2v1h2v1h2v4h-2v1h-2v1H8v1H6v1H4z"/></symbol>
+    <symbol id="volume-glyph" viewBox="0 0 16 16" shape-rendering="crispEdges"><path d="M1 6h3V5h1V4h2v8H5v-1H4v-1H1zM9 5h1v1h1v4h-1v1H9V9h1V7H9zM12 3h1v1h1v2h1v4h-1v2h-1v1h-1v-2h1V9h1V7h-1V5h-1z"/></symbol>
     <symbol id="pause-glyph" viewBox="0 0 16 16"><path d="M3 2h4v12H3zm6 0h4v12H9z"/></symbol>
     <symbol id="stop-glyph" viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></symbol>
     <symbol id="minimize-glyph" viewBox="0 0 16 16"><path d="M2 11h12v3H2z"/></symbol>
@@ -198,6 +205,7 @@
     <symbol id="task-leaf-glyph" viewBox="0 0 16 16"><path fill="#472d23" d="M3 1h10v1h1v12h-1v1H3v-1H2V2h1zm1 2v10h8V3zM5 5h6v1H5zm0 3h6v1H5zm0 3h4v1H5z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
     <symbol id="task-record-glyph" viewBox="0 0 16 16"><path fill="#472d23" d="M3 1h10v1h1v12h-1v1H3v-1H2V2h1zm1 2v10h8V3zM5 7h2v1h1V7h1V6h2v2h-1v1H9v1H8v1H7v-1H6V9H5z" fill-rule="evenodd" shape-rendering="crispEdges"/></symbol>
     <symbol id="calendar-glyph" viewBox="0 0 16 16"><path d="M4 1h2v2h4V1h2v2h2v1h1v10h-1v1H2v-1H1V4h1V3h2zm-1 6v6h10V7zM5 9h2v2H5zm4 0h2v2H9z" fill-rule="evenodd"/></symbol>
+    <symbol id="table-prop-glyph" viewBox="0 0 16 16"><path d="M3 2h10v9H3zm2 2v5h6V4zM1 12h14v2H1z" fill-rule="evenodd"/></symbol>
     <symbol id="previous-glyph" viewBox="0 0 16 16"><path d="M9 3h2v2H9v2H7v2h2v2h2v2H9v-2H7V9H5V7h2V5h2z"/></symbol>
     <symbol id="next-glyph" viewBox="0 0 16 16"><path d="M5 3h2v2h2v2h2v2H9v2H7v2H5v-2h2V9h2V7H7V5H5z"/></symbol>
     <defs>
@@ -247,11 +255,62 @@
     <symbol id="unlock-glyph" viewBox="0 0 16 16"><path d="M5 2h6v1h1v2h-2V4H6v3h8v7H2V7h2V3h1zm2 7v3h2V9z" fill-rule="evenodd"/></symbol>
   </svg>
 
-  <main class="workspace stage" aria-label="까공 스터디 카페">
+  <div class="entry-loading" id="entry-loading">
+    <div class="entry-scene">
+      <img class="entry-background" alt="" width="1672" height="941" fetchpriority="high">
+      <div class="entry-window" aria-hidden="true">
+        <img class="entry-cloud entry-cloud-large" data-cloud="large" alt="">
+        <img class="entry-cloud entry-cloud-medium" data-cloud="medium" alt="">
+        <img class="entry-cloud entry-cloud-small" data-cloud="small" alt="">
+        <div class="entry-stars">
+          <span class="entry-star" style="--x: 9%; --y: 8%; --phase: -.7s"></span>
+          <span class="entry-star" style="--x: 14%; --y: 31%; --phase: -2.5s"></span>
+          <span class="entry-star" style="--x: 21%; --y: 43%; --phase: -1.7s"></span>
+          <span class="entry-star entry-star-cross" style="--x: 41%; --y: 28%; --phase: -3.3s"></span>
+          <span class="entry-star" style="--x: 48%; --y: 4%; --phase: -1.4s"></span>
+          <span class="entry-star" style="--x: 51%; --y: 57%; --phase: -3.8s"></span>
+          <span class="entry-star entry-star-cross" style="--x: 61%; --y: 38%; --phase: -1.1s"></span>
+          <span class="entry-star" style="--x: 76%; --y: 32%; --phase: -2.2s"></span>
+          <span class="entry-star" style="--x: 92%; --y: 10%; --phase: -3.1s"></span>
+        </div>
+      </div>
+      <div class="entry-beacons" aria-hidden="true">
+        <span class="entry-beacon" style="--x: 614; --y: 502; --period: 4.7s; --phase: -2.9s"></span>
+        <span class="entry-beacon" style="--x: 763.5; --y: 438; --period: 3.8s; --phase: -.2s"></span>
+        <span class="entry-beacon" style="--x: 786.5; --y: 438; --period: 3.8s; --phase: -.2s"></span>
+        <span class="entry-beacon" style="--x: 885; --y: 505; --period: 4.5s; --phase: -1.4s"></span>
+        <span class="entry-beacon" style="--x: 957.5; --y: 465.5; --period: 3.4s; --phase: -2.6s"></span>
+        <span class="entry-beacon" style="--x: 1273; --y: 453; --period: 4.1s; --phase: -3.2s"></span>
+        <span class="entry-beacon" style="--x: 1496; --y: 490; --period: 4.9s; --phase: -4.1s"></span>
+      </div>
+      <span class="entry-prop entry-plant"><img src="./assets/entry-loading/ivy-sway.png" alt=""></span>
+      <img class="entry-prop entry-books" src="./assets/entry-loading/books.png" alt="">
+      <img class="entry-prop entry-lamp" src="./assets/entry-loading/lamp.png" alt="" width="145" height="156">
+      <img class="entry-prop entry-notebook" src="./assets/entry-loading/notebook.png" alt="">
+      <div class="entry-prop entry-cup">
+        <div class="entry-cup-shadow"></div>
+        <canvas class="entry-coffee" width="108" height="176" aria-hidden="true"></canvas>
+        <img class="entry-ice-art" src="./assets/entry-loading/coffee-ice.png" alt="" hidden>
+        <img class="entry-glass" src="./assets/entry-loading/tumbler.png" alt="">
+        <span class="entry-percent" id="entry-loading-percent" aria-hidden="true">0%</span>
+        <p class="entry-caption" id="entry-loading-status" role="status">카페를 준비하고 있어요</p>
+      </div>
+      <div class="entry-brand">
+        <span class="entry-tagline">나만의 작은 카페,</span>
+        <strong class="entry-logo">까공</strong>
+      </div>
+    </div>
+    <footer class="entry-credits">
+      <span class="entry-copyright">© 까공</span>
+      <strong id="entry-service-version"></strong>
+    </footer>
+    <progress class="sr-only" id="entry-loading-progress" max="100" value="0" aria-labelledby="entry-loading-status"></progress>
+  </div>
+  <main class="workspace stage" aria-label="까공 스터디 카페" inert>
     <div class="scene-viewport" id="scene-viewport">
       <canvas id="cafe-canvas" tabindex="0" aria-label="카페 지도. 드래그로 둘러볼 수 있어요."></canvas>
-      <div class="stage-status" id="stage-feedback">
-        <span id="stage-status" role="status">카페를 준비하고 있어요</span>
+      <div class="stage-status" id="stage-feedback" hidden>
+        <span id="stage-status" role="status"></span>
         <button type="button" class="pixel-button" id="retry-connection" hidden>다시 연결</button>
       </div>
     </div>
@@ -288,15 +347,26 @@
         <div class="settings-page" id="settings-mood" role="tabpanel" aria-labelledby="tab-mood">
           <section class="settings-group" aria-labelledby="settings-lighting-heading">
             <h3 id="settings-lighting-heading">조명</h3>
-            <div class="lighting-control">
-              <div class="control-label"><label for="lamp-white">조명 색</label><output for="lamp-white" id="lamp-white-value">따뜻한 색</output></div>
-              <input type="range" id="lamp-white" min="0" max="100" step="5" value="0">
-            </div>
-            <div class="lighting-control">
-              <div class="control-label"><label for="lamp-intensity">조명 세기</label><output for="lamp-intensity" id="lamp-intensity-value">100%</output></div>
-              <input type="range" id="lamp-intensity" min="0" max="250" step="5" value="100">
+            <button type="button" class="pixel-button" id="open-cafe-light-map" aria-haspopup="dialog" aria-controls="cafe-light-map">카페 조명 지도</button>
+            <div id="my-room-light-settings" class="room-light-sliders" hidden>
+              <div class="lighting-control">
+                <div class="control-label"><label for="lamp-white">조명 색</label><output for="lamp-white" id="lamp-white-value">따뜻한 색</output></div>
+                <input type="range" id="lamp-white" min="0" max="100" step="5" value="0">
+              </div>
+              <div class="lighting-control">
+                <div class="control-label"><label for="lamp-intensity">조명 세기</label><output for="lamp-intensity" id="lamp-intensity-value">100%</output></div>
+                <input type="range" id="lamp-intensity" min="0" max="250" step="5" value="100">
+              </div>
             </div>
             <button type="button" class="pixel-button" id="blind-toggle" hidden>블라인드 열기</button>
+          </section>
+          <section class="settings-section" id="settings-nameplates" aria-labelledby="settings-nameplates-heading">
+            <h3 id="settings-nameplates-heading">사용자 이름 표시</h3>
+            <button type="button" class="cafe-light-switch" id="toggle-nameplates" role="switch"
+              aria-labelledby="settings-nameplates-heading" aria-checked="true">
+              <span class="cafe-light-switch-track" aria-hidden="true"></span>
+              <span id="nameplates-switch-state" aria-hidden="true">켜짐</span>
+            </button>
           </section>
           <div class="settings-section">
             <div class="control-label"><label for="camera-height">1인칭 시점 높이</label><output id="camera-height-value" for="camera-height">기본</output></div>
@@ -307,7 +377,8 @@
           </div>
           <div class="settings-row settings-section">
             <label for="system-language">시스템 언어</label>
-            <select id="system-language">
+            <select id="system-language" data-language-select>
+              <option value="system">시스템 기본값</option>
               <option value="ko" lang="ko">한국어</option>
               <option value="en" lang="en">English</option>
             </select>
@@ -340,11 +411,89 @@
             <button type="button" class="pixel-button" id="open-inquiry" aria-haspopup="dialog" aria-controls="inquiry-dialog">1:1 문의</button>
             <button type="button" class="pixel-button settings-social-link" id="open-social-link" aria-haspopup="dialog" aria-controls="social-link-dialog" hidden>연동 및 로그인</button>
             <a class="pixel-button settings-discord-link" href="https://discord.gg/uSe9heyywj" target="_blank" rel="noopener noreferrer">Discord</a>
+            <button type="button" class="pixel-button settings-developer-coffee" id="open-developer-coffee" aria-haspopup="dialog" aria-controls="developer-coffee-dialog">
+              <svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-coffee-glyph"/></svg>개발자에게 커피 보내기
+            </button>
           </div>
         </div>
         <a class="map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">마이룸 지도 데이터 © OpenStreetMap contributors</a>
       </section>
 
+      <dialog id="developer-coffee-dialog" class="dialog developer-coffee-dialog" aria-labelledby="developer-coffee-title" aria-describedby="developer-coffee-note">
+        <header class="dialog-header">
+          <h2 class="pixel-type" id="developer-coffee-title">개발자에게 커피 보내기</h2>
+          <fieldset class="developer-coffee-selector">
+            <legend class="sr-only">후원 방식</legend>
+            <div class="developer-coffee-lever">
+              <input type="radio" class="sr-only" name="developer-coffee-method" id="developer-coffee-toss" aria-controls="developer-coffee-toss-panel" checked>
+              <label for="developer-coffee-toss"><img src="./assets/tossbank-icon.png" alt="토스뱅크" width="18" height="18"></label>
+              <input type="radio" class="sr-only" name="developer-coffee-method" id="developer-coffee-bmc" aria-controls="developer-coffee-bmc-panel">
+              <label for="developer-coffee-bmc"><img src="./assets/buy-me-a-coffee-icon.png" alt="Buy Me a Coffee" width="18" height="18"></label>
+            </div>
+          </fieldset>
+          <form method="dialog">
+            <button class="pixel-button icon-button" type="submit" aria-label="닫기" autofocus>
+              <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+            </button>
+          </form>
+        </header>
+        <div class="developer-coffee-content">
+          <div class="developer-coffee-panels">
+            <div class="developer-coffee-method" id="developer-coffee-toss-panel">
+              <img class="developer-coffee-brand" src="./assets/tossbank-logo.png" width="356" height="88" alt="토스뱅크" loading="lazy">
+              <img class="developer-coffee-qr" src="./assets/developer-coffee-qr.png" width="647" height="647" alt="토스뱅크 송금 QR 코드" loading="lazy">
+              <p class="developer-coffee-account">100091688823 토스뱅크 이*중</p>
+            </div>
+            <div class="developer-coffee-method" id="developer-coffee-bmc-panel" inert>
+              <img class="developer-coffee-brand" src="./assets/buy-me-a-coffee-logo.png" width="480" height="105" alt="Buy Me a Coffee" loading="lazy">
+              <img class="developer-coffee-qr" src="./assets/buy-me-a-coffee-qr.png" width="920" height="920" alt="Buy Me a Coffee 후원 QR 코드" loading="lazy">
+              <a class="developer-coffee-link" href="https://buymeacoffee.com/repl4y" target="_blank" rel="noopener noreferrer">buymeacoffee.com/repl4y</a>
+            </div>
+          </div>
+          <p class="developer-coffee-note" id="developer-coffee-note">보내주신 한 잔은 개발자의 커피값과 까공 서버 운영비에 보태져요.</p>
+        </div>
+      </dialog>
+
+      <dialog id="cafe-light-map" class="paper-panel cafe-light-map" aria-labelledby="cafe-light-map-title">
+        <header class="cafe-light-map-header">
+          <h2 class="pixel-type" id="cafe-light-map-title" tabindex="-1" autofocus>카페 조명 지도</h2>
+          <form method="dialog">
+            <button class="pixel-button icon-button" type="submit" aria-label="닫기">
+              <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+            </button>
+          </form>
+        </header>
+        <div class="cafe-light-map-content">
+          <div class="cafe-light-plan" id="cafe-light-plan" role="group" aria-label="천장 조명 배치">
+            <div class="cafe-light-plan-room" aria-hidden="true"><span>카운터</span><span>창가</span></div>
+            <div class="cafe-light-plan-rear" aria-hidden="true">창고</div>
+          </div>
+          <aside class="cafe-light-map-detail">
+            <div id="cafe-light-controls">
+              <button id="cafe-light-all" class="text-button cafe-light-all" type="button" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#chevron-glyph"/></svg><span>전체 조명</span>
+              </button>
+              <div class="cafe-light-controls-heading">
+                <h3 id="cafe-light-name" class="pixel-type">전체 조명</h3>
+              </div>
+              <button id="cafe-light-power" class="cafe-light-switch" type="button" role="switch"
+                aria-label="조명 전원" aria-checked="true">
+                <span class="cafe-light-switch-track" aria-hidden="true"></span>
+                <span id="cafe-light-power-state" aria-hidden="true">켜짐</span>
+              </button>
+              <div class="lighting-control">
+                <div class="control-label"><label for="cafe-light-intensity">조명 세기</label><output id="cafe-light-intensity-value" for="cafe-light-intensity"></output></div>
+                <input id="cafe-light-intensity" type="range" min="0" max="250" step="5">
+              </div>
+              <div class="lighting-control">
+                <div class="control-label"><label id="cafe-light-tone-caption" for="cafe-light-tone">레일·창고 조명 색온도</label><output id="cafe-light-tone-value" for="cafe-light-tone"></output></div>
+                <input id="cafe-light-tone" type="range" min="2700" max="6500" step="100">
+              </div>
+              <button id="cafe-light-apply" class="pixel-button pixel-primary cafe-light-apply" type="button" disabled>일괄 적용</button>
+            </div>
+          </aside>
+        </div>
+      </dialog>
       <button type="button" class="pixel-button icon-button profile-toggle" id="self-profile-toggle"
         aria-label="내 정보" aria-haspopup="dialog" aria-expanded="false" aria-controls="self-notebook" hidden>
         <svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-glyph"/></svg>
@@ -476,19 +625,30 @@
       <div class="bulletin-anchor" id="bulletin-anchor">
         <button type="button" class="pixel-button icon-button bulletin-toggle" id="bulletin-toggle" aria-label="공지 게시판" aria-expanded="false" aria-controls="bulletin-flyout">
           <svg class="icon pixel-glyph" aria-hidden="true"><use href="#bulletin-glyph"/></svg>
+          <span id="bulletin-badge" class="notice-badge" aria-hidden="true" hidden></span>
         </button>
+        <div class="bulletin-announcement" id="bulletin-new" aria-hidden="true" hidden>
+          <span class="bulletin-bubble"><span id="bulletin-new-text"></span><span id="bulletin-new-remainder" class="speech-remainder"></span></span>
+        </div>
+        <div class="sr-only" id="bulletin-live" role="status"></div>
         <div class="bulletin-flyout room-flyout" id="bulletin-flyout" inert>
           <section class="notice-inbox paper-panel" aria-labelledby="bulletin-heading">
             <header class="notice-heading"><h2 id="bulletin-heading">카페 공지</h2></header>
             <div class="bulletin-pages">
+              <div id="bulletin-ad-slot"></div>
               <p class="notice-empty" id="bulletin-status" role="status"></p>
               <button type="button" class="pixel-button bulletin-retry" id="bulletin-retry" hidden>다시 불러오기</button>
               <ol class="bulletin-list" id="bulletin-list" aria-label="공지 목록"></ol>
               <article class="bulletin-post" id="bulletin-post" hidden>
-                <button type="button" id="bulletin-back" class="text-button"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg>목록</button>
+                <div class="bulletin-post-tools">
+                  <button type="button" id="bulletin-back" class="text-button"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#previous-glyph"/></svg>목록</button>
+                  <button type="button" id="bulletin-expand" class="pixel-button icon-button" aria-label="공지 크게 보기" aria-haspopup="dialog" aria-controls="bulletin-dialog">
+                    <svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg>
+                  </button>
+                </div>
                 <h3 id="bulletin-title"></h3>
                 <div id="bulletin-byline" class="bulletin-byline"></div>
-                <p id="bulletin-message"></p>
+                <div class="bulletin-markdown" id="bulletin-message"></div>
                 <div class="bulletin-actions">
                   <span class="bulletin-views"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#post-views-glyph"/></svg><span id="bulletin-views"></span></span>
                   <button type="button" id="bulletin-like" class="pixel-button bulletin-like" aria-pressed="false" disabled>
@@ -688,6 +848,56 @@
       </div>
       <button type="button" id="report-cancel-pick" class="pixel-button">취소</button>
     </section>
+    <div class="guest-actions cafe-speech-bubble paper-panel" id="guest-actions" role="group" aria-label="손님 메뉴" data-anchored hidden>
+      <div class="guest-actions-main">
+        <button type="button" class="guest-action" id="guest-action-profile" aria-label="프로필" data-tooltip="프로필" data-tooltip-placement="above" aria-haspopup="dialog" aria-controls="guest-notebook">
+          <img class="guest-action-icon" src="./assets/cheer/action-profile.png" width="24" height="24" alt="" loading="lazy" draggable="false">
+        </button>
+        <button type="button" class="guest-action" id="guest-action-cheer" aria-label="응원" data-tooltip="응원" data-tooltip-placement="above" aria-expanded="false" aria-controls="cheer-messages">
+          <img class="guest-action-icon" src="./assets/cheer/action-clover.png" width="24" height="24" alt="" loading="lazy" draggable="false">
+          <span class="cheer-cooldown" id="cheer-cooldown" aria-hidden="true" hidden></span>
+        </button>
+      </div>
+      <div class="cheer-choices" id="cheer-messages" role="group" aria-label="응원 문구" inert></div>
+      <p class="guest-action-status" id="guest-action-status" role="status" hidden></p>
+      <img class="cheer-sent-heart" src="./assets/cheer/message-cheer.png" alt="" width="24" height="24" draggable="false">
+    </div>
+    <div class="coffee-preparation" id="coffee-preparation" role="group" aria-label="주문 영수증" inert>
+      <div class="coffee-preparation-heading">
+        <strong>까공</strong>
+        <span>주문 영수증</span>
+      </div>
+      <div class="coffee-preparation-line coffee-preparation-item">
+        <span id="coffee-preparation-drink"></span><span>×1</span>
+      </div>
+      <div class="coffee-preparation-work">
+        <div class="coffee-preparation-glass" aria-hidden="true">
+          <canvas width="108" height="176"></canvas>
+          <img src="./assets/entry-loading/tumbler.png" alt="" width="108" height="176">
+          <img class="coffee-preparation-ice" src="./assets/entry-loading/coffee-ice.png" alt="" hidden>
+        </div>
+        <div class="coffee-preparation-stamp" id="coffee-preparation-stamp" aria-hidden="true" hidden>
+          <span class="coffee-preparation-stamp-ring"></span>
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-check-glyph"/></svg>
+          <span>주문 완료</span>
+        </div>
+      </div>
+      <p class="coffee-preparation-status" role="status">커피를 만들고 있으니 잠시만 기다려주세요.</p>
+      <div class="coffee-preparation-line coffee-preparation-total">
+        <span>이번 세션 주문 내역</span><strong id="coffee-preparation-count"></strong>
+      </div>
+      <ul class="coffee-preparation-history" id="coffee-preparation-history" aria-label="이번 세션 주문 내역"></ul>
+      <button class="coffee-preparation-dismiss" type="button" aria-label="영수증 닫기"><span aria-hidden="true">×</span></button>
+    </div>
+    <div id="barista-speech" class="barista-speech" aria-hidden="true" hidden>
+      <img class="barista-speech-portrait" src="./assets/sweetsants-barista-portrait.png" alt="" width="34" height="27">
+      <span class="cafe-speech-bubble paper-panel"><span id="barista-speech-text"></span><span id="barista-speech-remainder" class="speech-remainder"></span></span>
+    </div>
+    <div class="cheer-confirmation paper-panel" aria-hidden="true" hidden>
+      <span></span><span class="speech-remainder"></span>
+    </div>
+    <div class="sr-only" id="barista-announcement" role="status" aria-atomic="true"></div>
+    <span class="button-tooltip cheer-note-hint" id="cheer-note-hint" aria-hidden="true" hidden>응원 쪽지 읽기</span>
     <div class="presence-labels" id="presence-labels" aria-label="접속 중인 손님"></div>
     <div class="avatar-name self-name" id="seat-pin" hidden>나</div>
     <div class="avatar-name seat-hover" id="seat-hover" aria-hidden="true" hidden></div>
@@ -721,11 +931,13 @@
           </div>
           <output class="dock-time pixel-type" id="dock-time" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
           <div class="dock-actions" role="group" aria-label="미니 타이머 조작">
-            <button type="button" class="pixel-button icon-button pixel-primary" id="dock-start" data-timer-action="start" aria-label="시작" data-tooltip="시작"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button" data-timer-action="pause" aria-label="멈춤" data-tooltip="멈춤"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button stop-button" data-timer-action="stop" aria-label="종료" data-tooltip="종료"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button" data-timer-action="skip" aria-label="스킵" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg></button>
-            <button type="button" class="pixel-button icon-button" data-open-focus-timer aria-label="타이머 크게 보기" aria-haspopup="dialog" aria-controls="timer-focus-screen" data-tooltip="타이머 크게 보기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg></button>
+            <button type="button" class="pixel-button icon-button pixel-primary" id="dock-start" data-timer-action="start" aria-label="시작" data-tooltip="시작"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg><span class="dock-intro-label" aria-hidden="true">집중 시작하기</span></button>
+            <div class="dock-extra-actions">
+              <button type="button" class="pixel-button icon-button" data-timer-action="pause" aria-label="멈춤" data-tooltip="멈춤"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#pause-glyph"/></svg></button>
+              <button type="button" class="pixel-button icon-button stop-button" data-timer-action="stop" aria-label="종료" data-tooltip="종료"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#stop-glyph"/></svg></button>
+              <button type="button" class="pixel-button icon-button" data-timer-action="skip" aria-label="스킵" data-tooltip="다음 모드로 넘기기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#skip-glyph"/></svg></button>
+              <button type="button" class="pixel-button icon-button" data-open-focus-timer aria-label="타이머 크게 보기" aria-haspopup="dialog" aria-controls="timer-focus-screen" data-tooltip="타이머 크게 보기"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#fullscreen-glyph"/></svg></button>
+            </div>
           </div>
           <div class="dock-meters">
             <div class="dock-cycle-meter" id="dock-cycle-meter" role="meter" aria-label="집중 사이클" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0" data-tooltip="집중 사이클" tabindex="0">
@@ -808,19 +1020,23 @@
                 </div>
               </div>
               <div class="timer-option-row">
-                <span id="timer-sound-heading">타이머 소리</span>
+                <div class="timer-option-label">
+                  <span id="timer-notification-heading">브라우저 알림</span>
+                  <small id="timer-notification-note">설정 후 저장하지 않아도 적용돼요.</small>
+                </div>
+                <div class="cassette-bank sound-effects timer-option-key">
+                  <button type="button" id="timer-browser-notifications" class="cassette-key"
+                    aria-labelledby="timer-notification-heading" aria-describedby="timer-notification-note timer-notification-feedback" aria-pressed="false">꺼짐</button>
+                </div>
+              </div>
+              <p class="timer-notification-feedback" id="timer-notification-feedback" role="status" hidden></p>
+              <div class="timer-option-row">
+                <span id="timer-sound-heading">타이머 알림음</span>
                 <div class="cassette-bank sound-effects timer-option-key">
                   <button type="button" id="sound-toggle" class="cassette-key" aria-labelledby="timer-sound-heading" aria-pressed="true">켜짐</button>
                 </div>
               </div>
-              <div class="timer-sound-preview">
-                <select id="sound-preview-phase" aria-label="타이머 모드 선택">
-                  <option value="focus">집중</option>
-                  <option value="short">짧은 휴식</option>
-                  <option value="long">긴 휴식</option>
-                </select>
-                <button type="button" class="pixel-button" id="sound-preview"><svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>미리듣기</button>
-              </div>
+              <div class="timer-chime-controls" id="timer-chime-controls"></div>
               <div class="timer-settings-footer">
                 <p class="timer-save-notice" id="timer-save-notice" role="status"></p>
                 <div class="duration-actions">
@@ -833,14 +1049,62 @@
         </div>
       </section>
     </div>
-    <aside class="room-status paper-panel" id="room-status" aria-label="카페 현황" hidden>
-      <time id="room-clock" aria-label="서울 현재 시각">–:–</time>
-      <span class="room-weather"><svg class="icon pixel-glyph" aria-hidden="true"><use id="room-weather-icon" href="#sky-clear"/></svg><span id="room-weather">맑음</span></span>
-      <span class="room-online" id="room-online-group" hidden><i class="presence-dot" aria-hidden="true"></i><span id="room-online">연결 중</span></span>
+    <template id="timer-chime-control-template">
+      <div class="timer-chime-control">
+        <select aria-label="타이머 모드 선택">
+          <option value="focus">집중</option>
+          <option value="short">짧은 휴식</option>
+          <option value="long">긴 휴식</option>
+        </select>
+        <button class="pixel-button icon-button timer-chime-preview" type="button" aria-label="미리듣기">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#play-glyph"/></svg>
+        </button>
+        <button class="pixel-button icon-button timer-chime-volume-button" type="button">
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#volume-glyph"/></svg>
+        </button>
+        <div class="timer-chime-popover" popover="auto">
+          <div class="timer-chime-volume">
+            <label></label>
+            <output>25%</output>
+            <input type="range" min="0" max="100" step="1" value="25" autofocus>
+          </div>
+        </div>
+      </div>
+    </template>
+    <template id="ad-carousel-template">
+      <section class="ad-carousel paper-panel" aria-label="광고" hidden>
+        <div class="ad-copy">
+          <button class="ad-slide" type="button" data-ad-target="open-inquiry" aria-haspopup="dialog" aria-controls="inquiry-dialog">
+            <span class="ad-art" aria-hidden="true"><svg class="icon pixel-glyph"><use href="#book-glyph"/></svg></span>
+            <span class="ad-text"><span class="ad-label">광고</span><span class="ad-title">광고 제휴 문의</span></span>
+          </button>
+          <button class="ad-slide" type="button" data-ad-target="open-developer-coffee" aria-haspopup="dialog" aria-controls="developer-coffee-dialog" inert>
+            <span class="ad-art ad-art-coffee" aria-hidden="true"><svg class="icon pixel-glyph"><use href="#profile-coffee-glyph"/></svg></span>
+            <span class="ad-text"><span class="ad-label">광고</span><span class="ad-title">까공에 커피 한 잔</span></span>
+          </button>
+        </div>
+        <span class="sr-only" role="status" data-ad-announcement></span>
+      </section>
+    </template>
+    <aside class="room-status" id="room-status" aria-label="카페 현황" hidden>
+      <div class="room-status-row paper-panel">
+        <time id="room-clock" aria-label="서울 현재 시각">–:–</time>
+        <span class="room-weather"><svg class="icon pixel-glyph" aria-hidden="true"><use id="room-weather-icon" href="#sky-clear"/></svg><span id="room-weather">맑음</span></span>
+        <span class="room-online" id="room-online-group" hidden><i class="presence-dot" aria-hidden="true"></i><span id="room-online">연결 중</span></span>
+      </div>
     </aside>
     <aside class="notice-toasts" id="notice-toasts" aria-label="실시간 알림" aria-live="polite" aria-relevant="additions"></aside>
   </main>
   <div class="sr-only" id="announcement" role="status" aria-live="polite"></div>
+
+  <dialog class="dialog bulletin-dialog" id="bulletin-dialog" aria-labelledby="bulletin-title">
+    <header class="bulletin-dialog-header">
+      <span>카페 공지</span>
+      <form method="dialog">
+        <button type="submit" class="pixel-button icon-button" aria-label="닫기" autofocus><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+      </form>
+    </header>
+  </dialog>
 
   <dialog class="cafe-tutorial" id="cafe-tutorial" aria-labelledby="tutorial-title" aria-describedby="tutorial-message">
     <div class="tutorial-highlight" aria-hidden="true" hidden></div>
@@ -861,6 +1125,10 @@
   </dialog>
 
   <dialog id="timer-focus-screen" class="timer-focus-screen" aria-labelledby="focus-timer-heading">
+    <div class="cheer-confirmation paper-panel" aria-hidden="true" hidden>
+      <span></span><span class="speech-remainder"></span>
+    </div>
+    <div class="sr-only" id="focus-cheer-announcement" role="status" aria-atomic="true"></div>
     <canvas class="focus-visualizer" id="focus-visualizer" width="1" height="1" aria-hidden="true"></canvas>
     <div class="focus-screen-layout">
       <header class="focus-screen-header">
@@ -903,9 +1171,15 @@
       <div class="focus-screen-main">
         <section class="focus-screen-clock" aria-labelledby="focus-timer-heading">
           <h2 class="sr-only" id="focus-timer-heading">확장 타이머</h2>
-          <p class="focus-screen-status" role="status" aria-atomic="true">
-            <span id="focus-screen-mode">집중</span><span id="focus-screen-state">대기</span>
-          </p>
+          <div class="focus-screen-heading">
+            <p class="focus-screen-status" role="status" aria-atomic="true">
+              <span id="focus-screen-mode">집중</span><span id="focus-screen-state">대기</span>
+            </p>
+            <p class="focus-screen-cheer" id="focus-screen-cheer" aria-hidden="true" hidden>
+              <span id="focus-screen-cheer-icon"></span>
+              <span id="focus-screen-cheer-title"></span><span class="focus-screen-cheer-sender" id="focus-screen-cheer-sender"></span>
+            </p>
+          </div>
           <output id="focus-screen-time" class="focus-screen-time pixel-type" aria-label="남은 시간" role="timer" aria-live="off">25:00</output>
           <div class="focus-screen-cycle">
             <span>집중 사이클</span>
@@ -989,14 +1263,7 @@
                 </section>
                 <div class="focus-sound-section focus-timer-sound">
                   <button type="button" class="focus-sound-row" id="focus-timer-sound" aria-pressed="true">타이머 알림음</button>
-                  <div class="timer-sound-preview">
-                    <select id="focus-timer-sound-preview-phase" aria-label="타이머 모드 선택">
-                      <option value="focus">집중</option>
-                      <option value="short">짧은 휴식</option>
-                      <option value="long">긴 휴식</option>
-                    </select>
-                    <button type="button" class="focus-sound-button" id="focus-timer-sound-preview">미리듣기</button>
-                  </div>
+                  <div class="timer-chime-controls" id="focus-timer-chime-controls"></div>
                 </div>
               </div>
             </div>
@@ -1088,6 +1355,20 @@
     </form>
   </dialog>
 
+  <dialog id="cheer-reader" class="cheer-reader" aria-labelledby="cheer-reader-title">
+    <h2 id="cheer-reader-title" class="sr-only" tabindex="-1">받은 응원 쪽지</h2>
+    <div class="cheer-reader-paper">
+      <div class="cheer-letter cheer-letter-under" id="cheer-letter-under" aria-hidden="true" hidden></div>
+      <div class="cheer-letter" id="cheer-letter" aria-live="polite"></div>
+      <button type="button" class="cheer-fold" id="cheer-fold" aria-label="모서리를 들어 다음 쪽지 넘기기" hidden></button>
+      <button type="button" class="icon-button cheer-reader-close" data-cheer-close aria-label="닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
+    </div>
+    <footer class="cheer-footer">
+      <p id="cheer-remaining"></p>
+      <button type="button" class="text-button cheer-reader-next" id="cheer-next">다음 쪽지</button>
+    </footer>
+  </dialog>
+
   <dialog id="guest-notebook" class="guest-notebook" aria-labelledby="guest-name">
     <div class="guest-sheet">
       <div class="guest-binding" aria-hidden="true"></div>
@@ -1102,6 +1383,7 @@
                   <img src="./assets/social-verified.png" alt="" width="20" height="20">
                 </span>
                 <span class="guest-focus-badge" id="guest-focus-badge" role="img" tabindex="0" hidden></span>
+                <span class="guest-streak-badge" id="guest-streak-badge" role="img" tabindex="0" data-tooltip-badge="streak" hidden></span>
               </span>
             </div>
             <p id="guest-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="guest-activity-label"></span></p>
@@ -1196,6 +1478,7 @@
                     <img src="./assets/social-verified.png" alt="" width="20" height="20">
                   </span>
                   <span class="guest-focus-badge" id="self-focus-badge" role="img" tabindex="0" hidden></span>
+                  <span class="guest-streak-badge" id="self-streak-badge" role="img" tabindex="0" data-tooltip-badge="streak" hidden></span>
                 </span>
               </div>
               <p id="self-activity" class="guest-activity"><i class="presence-dot" aria-hidden="true"></i><span id="self-activity-label"></span></p>
@@ -1205,7 +1488,10 @@
             <section class="profile-month" aria-labelledby="self-month-heading">
               <div class="profile-month-heading">
                 <h3 id="self-month-heading">이번 달 집중</h3>
-                <strong id="self-month-total"></strong>
+                <strong class="profile-month-value">
+                  <span id="self-month-total"></span>
+                  <span class="guest-streak-badge" id="self-month-streak-badge" role="img" tabindex="0" data-tooltip-badge="streak" hidden></span>
+                </strong>
               </div>
               <div class="profile-heatmap">
                 <div class="profile-heatmap-week" aria-hidden="true"><span>일</span><span>수</span><span>토</span></div>
@@ -1297,11 +1583,46 @@
             <p class="profile-calendar-legend"><i aria-hidden="true"></i> 집중 기록이 있는 날</p>
           </section>
         </div>
+        <div class="profile-props" id="self-props-page" inert aria-hidden="true">
+          <section class="guest-paper prop-preview-page" aria-labelledby="prop-preview-heading">
+            <header>
+              <h2 id="prop-preview-heading" tabindex="-1">소품 미리보기</h2>
+              <p id="prop-preview-name" class="prop-note"></p>
+            </header>
+            <div class="prop-preview-stage">
+              <canvas id="prop-preview-canvas" tabindex="0" role="img" aria-label="360도 소품 미리보기" aria-describedby="prop-preview-hint" hidden></canvas>
+              <p id="prop-preview-empty" class="prop-preview-message">선택한 소품이 없어요.</p>
+              <p id="prop-preview-error" class="prop-preview-message" role="status" hidden>3D 미리보기를 열 수 없어요.</p>
+            </div>
+            <div class="prop-preview-controls" id="prop-preview-controls" hidden>
+              <div class="prop-modes" role="group" aria-label="미리보기 모드">
+                <button type="button" class="pixel-button icon-button" data-prop-mode-step="-1" aria-label="이전 미리보기 모드" disabled><span aria-hidden="true">←</span></button>
+                <span id="prop-mode-caption" aria-live="polite">자동재생</span>
+                <button type="button" class="pixel-button icon-button" data-prop-mode-step="1" aria-label="다음 미리보기 모드" disabled><span aria-hidden="true">→</span></button>
+              </div>
+              <div id="prop-options" class="prop-options" role="group" aria-label="소품 색상"></div>
+              <p id="prop-preview-hint" class="prop-note">드래그로 회전하고 휠, 두 손가락 또는 +/−로 확대·축소하세요.</p>
+            </div>
+          </section>
+          <section class="guest-paper prop-inventory-page" aria-labelledby="prop-inventory-heading">
+            <header>
+              <h2 id="prop-inventory-heading">소품 인벤토리</h2>
+              <p id="current-prop" class="prop-note"></p>
+            </header>
+            <div class="prop-list" id="prop-list" role="group" aria-labelledby="prop-inventory-heading"></div>
+            <p id="prop-placement-feedback" class="prop-placement-feedback" role="status"></p>
+            <button type="button" class="pixel-button pixel-primary" id="apply-prop" disabled>테이블에 놓기</button>
+          </section>
+        </div>
       </div>
       <div class="guest-binding profile-binding" aria-hidden="true"></div>
       <button type="button" id="self-history-toggle" class="task-index-tab profile-index"
         aria-label="집중 기록 펼치기" aria-expanded="false" aria-controls="self-focus-page">
         <svg class="icon pixel-glyph" aria-hidden="true"><use href="#focus-bars-glyph"/></svg>
+      </button>
+      <button type="button" id="self-props-toggle" class="task-index-tab profile-index profile-prop-bookmark"
+        aria-label="테이블 소품" data-tooltip="테이블 소품" aria-expanded="false" aria-controls="self-props-page">
+        <svg class="icon pixel-glyph" aria-hidden="true"><use href="#table-prop-glyph"/></svg>
       </button>
       <button type="button" id="self-profile-close" class="pixel-button icon-button profile-close" aria-label="내 공책 닫기"><svg class="icon" aria-hidden="true"><use href="#x"/></svg></button>
     </div>
@@ -1354,9 +1675,18 @@
             <svg class="icon pixel-glyph avatar-selection-mark" aria-hidden="true"><use href="#task-check-glyph"/></svg>
           </button>
         </div>
-        <label class="nickname-field" for="nickname">닉네임
-          <input id="nickname" name="nickname" required maxlength="16" autocomplete="nickname">
-        </label>
+        <div class="visit-profile-fields">
+          <label for="nickname">닉네임
+            <input id="nickname" name="nickname" required maxlength="16" autocomplete="nickname">
+          </label>
+          <label for="profile-language">언어
+            <select id="profile-language" data-language-select>
+              <option value="system">시스템 기본값</option>
+              <option value="ko" lang="ko">한국어</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </label>
+        </div>
         <p id="visit-profile-error" role="alert" hidden></p>
         <div class="visit-actions">
           <button type="submit" class="pixel-button pixel-primary" id="profile-next">음료 고르기</button>
@@ -1460,5 +1790,16 @@
       </div>
     </form>
   </dialog>
+  <template id="prop-card-template">
+    <button type="button" class="prop-card" aria-pressed="false" aria-controls="prop-preview-canvas">
+      <span class="prop-card-preview" aria-hidden="true">
+        <canvas></canvas>
+        <svg class="icon prop-card-empty" hidden><use href="#minus"/></svg>
+      </span>
+      <span class="prop-card-label"></span>
+      <svg class="icon pixel-glyph prop-card-check" aria-hidden="true"><use href="#task-check-glyph"/></svg>
+    </button>
+  </template>
+
 </body>
 </html>

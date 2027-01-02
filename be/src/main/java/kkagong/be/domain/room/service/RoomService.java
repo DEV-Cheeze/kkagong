@@ -2,7 +2,10 @@ package kkagong.be.domain.room.service;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -14,6 +17,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import kkagong.be.domain.guest.enums.DrinkType;
 import kkagong.be.domain.room.dto.response.RoomInfoResponse;
 import kkagong.be.domain.room.dto.response.RoomMembershipResponse;
 import kkagong.be.domain.room.dto.response.RoomStateResponse.PublicTimer;
@@ -29,8 +33,10 @@ import kkagong.be.domain.timer.entity.TimerState;
 import kkagong.be.global.exception.ErrorCode;
 import kkagong.be.global.exception.ErrorException;
 import kkagong.be.global.room.Room;
+import kkagong.be.global.room.RoomCoffee;
 import kkagong.be.global.room.RoomManager;
 import kkagong.be.global.room.RoomParticipant;
+import kkagong.be.global.room.RoomParticipant.TableProp;
 import kkagong.be.global.stomp.GuestStompMessageSender;
 import kkagong.be.global.stomp.GuestStompSessionRegistry;
 import kkagong.be.global.stomp.RoomSubscriptionInterceptor;
@@ -47,6 +53,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 public class RoomService {
 
   private static final String MEMBER_UPDATED = "ROOM_MEMBER_UPDATED";
+  private static final Duration CHEER_NOTE_COOLDOWN = Duration.ofSeconds(30);
 
   private final RoomManager roomManager;
   private final RoomStateRepository roomStateRepository;
@@ -56,6 +63,8 @@ public class RoomService {
   private final RoomSubscriptionInterceptor roomSubscriptions;
   private final GuestRestrictionService restrictions;
   private final Clock clock;
+  private final Cache<Long, Instant> nextCheerNoteAt = Caffeine.newBuilder()
+      .expireAfterWrite(CHEER_NOTE_COOLDOWN).build();
 
   public RoomInfoResponse joinRoom(long guestId) {
     synchronized (restrictions.lockFor(guestId)) {
@@ -103,10 +112,92 @@ public class RoomService {
         if (current.seatIndex() != moved.seatIndex()) {
           publishMembership(guestId, membership);
           publishRoomEvent(roomManager.requireRoom(moved.roomId()), MEMBER_UPDATED,
-              Map.of("participationId", moved.participationId(), "seatIndex", moved.seatIndex()));
+              Map.of("participationId", moved.participationId(), "seatIndex", moved.seatIndex(),
+                  "tableProp", moved.tableProp()));
         }
         return membership;
       }
+    }
+  }
+
+  public void updateTableProp(long guestId, UUID participationId, long expectedRevision,
+      TableProp tableProp) {
+    synchronized (restrictions.lockFor(guestId)) {
+      if (restrictions.isFullServiceRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.FULL_SERVICE_RESTRICTED);
+      }
+      if (restrictions.isSharedRoomRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.SHARED_ROOM_RESTRICTED);
+      }
+      synchronized (roomManager) {
+        roomManager.updateTableProp(guestId, participationId, expectedRevision, tableProp)
+            .ifPresent(updated -> publishRoomEvent(roomManager.requireRoom(updated.roomId()),
+                MEMBER_UPDATED, Map.of("participationId", updated.participationId(),
+                    "tableProp", updated.tableProp())));
+      }
+    }
+  }
+
+  public void updateCoffee(long guestId, UUID participationId, long remainingMs, long drainingMs) {
+    synchronized (restrictions.lockFor(guestId)) {
+      if (restrictions.isFullServiceRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.FULL_SERVICE_RESTRICTED);
+      }
+      if (restrictions.isSharedRoomRestricted(guestId)) {
+        throw new ErrorException(ErrorCode.SHARED_ROOM_RESTRICTED);
+      }
+      synchronized (roomManager) {
+        Instant now = clock.instant();
+        RoomCoffee coffee = new RoomCoffee(remainingMs, now, now.plusMillis(Math.min(remainingMs, drainingMs)));
+        RoomParticipant participant = roomManager.updateCoffee(guestId, participationId, coffee);
+        publishRoomEvent(roomManager.requireRoom(participant.roomId()), MEMBER_UPDATED,
+            Map.of("participationId", participationId, "coffee", coffee.snapshot(now)));
+      }
+    }
+  }
+
+  public void announceCoffeeOrder(long guestId, UUID participationId, DrinkType drinkType) {
+    var profile = roomStateRepository.findPublicProfile(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+    synchronized (roomManager) {
+      RoomParticipant participant = roomManager.findParticipation(guestId)
+          .filter(current -> current.participationId().equals(participationId))
+          .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+      long roomId = participant.roomId();
+      messagingTemplate.convertAndSend("/topic/rooms/" + roomId, (Object) Map.of(
+          "type", "CAFE_COFFEE_ORDERED", "roomId", roomId,
+          "data", Map.of("participationId", participationId, "nickname", profile.nickname(),
+              "drinkType", drinkType)));
+    }
+  }
+
+  public void sendCheerNote(long guestId, UUID participationId, UUID recipientId,
+      String messageId, String paperId) {
+    if (participationId.equals(recipientId)) {
+      throw new ErrorException(ErrorCode.INVALID_REQUEST);
+    }
+    var profile = roomStateRepository.findPublicProfile(guestId)
+        .orElseThrow(() -> new ErrorException(ErrorCode.GUEST_NOT_FOUND));
+    synchronized (roomManager) {
+      RoomParticipant sender = roomManager.findParticipation(guestId)
+          .filter(current -> current.participationId().equals(participationId))
+          .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+      Instant sentAt = clock.instant();
+      RoomParticipant recipient = roomManager.findParticipantsByRoomId(sender.roomId()).values()
+          .stream()
+          .filter(member -> member.participationId().equals(recipientId)
+              && sessions.isGuestConnected(member.guestId(), sentAt))
+          .findFirst()
+          .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+      Instant availableAt = nextCheerNoteAt.getIfPresent(guestId);
+      if (availableAt != null && sentAt.isBefore(availableAt)) {
+        throw new ErrorException(ErrorCode.CHEER_NOTE_COOLDOWN);
+      }
+      messageSender.sendToGuest(Long.toString(recipient.guestId()), "/queue/cheer-notes", Map.of(
+          "type", "CAFE_CHEER_NOTE", "data", Map.of(
+              "id", UUID.randomUUID(), "sender", profile.nickname(), "sentAt", sentAt.toString(),
+              "recipientId", recipientId, "messageId", messageId, "paperId", paperId)));
+      nextCheerNoteAt.put(guestId, sentAt.plus(CHEER_NOTE_COOLDOWN));
     }
   }
 

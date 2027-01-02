@@ -25,7 +25,12 @@
 }
 .timer-book-cover::before { left: 0; width: calc(50% + 1px); }
 .timer-book-cover::after { right: 0; transform: scaleX(-1); }
-.timer-book-pages { --wheel-row: 23px; position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); }
+.timer-book-pages {
+  --wheel-row: 23px; position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr);
+  /* Turning pages can temporarily extend past the scroll viewport. */
+  scrollbar-width: none;
+}
+.timer-book-pages::-webkit-scrollbar { display: none; }
 /* Both spreads size the same track, even when only one is visible. */
 .timer-book-spread {
   grid-area: 1 / 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 306px;
@@ -142,6 +147,9 @@
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px;
   padding-block: 4px; border-bottom: 1px solid #bea177; font-size: .86rem;
 }
+.timer-option-label { display: grid; gap: 3px; }
+.timer-option-label small { color: var(--muted); font-size: .73rem; line-height: 1.3; }
+.timer-notification-feedback { margin-top: 5px; color: var(--clay); font-size: .78rem; line-height: 1.35; }
 .book-heading + .timer-option-row { border-top: 1px solid #bea177; }
 .timer-option-key { flex: 0 0 66px; }
 .timer-option-key .cassette-key[aria-pressed="true"] {
@@ -151,8 +159,45 @@
 .timer-option-key .cassette-key[aria-pressed="true"]:hover:not(:disabled) { background: #526c4e; }
 .timer-options .pixel-button { min-height: 34px; padding-inline: 8px; font-size: .8rem; }
 .timer-options .pixel-button .icon { width: 15px; height: 15px; }
-.timer-options .timer-sound-preview { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-block: 10px 15px; }
-.timer-options .timer-sound-preview select { min-height: 34px; font-size: .8rem; }
+.timer-chime-controls { padding-block: 8px; }
+.timer-chime-control {
+  --chime-button-size: 34px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px;
+}
+.timer-chime-control select { min-width: 0; min-height: 32px; font-size: .8rem; }
+.timer-chime-control .pixel-button.icon-button {
+  width: var(--chime-button-size);
+  height: var(--chime-button-size);
+  min-height: 0;
+  padding: 0;
+}
+.timer-chime-control .pixel-button .icon { width: 16px; height: 16px; }
+.timer-chime-popover {
+  width: min(210px, calc(100vw - 20px));
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 3px 10px #37251635;
+}
+@supports (position-area: bottom span-left) {
+  .timer-chime-popover {
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin: 5px 0;
+  }
+}
+.timer-chime-volume { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; font-size: .8rem; }
+.timer-chime-volume input { grid-column: 1 / -1; margin: 0; min-width: 0; }
+.timer-chime-volume output { color: var(--muted); text-align: end; font-variant-numeric: tabular-nums; }
+.timer-book-pages:has(#timer-settings:not([inert])) {
+  max-height: calc(100dvh - 112px - var(--book-top) - var(--book-bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 385px) {
+  .timer-chime-control { --chime-button-size: 30px; column-gap: 4px; }
+}
 .timer-settings-footer { display: grid; gap: 6px; margin-top: auto; }
 .timer-save-notice { min-height: 2.7em; color: var(--clay); font-size: .78rem; line-height: 1.35; }
 .duration-actions { display: flex; justify-content: end; gap: 8px; }
@@ -166,7 +211,7 @@
   .room-settings:has(> .settings-panel:not([inert])) { z-index: 14; }
   .timer-book-pages {
     max-height: calc(100dvh - 112px - var(--book-top) - var(--book-bottom));
-    overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+    overflow: hidden auto; overscroll-behavior: contain;
   }
 }
 @media (max-width: 625px) {
@@ -181,7 +226,6 @@
   .timer-settings-page { --wheel-row: 20px; }
   .timer-settings-page .book-left .book-heading { min-height: 30px; margin-bottom: 9px; }
   .timer-option-row { min-height: 45px; padding-block: 2px; }
-  .timer-options .timer-sound-preview { margin-block: 8px 12px; }
   .timer-note { min-height: 60px; max-height: 84px; }
   .timer-session-count { padding-top: 7px; }
   .clock-block { padding-block: 9px; }

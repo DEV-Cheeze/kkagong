@@ -91,6 +91,7 @@ export function attachRoomNotices({ onOpen, isGuest }) {
   let remoteItems = [];
   let remoteUnread = 0;
   let loading = false;
+  let refreshAgain = false;
   let selectedReport;
   let reportRequest;
   let listTop = 0;
@@ -133,7 +134,8 @@ export function attachRoomNotices({ onOpen, isGuest }) {
   function setRemoteItems(notifications) {
     remoteItems = notifications.map(item => ({
       notificationId: item.notificationId,
-      type: item.type.startsWith('INQUIRY_') ? 'inquiry' : item.type.startsWith('REPORT_') ? 'report' : 'sanction',
+      type: item.type === 'NOTICE_PUBLISHED' ? 'announcement'
+        : item.type.startsWith('INQUIRY_') ? 'inquiry' : item.type.startsWith('REPORT_') ? 'report' : 'sanction',
       message: item.message, at: Date.parse(item.createdAt), unread: !item.readAt
     }));
   }
@@ -214,8 +216,12 @@ export function attachRoomNotices({ onOpen, isGuest }) {
     }
   }
 
-  async function refresh() {
-    if (!isGuest() || loading) return;
+  async function refresh({ followUp = false } = {}) {
+    if (!isGuest()) return;
+    if (loading) {
+      refreshAgain ||= followUp;
+      return;
+    }
     loading = true;
     try {
       if (isOpen()) {
@@ -237,6 +243,10 @@ export function attachRoomNotices({ onOpen, isGuest }) {
       // Keep the previous archive and unread count until the next refresh.
     } finally {
       loading = false;
+      if (refreshAgain) {
+        refreshAgain = false;
+        refresh();
+      }
     }
   }
 
@@ -292,6 +302,7 @@ export function attachRoomNotices({ onOpen, isGuest }) {
       await Promise.allSettled(notice.getAnimations().map(animation => animation.finished));
       notice.remove();
     }
+    return closeToast;
   }
 
   function receive(type, details) {
@@ -347,7 +358,7 @@ export function attachRoomNotices({ onOpen, isGuest }) {
   paint();
   return {
     receive, isOpen, close, refresh,
-    warn(message) { toast({ type: 'problem', message }); },
+    warn(message) { return toast({ type: 'problem', message }); },
     warnSeat(name) {
       toast({ type: 'occupied', message: t('{name}에는 이미 다른 손님이 앉아 있어요.', { name: seatLabel(name) }) });
     }
