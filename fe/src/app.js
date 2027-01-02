@@ -35,6 +35,7 @@ import { createStompClient } from './stomp.js';
 import { createFocusStats } from './focus-api.js';
 import { focusDay } from './focus-history.js';
 import { taskDateFromStamp } from './task-store.js';
+import { entryLoading } from './entry-loading.js';
 
 initializeLanguage();
 const socialResult = readSocialResult();
@@ -495,6 +496,7 @@ function updateRoomControls() {
   setText(get('space-shortcut'), solo ? '카페로 돌아가기' : '혼자 집중');
   updateCanvasLabel();
   dock.hidden = !notebook.hidden;
+  entryLoading.showNewControls(stage);
 }
 
 function updateAdVisibility() {
@@ -1312,6 +1314,12 @@ refreshFocusAudio = attachFocusTimer({
 });
 
 get('retry-connection').addEventListener('click', () => location.reload());
+
+function revealStage() {
+  entryLoading.dismiss();
+  stage.inert = false;
+}
+
 function showGuestError(error) {
   const expires = error.data?.expiresAt && new Date(error.data.expiresAt);
   const message = error.status === 401 ? '게스트 세션을 다시 확인해 주세요.' : error.message || '카페에 연결할 수 없어요.';
@@ -1339,10 +1347,13 @@ window.addEventListener('guest-access-changed', ({ detail }) => {
   showGuestError(detail);
 });
 if (guestError) {
+  revealStage();
   showGuestError(guestError);
   stage.classList.add('fallback');
 } else try {
+  entryLoading.update(15, '카페를 준비하고 있어요');
   const { createScene } = await import('./scene.js');
+  entryLoading.update(30, '카페 공간을 만드는 중이에요');
   scene = await createScene({
     canvas, viewport,
     onSeat: chooseSeat,
@@ -1374,6 +1385,7 @@ if (guestError) {
     tableProp: tableStyle.prop,
     tablePropColor: tableStyle.propColor
   });
+  entryLoading.update(65, '첫 화면을 그리는 중이에요');
   scene.setCheerNote(!cheerInboxAnchor.hidden);
   if (!scene.seats.some(seat => seat.id === session.seat)) {
     session.seated = false;
@@ -1396,12 +1408,15 @@ if (guestError) {
   activateGuest();
   refreshProfile();
   updateRoomControls();
-  get('stage-feedback').hidden = true;
+  await entryLoading.finish('카페가 준비됐어요');
+  await entryLoading.showStage(stage);
   const needsLink = socialResult?.status === 'LINK_REQUIRED' || socialResult?.status === 'SIGNUP_REQUIRED';
   if (needsLink && openSocialLink(socialResult.provider)) {
     socialLinkDialog.addEventListener('close', beginVisit, { once: true });
   } else beginVisit();
 } catch (error) {
+  revealStage();
+  get('stage-feedback').hidden = false;
   console.error(error);
   stage.classList.add('fallback');
   setText(stageStatus, '이 브라우저에서 3D 카페를 열 수 없어요.');
