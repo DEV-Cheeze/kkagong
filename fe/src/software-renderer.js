@@ -2,13 +2,15 @@ import * as THREE from './vendor/three.module.min.js';
 import { avatarDisplayAmount } from './props/display-light.js';
 import { paintPixelEdges } from './pixel-style.js';
 import { homeLight } from './atmosphere.js';
-import { cafeContactShadowStrength, defaultLampAppearance, roomExposure, withinCafeLightVolume } from './cafe-lighting.js';
+import { cafeContactShadowStrength, defaultCafeLampAppearance, roomExposure, withinCafeLightVolume } from './cafe-lighting.js';
+import { cafeBaseAmbient, windowDaylightStrength } from './cafe-daylight.js';
 import { counterReflectLevel } from './counter-lighting.js';
 import { counterMirrorBounds, counterReflectionLayer } from './counter-mirror.js';
 import { reflectHorizontalCamera } from './river-mirror.js';
-import { glassDirectSun, glassLampColor, glassLightLevels, glassSunResponse, glassWindowColor, sampleGlassReflection } from './glass-lighting.js';
+import { glassDirectSun, glassLampProfiles, glassLightLevels, glassSunResponse, glassWindowColor, sampleGlassReflection } from './glass-lighting.js';
 
 const SHADOW_SIZE = 512;
+const cafeBaseShade = Math.sqrt(cafeBaseAmbient);
 const neutralTint = [1, 1, 1];
 const pin = new THREE.Vector3();
 const edge = (ax, ay, bx, by, x, y) => (bx - ax) * (y - ay) - (by - ay) * (x - ax);
@@ -208,8 +210,8 @@ export class SoftwareRenderer {
     this.normal = new THREE.Vector3();
     this.localColor = [0, 0, 0];
     this.glassLight = [0, 0];
-    this.glassLampTint = [1, 1, 1];
-    this.glassSample = [0, 0];
+    this.glassProfiles = glassLampProfiles(defaultCafeLampAppearance);
+    this.glassSample = [0, 0, 0, 0, 0];
     this.glassSunSample = { light: 0, shade: 0 };
     this.shadowMap = { enabled: true, needsUpdate: true };
     this.shadowCamera = new THREE.OrthographicCamera(-9.7, 9.7, 9.7, -9.7, 1, 30);
@@ -217,8 +219,9 @@ export class SoftwareRenderer {
     this.sunDirection = new THREE.Vector3();
     this.lightVersion = 0;
     this.flash = 0;
-    this.lampAppearance = defaultLampAppearance;
-    this.contactLampLevel = defaultLampAppearance.strength;
+    this.lampAppearance = defaultCafeLampAppearance;
+    this.pixelLamps = defaultCafeLampAppearance;
+    this.contactLampLevel = 0;
     this.setLight(homeLight);
   }
 
@@ -272,9 +275,12 @@ export class SoftwareRenderer {
     if (this.sunlight && !this.sunlight.moonlit) this.sunlight.amount = this.windowAmount * value;
   }
 
-  setLampAppearance(appearance, cafeLampField = true) {
-    this.contactLampLevel = appearance.strength;
-    this.lampAppearance = cafeLampField ? appearance : { ...appearance, strength: 0 };
+  setLampAppearance(appearance, cafeLampField, contactLevel) {
+    this.contactLampLevel = contactLevel;
+    this.pixelLamps = cafeLampField ? appearance : { ...appearance, peak: 0 };
+    if (this.lampAppearance === appearance) return;
+    this.lampAppearance = appearance;
+    this.glassProfiles = glassLampProfiles(appearance);
   }
 
   setFlash(strength) {
@@ -426,8 +432,8 @@ export class SoftwareRenderer {
       const normalization = 1 / (Math.hypot(nx, ny, nz) || 1);
       const direct = (nx * sunDirection.x + ny * sunDirection.y + nz * sunDirection.z) * normalization;
       const upward = ny * normalization;
-      shades[j * 3] = (.904 + upward * .08) * this.ambient;
-      shades[j * 3 + 1] = (.904 - upward * .08) * this.ambient;
+      shades[j * 3] = .904 + upward * .08;
+      shades[j * 3 + 1] = .904 - upward * .08;
       shades[j * 3 + 2] = direct * directStrength;
     }
   }
@@ -522,7 +528,8 @@ export class SoftwareRenderer {
     const r = style.color[0] * tint[0];
     const g = style.color[1] * tint[1];
     const blue = style.color[2] * tint[2];
-    const lighting = style.lit ? shades[face * 3 + Number(back)]
+    const ambient = windowLightOnly ? cafeBaseShade : this.ambient;
+    const lighting = style.lit ? shades[face * 3 + Number(back)] * ambient
       + Math.max(0, (back ? -1 : 1) * shades[face * 3 + 2]) * directTransmission + .21 * this.flash : 1;
     const base = pixels(Math.min(255, r * lighting) | 0, Math.min(255, g * lighting) | 0, Math.min(255, blue * lighting) | 0);
     const alphaTest = style.alphaTest;
@@ -628,7 +635,7 @@ export class SoftwareRenderer {
           nz *= sign;
           const sun = this.sunDirection;
           const direct = Math.max(0, nx * sun.x + ny * sun.y + nz * sun.z);
-          shade = (.904 + ny * .08) * this.ambient + direct * .135 * this.direct * directTransmission + .21 * this.flash;
+          shade = (.904 + ny * .08) * ambient + direct * .135 * this.direct * directTransmission + .21 * this.flash;
         }
         let windowReflection = 0, lampReflection = 0, glassShadow = 0, glassScatter = 0;
         if (glassFresnel || glassReflection) {
@@ -651,8 +658,9 @@ export class SoftwareRenderer {
             opacity *= glassFresnel.base + (glassFresnel.edge - glassFresnel.base) * grazing ** (glassFresnel.power ?? 5);
           }
           if (glassReflection) {
-            sampleGlassReflection(this.glassSample, this.glassLight, wx, wy, wz,
-              2 * incidence * nx - ex, 2 * incidence * ny - ey, 2 * incidence * nz - ez);
+            sampleGlassReflection(this.glassSample, this.glassLight, this.glassProfiles, wx, wy, wz,
+              2 * incidence * nx - ex, 2 * incidence * ny - ey, 2 * incidence * nz - ez,
+              nx, ny, nz, incidence, false, target.cafeLampOcclusion);
             windowReflection = this.glassSample[0];
             lampReflection = this.glassSample[1];
             if (glassSun) {
@@ -717,11 +725,10 @@ export class SoftwareRenderer {
           const baseWeight = opacity * (1 - reflection);
           opacity = baseWeight + 255 * reflection;
           const windowWeight = 255 * windowReflection;
-          const lampWeight = 255 * lampReflection;
-          const lamp = this.glassLampTint;
-          red = (red * baseWeight + glassWindowColor[0] * windowWeight * 255 + lamp[0] * lampWeight * 255) / opacity;
-          green = (green * baseWeight + glassWindowColor[1] * windowWeight * 255 + lamp[1] * lampWeight * 255) / opacity;
-          blueOut = (blueOut * baseWeight + glassWindowColor[2] * windowWeight * 255 + lamp[2] * lampWeight * 255) / opacity;
+          const lamp = this.glassSample;
+          red = (red * baseWeight + glassWindowColor[0] * windowWeight * 255 + lamp[2] * 255 * 255) / opacity;
+          green = (green * baseWeight + glassWindowColor[1] * windowWeight * 255 + lamp[3] * 255 * 255) / opacity;
+          blueOut = (blueOut * baseWeight + glassWindowColor[2] * windowWeight * 255 + lamp[4] * 255 * 255) / opacity;
         }
         if (opacity === 255 && !style.sourceAtop) {
           colors[pixel] = mirror ? mixCounterReflection(mirror, x, y, target, d, red, green, blueOut)
@@ -763,6 +770,7 @@ export class SoftwareRenderer {
     const target = prepareTarget(reflected, mirror.width, mirror.height, mirror.depth, mirror.colors);
     target.clipBelow = counterReflectLevel;
     target.localLights = frame.localLights;
+    target.cafeLampOcclusion = frame.cafeLampOcclusion;
     mirror.colors.fill(0);
     mirror.depth.fill(Infinity);
     for (const mesh of meshes) this.drawMesh(mesh, target);
@@ -779,7 +787,6 @@ export class SoftwareRenderer {
   render(scene, camera, outlined, modelOutline) {
     scene.updateMatrixWorld();
     glassLightLevels(this.glassLight, this.roomDaylight, this.sunTransmission, this.lampAppearance, this.flash);
-    glassLampColor(this.glassLampTint, this.lampAppearance.tone);
     this.cafeContactStrength = cafeContactShadowStrength(this.contactDaylight, this.contactLampLevel, this.flash);
     const target = prepareTarget(camera, this.canvas.width, this.canvas.height, this.depth, this.colors);
     this.viewFrustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -799,14 +806,19 @@ export class SoftwareRenderer {
     let hasAvatarDisplay = false;
     let streetSunlight;
     let roomFloorShadow;
+    let cafeWindowSky;
     let cafeCounterShadows;
+    let cafeDisplayBounce;
     const shadowCasters = this.shadowMap.enabled && this.shadowMap.needsUpdate ? [] : null;
     scene.traverseVisible(object => {
       if (camera.isPerspectiveCamera && object.streetSunlight?.uniforms.streetLightAmount.value > .001) {
         streetSunlight = object.streetSunlight;
       }
       if (object.roomFloorShadow) roomFloorShadow = object.roomFloorShadow;
+      if (this.cafeWindowOnly && object.cafeWindowSky) cafeWindowSky = object.cafeWindowSky;
       if (object.cafeCounterShadows) cafeCounterShadows = object.cafeCounterShadows;
+      if (object.cafeDisplayBounce) cafeDisplayBounce = object.cafeDisplayBounce;
+      if (object.cafeLampOcclusion) target.cafeLampOcclusion = object.cafeLampOcclusion;
       if (object.isMesh) {
         if (canReflectCounter && object.layers.isEnabled(counterReflectionLayer) && !object.material.transparent) {
           counterMeshes.push(object);
@@ -849,7 +861,7 @@ export class SoftwareRenderer {
       this.cloudPixels.fill(0);
       target.cloudPixels = this.cloudPixels;
     }
-    if (this.sunlight || streetSunlight || hasGlassFoot) {
+    if (this.sunlight || streetSunlight || hasGlassFoot || cafeDisplayBounce || this.cafeWindowOnly) {
       this.surfaceNormals ??= new Float32Array(this.depth.length * 3);
       target.surfaceNormals = this.surfaceNormals;
     }
@@ -881,12 +893,14 @@ export class SoftwareRenderer {
     transparent.sort((a, b) =>
       a.renderOrder - b.renderOrder || b.userData.distanceToCamera - a.userData.distanceToCamera);
     for (const mesh of transparent) this.drawMesh(mesh, target);
-    const exposure = roomExposure(this.roomDaylight, this.lampAppearance.strength, this.flash);
+    const exposure = roomExposure(this.roomDaylight, this.flash);
+    const cafeDaylight = this.cafeWindowOnly ? windowDaylightStrength(this.roomDaylight, this.sunTransmission) : -1;
     paintPixelEdges(this.colors, this.depth, target.width, target.height, target.perspective, this.grade, camera,
-      this.lightStrength, this.lampAppearance, exposure, this.flash, this.exteriorLift,
+      this.lightStrength, this.pixelLamps, exposure, this.flash, this.exteriorLift,
       this.sunlight, this.shadowMap.enabled ? this.shadow : null, target.surfaceNormals, riverLevel,
       target.cloudPixels, hasStreet, streetSunlight, target.streetSurfaceTags, roomFloorShadow, cafeCounterShadows,
-      this.cafeContactStrength, scene.tabletopShadows, target.ceramicShadowPixels, target.smoothLightingPixels, target.avatarDisplayPixels);
+      this.cafeContactStrength, scene.tabletopShadows, target.ceramicShadowPixels, target.smoothLightingPixels, target.avatarDisplayPixels,
+      cafeDisplayBounce, target.cafeLampOcclusion, cafeDaylight, cafeWindowSky);
     if (outlined || modelOutline) {
       const tolerance = 2 / (target.height * target.projection[5]);
       paintSelectionOutline(this.colors, this.depth, this.selectionPixels, target.width, tolerance, target.perspective);

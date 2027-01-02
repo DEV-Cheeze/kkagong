@@ -19,6 +19,7 @@
   <link rel="icon" href="./assets/kkagong_brand_logo.webp" type="image/webp">
   <link rel="preload" href="./assets/galmuri11.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./cafe-light-map.css">
   <link rel="stylesheet" href="./entry-loading.css">
   <link rel="stylesheet" href="./coffee-menu.css">
   <link rel="stylesheet" href="./task-notebook.css">
@@ -345,13 +346,16 @@
         <div class="settings-page" id="settings-mood" role="tabpanel" aria-labelledby="tab-mood">
           <section class="settings-group" aria-labelledby="settings-lighting-heading">
             <h3 id="settings-lighting-heading">조명</h3>
-            <div class="lighting-control">
-              <div class="control-label"><label for="lamp-white">조명 색</label><output for="lamp-white" id="lamp-white-value">따뜻한 색</output></div>
-              <input type="range" id="lamp-white" min="0" max="100" step="5" value="0">
-            </div>
-            <div class="lighting-control">
-              <div class="control-label"><label for="lamp-intensity">조명 세기</label><output for="lamp-intensity" id="lamp-intensity-value">100%</output></div>
-              <input type="range" id="lamp-intensity" min="0" max="250" step="5" value="100">
+            <button type="button" class="pixel-button" id="open-cafe-light-map" aria-haspopup="dialog" aria-controls="cafe-light-map">카페 조명 지도</button>
+            <div id="my-room-light-settings" class="room-light-sliders" hidden>
+              <div class="lighting-control">
+                <div class="control-label"><label for="lamp-white">조명 색</label><output for="lamp-white" id="lamp-white-value">따뜻한 색</output></div>
+                <input type="range" id="lamp-white" min="0" max="100" step="5" value="0">
+              </div>
+              <div class="lighting-control">
+                <div class="control-label"><label for="lamp-intensity">조명 세기</label><output for="lamp-intensity" id="lamp-intensity-value">100%</output></div>
+                <input type="range" id="lamp-intensity" min="0" max="250" step="5" value="100">
+              </div>
             </div>
             <button type="button" class="pixel-button" id="blind-toggle" hidden>블라인드 열기</button>
           </section>
@@ -449,6 +453,46 @@
         </div>
       </dialog>
 
+      <dialog id="cafe-light-map" class="paper-panel cafe-light-map" aria-labelledby="cafe-light-map-title">
+        <header class="cafe-light-map-header">
+          <h2 class="pixel-type" id="cafe-light-map-title" tabindex="-1" autofocus>카페 조명 지도</h2>
+          <form method="dialog">
+            <button class="pixel-button icon-button" type="submit" aria-label="닫기">
+              <svg class="icon" aria-hidden="true"><use href="#x"/></svg>
+            </button>
+          </form>
+        </header>
+        <div class="cafe-light-map-content">
+          <div class="cafe-light-plan" id="cafe-light-plan" role="group" aria-label="천장 조명 배치">
+            <div class="cafe-light-plan-room" aria-hidden="true"><span>카운터</span><span>창가</span></div>
+            <div class="cafe-light-plan-rear" aria-hidden="true">창고</div>
+          </div>
+          <aside class="cafe-light-map-detail">
+            <div id="cafe-light-controls">
+              <button id="cafe-light-all" class="text-button cafe-light-all" type="button" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#chevron-glyph"/></svg><span>전체 조명</span>
+              </button>
+              <div class="cafe-light-controls-heading">
+                <h3 id="cafe-light-name" class="pixel-type">전체 조명</h3>
+              </div>
+              <button id="cafe-light-power" class="cafe-light-switch" type="button" role="switch"
+                aria-label="조명 전원" aria-checked="true">
+                <span class="cafe-light-switch-track" aria-hidden="true"></span>
+                <span id="cafe-light-power-state" aria-hidden="true">켜짐</span>
+              </button>
+              <div class="lighting-control">
+                <div class="control-label"><label for="cafe-light-intensity">조명 세기</label><output id="cafe-light-intensity-value" for="cafe-light-intensity"></output></div>
+                <input id="cafe-light-intensity" type="range" min="0" max="250" step="5">
+              </div>
+              <div class="lighting-control">
+                <div class="control-label"><label id="cafe-light-tone-caption" for="cafe-light-tone">레일·창고 조명 색온도</label><output id="cafe-light-tone-value" for="cafe-light-tone"></output></div>
+                <input id="cafe-light-tone" type="range" min="2700" max="6500" step="100">
+              </div>
+              <button id="cafe-light-apply" class="pixel-button pixel-primary cafe-light-apply" type="button" disabled>일괄 적용</button>
+            </div>
+          </aside>
+        </div>
+      </dialog>
       <button type="button" class="pixel-button icon-button profile-toggle" id="self-profile-toggle"
         aria-label="내 정보" aria-haspopup="dialog" aria-expanded="false" aria-controls="self-notebook" hidden>
         <svg class="icon pixel-glyph" aria-hidden="true"><use href="#profile-glyph"/></svg>

@@ -1,8 +1,11 @@
-import { defaultLampAppearance, getLampField, lampGain, lightningBounce, room, sampleLampField, samplePlasterLight, trackLightColor, worldLampBounds } from './cafe-lighting.js';
+import { defaultCafeLampAppearance, lampBounce, lampGain, lightningBounce, room, roomExposure, sampleCafeLampLight, softenLampHighlights, trackLightColor, worldLampBounds } from './cafe-lighting.js';
+import { cafeLampReferenceDaylight, localCafeDaylight, windowDaylightReach } from './cafe-daylight.js';
+import { sampleCafeWindowSky } from './cafe-window-occlusion.js';
 import { minFloorIncidence, minSunIncidence, sampleWindowSunlight, sunVisibilityAt } from './window-sunlight.js';
 import { asphaltSunlitFill, asphaltSunlitGain, leafSunlitFill, lightStreetChannel, shadowTint, streetLightStartZ, sunlitFill, sunlitGain } from './street-sunlight.js';
 import { floorShadowTint, sampleRoomFloorShadow } from './cafe-floor-shadow.js';
 import { counterShadowTint, counterTop, sampleCounterShadow } from './counter-lighting.js';
+import { displayBounceTint, sampleDisplayBounce } from './cafe-display-bounce.js';
 import { glassFootLighting } from './glass-lighting.js';
 import { sampleTabletopShadow, tabletopAmbient, tabletopShadowTint } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
@@ -22,9 +25,9 @@ export const propContourStyle = { start: .012, span: .034 };
 export const cloudInk = { color: [.55, .65, .77], strength: .76 };
 
 export function paintPixelEdges(colors, depth, width, height, perspective, grade = [1, 1, 1], camera,
-  daylightStrength = 1, lamps = defaultLampAppearance, exposure = 1, flash = 0, exteriorLift = 0, sunlight, sunShadow,
+  daylightStrength = 1, lamps = defaultCafeLampAppearance, exposure = 1, flash = 0, exteriorLift = 0, sunlight, sunShadow,
   surfaceNormals, riverLevel = Infinity, cloudPixels, hasStreet = false, streetSunlight, streetSurfaceTags,
-  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, smoothLightingPixels, avatarDisplayPixels) {
+  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, smoothLightingPixels, avatarDisplayPixels, cafeDisplayBounce, cafeLampOcclusion, cafeDaylight = -1, cafeWindowSky) {
   const { color, paletteStep, span } = inkStyle;
   const { start, strength } = perspective ? inkStyle.first : inkStyle.iso;
   const { fill, exteriorInfluence } = trackLightColor;
@@ -33,9 +36,10 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
   const indoorGrade = grade.map(channel => 1 + (channel - 1) * exteriorInfluence);
   const eye = camera?.matrixWorld.elements;
   const projection = camera?.projectionMatrix.elements;
-  const gain = lampGain(daylightStrength, perspective) * lamps.strength;
-  const lightSamples = eye && gain ? getLampField() : null;
-  const [redTint, greenTint, blueTint] = lamps.tint;
+  const localDaylight = cafeDaylight >= 0;
+  const gain = lampGain(localDaylight ? cafeLampReferenceDaylight : daylightStrength) * lamps.peak;
+  const flux = [0, 0, 0, 0];
+  const reflectedLamp = [0, 0, 0, 0];
   const [flashRed, flashGreen, flashBlue] = lightningBounce.tint;
   const sunTint = sunlight?.color.map(channel => channel * 255);
   const sunSample = sunlight && surfaceNormals ? { light: 0, shade: 0 } : null;
@@ -84,6 +88,8 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       let g = (source >>> 8) & 255;
       let b = (source >>> 16) & 255;
       let inside = false;
+      let localExposure = exposure;
+      let displayBounce = 0;
       let lift = 0;
       let sunAmount = 0;
       let frameShade = 0;
@@ -121,11 +127,11 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         const u = (worldX - roomX) / sizeX;
         const v = (worldY - roomY) / sizeY;
         const w = (worldZ - roomZ) / sizeZ;
+        const offset = index * 3;
+        const nx = surfaceNormals?.[offset] ?? 0;
+        const ny = glassFoot ? 0 : surfaceNormals?.[offset + 1] ?? 0;
+        const nz = surfaceNormals?.[offset + 2] ?? 0;
         if (sunSample && !glassFoot) {
-          const offset = index * 3;
-          const nx = surfaceNormals[offset];
-          const ny = surfaceNormals[offset + 1];
-          const nz = surfaceNormals[offset + 2];
           const incidence = nx * sunX + ny * sunY + nz * sunZ;
           if (incidence > minSunIncidence && sampleWindowSunlight(sunlight, worldX, worldY, worldZ, sunSample)) {
             const facing = Math.min(1, incidence / floorIncidence);
@@ -138,17 +144,30 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         if (w > 1) lift = exteriorLift;
         inside = u >= 0 && u <= 1 && v >= 0 && v <= 1 && w >= 0 && w <= 1;
         if (inside) {
+          let reach = localDaylight ? windowDaylightReach(worldX, worldY, worldZ) : 1;
+          if (cafeWindowSky && cafeDaylight > 0) reach *= sampleCafeWindowSky(cafeWindowSky, worldX, worldY, worldZ, nx, ny, nz);
+          const gradeWeight = .30 + .70 * reach;
+          const ambientExposure = localDaylight ? roomExposure(localCafeDaylight(cafeDaylight, reach), flash) : exposure;
+          localExposure = ambientExposure;
+          if (cafeDisplayBounce && !glassFoot) {
+            displayBounce = sampleDisplayBounce(cafeDisplayBounce, worldX, worldY, worldZ, nx, ny, nz);
+          }
           if (roomFloorShadow) floorShade = contactStrength * sampleRoomFloorShadow(roomFloorShadow, worldX, worldY, worldZ);
           if (cafeCounterShadows && worldZ <= counterTop.front) {
             counterShade = contactStrength * sampleCounterShadow(cafeCounterShadows, worldX, worldY, worldZ);
           }
           const albedo = 255 * .34 + Math.max(r, g, b) * .66;
-          const light = gain ? gain * (smoothLighting
-            ? samplePlasterLight(worldX, worldY, worldZ)
-            : sampleLampField(u, v, w, lightSamples)) : 0;
-          r = (r * indoorGrade[0] + albedo * fill[0]) * exposure + albedo * redTint * light;
-          g = (g * indoorGrade[1] + albedo * fill[1]) * exposure + albedo * greenTint * light;
-          b = (b * indoorGrade[2] + albedo * fill[2]) * exposure + albedo * blueTint * light;
+          let light = 0;
+          let bounceLight = 0;
+          if (gain) {
+            sampleCafeLampLight(flux, worldX, worldY, worldZ, nx, ny, nz, lamps, cafeLampOcclusion, reflectedLamp);
+            light = albedo * softenLampHighlights(gain * flux[3]) / Math.max(.0001, flux[3]);
+            bounceLight = albedo * gain * lampBounce.color;
+            localExposure = 1 - (1 - ambientExposure) * Math.exp(-lampBounce.exposure * reflectedLamp[3] * gain);
+          }
+          r = (r * (1 + (indoorGrade[0] - 1) * gradeWeight) + albedo * fill[0]) * localExposure + light * flux[0] + bounceLight * reflectedLamp[0];
+          g = (g * (1 + (indoorGrade[1] - 1) * gradeWeight) + albedo * fill[1]) * localExposure + light * flux[1] + bounceLight * reflectedLamp[1];
+          b = (b * (1 + (indoorGrade[2] - 1) * gradeWeight) + albedo * fill[2]) * localExposure + light * flux[2] + bounceLight * reflectedLamp[2];
           if (flash > 0) {
             const bounce = albedo * flash * (lightningBounce.minimum + (1 - lightningBounce.minimum) * w * w);
             r += flashRed * bounce;
@@ -178,6 +197,11 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         r *= 1 - floorShade * floorShadowTint[0];
         g *= 1 - floorShade * floorShadowTint[1];
         b *= 1 - floorShade * floorShadowTint[2];
+      }
+      if (displayBounce > 0) {
+        r += displayBounce * displayBounceTint[0] * (56 + .78 * (source & 255));
+        g += displayBounce * displayBounceTint[1] * (56 + .78 * ((source >>> 8) & 255));
+        b += displayBounce * displayBounceTint[2] * (56 + .78 * ((source >>> 16) & 255));
       }
       if (sunAmount > 0 || frameShade > 0) {
         const base = (1 - frameShade) * (1 - sunAmount);
@@ -215,7 +239,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       const threshold = (propContour ? propContourStyle.start : start) + (perspective ? distance * .0028 : 0);
       const edge = Math.min(1, Math.max(0, (bend - threshold) / (propContour ? propContourStyle.span : span)));
       const mix = edge * edge * (3 - 2 * edge) * strength;
-      const ink = inside ? .12 + .88 * exposure : 1;
+      const ink = inside ? .12 + .88 * localExposure : 1;
       r += (color[0] * ink - r) * mix;
       g += (color[1] * ink - g) * mix;
       b += (color[2] * ink - b) * mix;

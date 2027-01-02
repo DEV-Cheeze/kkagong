@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
+import { shadeCafePlant } from '../cafe-plant-shadows.js';
 import { addMesh, box, canvasTexture, cylinder, groupAt, lathe, mapped, plane, rod, roundedBlock } from '../scene-mesh.js';
 
 function broadLeaf(parent, base, tip, width, color, cup) {
@@ -46,6 +47,7 @@ function plant(parent, x, y, z) {
   broadLeaf(pot, [.223,.701,.056], [.357,.567,.103], .222, '#485a37', .025);
   broadLeaf(pot, [.245,.851,-.048], [.402,.788,-.117], .205, '#2e4132', .021);
   broadLeaf(pot, [-.111,.480,-.062], [-.204,.409,-.151], .173, '#63754f', .020);
+  shadeCafePlant(pot);
 }
 
 function sprayBottle(parent, x, y, z) {
