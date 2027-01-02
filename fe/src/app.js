@@ -845,8 +845,8 @@ function moveSpace(next) {
   tasks.close();
   notices.close();
   bulletin.close();
-  selectView('iso');
   const solo = next === 'my-room';
+  if (solo) applyView('iso');
   session.space = next;
   checkingSeat = false;
   if (solo) {
@@ -865,6 +865,7 @@ function moveSpace(next) {
     showBaristaSpeech(null);
     greetOnCafeEntry();
   }
+  if (!solo) applyView('first');
   outdoorClock.refresh();
   spaceSwitcher.setSpace(next);
   refreshProfile();
@@ -1214,7 +1215,12 @@ cameraHeight.input.addEventListener('input', () => {
 });
 
 function selectView(next) {
-  if (!scene || !hasSeat() || next === view || (next === 'first' && reports.isPicking())) return;
+  if (!scene || !hasSeat() || (next === 'first' && reports.isPicking())) return;
+  applyView(next);
+}
+
+function applyView(next) {
+  if (next === view) return;
   guestActions.close();
   view = next;
   const first = view === 'first';
@@ -1428,6 +1434,7 @@ if (guestError) {
   outdoorClock.refresh();
   scene.setLampSettings(session.lighting);
   scene.setFirstHeightOffset(session.cameraHeight / 100);
+  if (!inMyRoom()) applyView('first');
   scene.setActivity(activity, focusSessionActive);
   activateGuest();
   refreshProfile();
