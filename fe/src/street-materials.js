@@ -28,7 +28,7 @@ export function applyStreetFacadeMaterials(buildings) {
         color: original.color, map: original.map, side: original.side,
         bumpMap: metalTrim ? null : facadeRelief, bumpScale: original.map ? .038 : .022,
         roughness: metalTrim ? .45 : original.map ? .87 : .76,
-        userData: { ...original.userData, streetFacade: true },
+        userData: { ...original.userData },
         metalness: metalTrim ? .24 : .035
       }));
     }

@@ -15,7 +15,7 @@ import { glassFootLighting, glassLampProfiles, glassLightLevels, glassReflection
 import { tabletopShadowLimit, tabletopShadowShader } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
 import { counterFinishAlpha, counterReflectionLayer, counterReflectionShader, createCounterMirror } from './counter-mirror.js';
-import { cloudInk, inkStyle, propContourStyle, riverInkBand, streetInkBand } from './pixel-style.js';
+import { cloudInk, inkStyle, propContourStyle, rearOpeningInk, riverInkBand, streetInkBand } from './pixel-style.js';
 import { activeCafeLampMask, cafeContactShadowStrength, cafeLampLightShader, cafeLightVolume, createCafeLampTextures,
   defaultCafeLampAppearance, lampBounce, lampGain, lampHighlights, lampOcclusionShader, lightningBounce, roomExposure, trackLightColor, worldLampBounds } from './cafe-lighting.js';
 import { displayBounceShader, displayBounceTint, displayDaylightShader, displayDaylightTint } from './cafe-display-bounce.js';
@@ -25,10 +25,12 @@ import { minFloorIncidence, minShadowIncidence, minSunIncidence, moonExposure, s
 
 // Store the continuous-lighting flag alongside the normal in the surface target.
 const smoothLightingAlpha = .985;
+const uninkedSurfaceAlpha = .886;
+const rearOpeningWallAlpha = .911;
 const propContourAlpha = .949;
 const tabletopPaperAlpha = .976;
 const selectedTabletopPaperAlpha = .526;
-const smoothPropContourAlpha = .941;
+const smoothPropContourAlpha = .961;
 
 const windowLightUniforms = [
   'windowMin', 'windowMax', 'windowSunTint', 'windowSunDirection',
@@ -125,11 +127,14 @@ const cafeLightFragment = THREE.ShaderChunk.lights_fragment_begin.replace('Incid
 function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeLighting, glassLights, streetUniforms, streetGlassUniforms, cupRefraction) {
   const litSurface = material.isMeshLambertMaterial || material.isMeshStandardMaterial;
   const tabletopPaper = material.userData.tabletopPaper;
-  const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade || tabletopPaper) && material.depthWrite && !material.transparent;
+  const receivesSun = (litSurface || tabletopPaper) && material.depthWrite && !material.transparent;
+  const uninked = material.userData.suppressInk && material.depthWrite;
   const marksModels = material.userData.outlineSlots && material.depthWrite && !material.transparent;
   const ceramicShadow = material.userData.ceramicShadow;
   const guestMarker = 'vec4(1.0, 0.0, 0.0, 0.0)';
-  const surfaceAlpha = material.userData.counterFinish ? counterFinishAlpha.toFixed(2)
+  const surfaceAlpha = uninked ? uninkedSurfaceAlpha.toFixed(3)
+    : material.userData.counterFinish ? counterFinishAlpha.toFixed(2)
+    : material.userData.rearOpeningWall ? rearOpeningWallAlpha.toFixed(3)
     : material.userData.streetLeaves ? '.54 + .38 * clamp(vMapUv.y, 0.0, 1.0)'
     : material.userData.streetSurface ? '.97'
     : tabletopPaper ? tabletopPaperAlpha.toFixed(3)
@@ -143,6 +148,7 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
   const surface = displayLight ? 'vec4(' + (selected ? '1.0' : '0.0') + ', avatarLight, 1.0, .125)'
     : selected ? guestMarker
     : material.cloudOutline ? 'vec4(gl_FragColor.a, 1.0, 1.0, 1.0)'
+    : uninked && !receivesSun ? 'vec4(0.0, 0.0, 1.0, 1.0)'
     : material.userData.glassFoot ? 'vec4(0.0, 0.0, .75, 1.0)'
     : receivesSun ? 'vec4(' + surfaceNormal + ', ' + surfaceAlpha + ')' : 'vec4(0.0)';
   const riverShadows = material.riverShadows;
@@ -211,13 +217,17 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
       );
     }
     if (glassFresnel || glassReflection) {
+      shader.uniforms.glassFresnelShape = { value: glassFresnel ? new THREE.Vector3(
+        Number(glassFresnel.base.toFixed(4)), Number(glassFresnel.edge.toFixed(4)), Number((glassFresnel.power ?? 5).toFixed(2))
+      ) : new THREE.Vector3(1, 1, 1) };
+      shader.fragmentShader = 'uniform vec3 glassFresnelShape;\n' + shader.fragmentShader;
       shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `
         #include <normal_fragment_maps>
         vec3 glassEye = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
-        ${glassFresnel ? `
-        float grazing = 1.0 - clamp(dot(normal, glassEye), 0.0, 1.0);
-        diffuseColor.a *= mix(${glassFresnel.base.toFixed(4)}, ${glassFresnel.edge.toFixed(4)}, pow(grazing, ${(glassFresnel.power ?? 5).toFixed(2)}));
-        ` : ''}
+        if (glassFresnelShape.x != 1.0 || glassFresnelShape.y != 1.0) {
+          float grazing = 1.0 - clamp(dot(normal, glassEye), 0.0, 1.0);
+          diffuseColor.a *= mix(glassFresnelShape.x, glassFresnelShape.y, pow(grazing, glassFresnelShape.z));
+        }
       `);
     }
     if (glassReflection) {
@@ -280,7 +290,7 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
     + (marksModels ? '/model-outline' : '') + (cafeContact ? '/cafe-contact' : '')
     + (glassReflection ? '/glass-reflection-' + glassReflection : '')
     + (cupOptics ? '/cup-refraction' : '')
-    + (glassFresnel ? '/glass-' + glassFresnel.base + '/' + glassFresnel.edge + '/' + (glassFresnel.power ?? 5) : '');
+    + (glassFresnel && !glassReflection ? '/glass-fresnel' : '');
   material.needsUpdate = true;
 }
 
@@ -471,6 +481,19 @@ const fragmentShader = `
       || selectionNeighbor(vUv - vertical, limit) || selectionNeighbor(vUv + vertical, limit);
   }
 
+  bool tabletopPaperPixel(float alpha) {
+    return abs(alpha - ${tabletopPaperAlpha}) < .003 || abs(alpha - ${selectedTabletopPaperAlpha}) < .002;
+  }
+
+  bool propContourPixel(float alpha) {
+    return abs(alpha - ${propContourAlpha}) < .004 || abs(alpha - ${smoothPropContourAlpha}) < .004
+      || tabletopPaperPixel(alpha);
+  }
+
+  bool propBackground(vec2 uv, float depth, float limit) {
+    return depth >= limit && !propContourPixel(texture2D(frameSurface, uv).a);
+  }
+
   void main() {
     if (selectionOutline()) {
       gl_FragColor = vec4(1.0);
@@ -502,16 +525,21 @@ const fragmentShader = `
       float down = worldDepth(vUv - vec2(0.0, texel.y));
       float up = worldDepth(vUv + vec2(0.0, texel.y));
       vec4 surface = texture2D(frameSurface, vUv);
-      bool smoothProp = abs(surface.a - ${smoothPropContourAlpha}) < .003;
-      bool tabletopPaper = abs(surface.a - ${tabletopPaperAlpha}) < .003 || abs(surface.a - ${selectedTabletopPaperAlpha}) < .002;
-      bool propContour = tabletopPaper || smoothProp || abs(surface.a - ${propContourAlpha}) < .003;
-      bool smoothLighting = smoothProp || abs(surface.a - ${smoothLightingAlpha}) < .004;
+      bool tabletopPaper = tabletopPaperPixel(surface.a);
+      bool propContour = propContourPixel(surface.a);
       float inkExposure;
       vec3 position;
       bool glassFoot = surface.a > .95 && surface.r < .04 && surface.g < .04 && abs(surface.b - .75) < .035;
-      vec3 normal = surface.a > .5 && !glassFoot ? normalize(mat3(cameraWorld) * (surface.xyz * 2.0 - 1.0)) : vec3(0.0);
+      // A reserved value marks depth from a material that skips ink and has no lighting normal.
+      bool uninkedDepth = surface.a > .998 && max(surface.r, surface.g) < .002 && surface.b > .998;
+      vec3 normal = surface.a > .5 && !glassFoot && !uninkedDepth ? normalize(mat3(cameraWorld) * (surface.xyz * 2.0 - 1.0)) : vec3(0.0);
       vec3 baseColor = rgb;
       rgb = applyRoomLighting(rgb, center, normal, inkExposure, position);
+      bool exterior = hasStreet && position.z >= ${streetInkBand.frontZ.toFixed(2)};
+      bool uninked = uninkedDepth || (!exterior && abs(surface.a - ${uninkedSurfaceAlpha}) < .003);
+      bool rearOpeningWall = !exterior && abs(surface.a - ${rearOpeningWallAlpha}) < .003;
+      bool smoothLighting = uninked || rearOpeningWall || abs(surface.a - ${smoothLightingAlpha}) < .004
+        || abs(surface.a - ${smoothPropContourAlpha}) < .004;
       float bend = max(left + right, up + down) - 2.0 * center;
       bool street = perspective && hasStreet && position.z >= ${streetInkBand.frontZ.toFixed(2)}
         && position.y >= ${streetInkBand.bottom} && position.y <= ${streetInkBand.top};
@@ -521,25 +549,39 @@ const fragmentShader = `
       float threshold = (propContour ? ${propContourStyle.start} : edgeStart) + (perspective ? center * .0028 : 0.0);
       float span = propContour ? ${propContourStyle.span} : edgeSpan;
       float ink = smoothstep(threshold, threshold + span, bend) * edgeStrength;
+      if (rearOpeningWall) {
+        float edge = min(abs(position.x - ${rearOpeningInk.left.toFixed(5)}), abs(position.x - ${rearOpeningInk.right.toFixed(5)}));
+        float jamb = max(edge / ${rearOpeningInk.width}, abs(position.z - ${rearOpeningInk.z}) / ${rearOpeningInk.depth});
+        ink *= 1.0 - ${rearOpeningInk.reduction} * (1.0 - smoothstep(.55, 1.0, jamb));
+      }
+      if (propContour) {
+        vec2 across = vec2(texel.x, 0.0);
+        vec2 vertical = vec2(0.0, texel.y);
+        float limit = center - ${propContourStyle.depthBias} - (perspective ? center * ${propContourStyle.depthScale} : 0.0);
+        if (propBackground(vUv - across, left, limit) || propBackground(vUv + across, right, limit)
+          || propBackground(vUv - vertical, down, limit) || propBackground(vUv + vertical, up, limit)) {
+          ink = max(ink, ${propContourStyle.silhouette});
+        }
+      }
       float colorStep = smoothLighting ? 1.0 / 255.0 : paletteStep;
       rgb = clamp(floor(rgb / colorStep + 0.5) * colorStep, 0.0, 1.0);
       rgb = applyStreetSunlight(rgb, position);
       rgb += streetLightBloom(center) + streetAtmosphere(position);
       rgb = applyRoomFloorShadow(rgb, position, cafeContactStrength);
-      if (hasCafeDisplayLight && surface.a > .5 && !glassFoot) {
+      if (hasCafeDisplayLight && surface.a > .5 && !glassFoot && !uninkedDepth) {
         float bounce = sampleCafeDisplayLight(position, normal);
         rgb += bounce * vec3(${displayBounceTint.map(channel => channel.toFixed(2)).join(', ')}) * (.22 + .78 * baseColor);
       }
-      if (!glassFoot) rgb = applyWindowSunlight(rgb, baseColor, position, surface);
+      if (!glassFoot && !uninkedDepth) rgb = applyWindowSunlight(rgb, baseColor, position, surface);
       rgb = applyCafeCounterShadow(rgb, position, cafeContactStrength);
       if (glassFoot) rgb = lightGlassFoot(rgb);
       else if (!tabletopPaper) rgb = applyTabletopShadow(rgb, position);
-      if (surface.a > .98) {
+      if (surface.a > .98 && !uninkedDepth) {
         // Ignore small normal-length errors from the 8-bit render target.
         float shade = max(0.0, .993 - length(surface.xyz * 2.0 - 1.0)) * cafeContactStrength;
         rgb *= vec3(1.0) - shade * vec3(${ceramicShadowTint.map(value => value.toFixed(2)).join(', ')});
       }
-      rgb = mix(rgb, strokeColor * inkExposure, ink);
+      if (!uninked) rgb = mix(rgb, strokeColor * inkExposure, ink);
     }
     vec4 avatar = texture2D(frameSurface, vUv);
     if (abs(avatar.a - .125) < .012 && avatar.b > .98) {
