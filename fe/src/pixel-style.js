@@ -5,7 +5,7 @@ import { minFloorIncidence, minSunIncidence, moonlightEnergy, sampleWindowSunlig
 import { asphaltSunlitFill, asphaltSunlitGain, leafSunlitFill, lightStreetChannel, shadowTint, streetLightStartZ, sunlitFill, sunlitGain } from './street-sunlight.js';
 import { floorShadowTint, sampleRoomFloorShadow } from './cafe-floor-shadow.js';
 import { counterShadowTint, counterTop, sampleCounterShadow } from './counter-lighting.js';
-import { displayBounceTint, sampleDisplayBounce } from './cafe-display-bounce.js';
+import { displayBounceTint, displayDaylightTint, sampleDisplayBounce, sampleDisplayDaylight } from './cafe-display-bounce.js';
 import { glassFootLighting } from './glass-lighting.js';
 import { sampleTabletopShadow, tabletopAmbient, tabletopShadowTint } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
@@ -33,7 +33,9 @@ export const rearOpeningInk = {
 export function paintPixelEdges(colors, depth, width, height, perspective, grade = [1, 1, 1], camera,
   daylightStrength = 1, lamps = defaultCafeLampAppearance, exposure = 1, flash = 0, exteriorLift = 0, sunlight, sunShadow,
   surfaceNormals, riverLevel = Infinity, cloudPixels, hasStreet = false, streetSunlight, streetSurfaceTags,
-  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, surfaceStylePixels, avatarDisplayPixels, cafeDisplayBounce, cafeLampOcclusion, cafeDaylight = -1, cafeWindowSky) {
+  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, surfaceStylePixels,
+  fixtureExposurePixels, avatarDisplayPixels, cafeDisplayBounce, cafeDisplayDaylight = 0, cafeLampOcclusion,
+  cafeDaylight = -1, cafeWindowSky) {
   const { color, paletteStep, span } = inkStyle;
   const { start, strength } = perspective ? inkStyle.first : inkStyle.iso;
   const { fill, exteriorInfluence } = trackLightColor;
@@ -65,6 +67,9 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
     const rayY = (1 - (y + .5) * 2 / height - offsetY) * projectY;
     for (let x = 0; x < width; x++) {
       const index = row + x;
+      const exposureMode = fixtureExposurePixels?.[index];
+      if (exposureMode === 1) continue;
+      const fixedExposure = exposureMode === 2;
       const cloudOpacity = cloudPixels?.[index];
       if (cloudOpacity) {
         const touchesSky = !cloudPixels[index - Number(x > 0)] || !cloudPixels[index + Number(x < width - 1)]
@@ -98,6 +103,8 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       let inside = false;
       let localExposure = exposure;
       let displayBounce = 0;
+      let displaySky = 0;
+      let displayRed = 0, displayGreen = 0, displayBlue = 0;
       let lift = 0;
       let sunAmount = 0;
       let frameShade = 0;
@@ -122,7 +129,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
           const feather = Math.max(0, Math.min(1, (jamb - .55) / .45));
           inkStrength *= 1 - reduction * (1 - feather * feather * (3 - 2 * feather));
         }
-        if (streetSample && worldZ >= streetLightStartZ) {
+        if (!fixedExposure && streetSample && worldZ >= streetLightStartZ) {
           const offset = index * 3;
           const nx = surfaceNormals[offset], ny = surfaceNormals[offset + 1], nz = surfaceNormals[offset + 2];
           if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) > .5) {
@@ -146,18 +153,28 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         const nx = surfaceNormals?.[offset] ?? 0;
         const ny = glassFoot ? 0 : surfaceNormals?.[offset + 1] ?? 0;
         const nz = surfaceNormals?.[offset + 2] ?? 0;
-        if (sunSample && !glassFoot) {
-          const incidence = nx * sunX + ny * sunY + nz * sunZ;
-          if (incidence > minSunIncidence && sampleWindowSunlight(sunlight, worldX, worldY, worldZ, sunSample)) {
-            const facing = Math.min(1, incidence / floorIncidence);
-            const visibleSun = facing * sunVisibilityAt(sunShadow, worldX, worldY, worldZ, nx, ny, nz, incidence);
-            sunAmount = sunSample.light * visibleSun;
-            frameShade = sunSample.shade * visibleSun;
+        if (surfaceNormals && (fixedExposure || sunSample) && !glassFoot) {
+          if (fixedExposure) {
+            displaySky = sampleDisplayDaylight(cafeDisplayDaylight, ny, nz);
+            if (gain && u >= 0 && u <= 1 && v >= 0 && v <= 1 && w >= 0 && w <= 1) {
+              sampleCafeLampLight(flux, worldX, worldY, worldZ, nx, ny, nz, lamps, cafeLampOcclusion);
+              const diffuse = gain * (.14 + .19 * Math.max(0, ny));
+              displayRed = diffuse * flux[0]; displayGreen = diffuse * flux[1]; displayBlue = diffuse * flux[2];
+            }
+          }
+          if (sunSample) {
+            const incidence = nx * sunX + ny * sunY + nz * sunZ;
+            if (incidence > minSunIncidence && sampleWindowSunlight(sunlight, worldX, worldY, worldZ, sunSample)) {
+              const facing = Math.min(1, incidence / floorIncidence);
+              const visibleSun = facing * sunVisibilityAt(sunShadow, worldX, worldY, worldZ, nx, ny, nz, incidence);
+              sunAmount = sunSample.light * visibleSun;
+              frameShade = sunSample.shade * visibleSun;
+            }
           }
         }
-        if (hasTabletopShadows && !glassFoot && !(style & 16)) tableShade = sampleTabletopShadow(tabletopShadows, worldX, worldY, worldZ);
+        if (!fixedExposure && hasTabletopShadows && !glassFoot && !(style & 16)) tableShade = sampleTabletopShadow(tabletopShadows, worldX, worldY, worldZ);
         if (w > 1) lift = exteriorLift;
-        inside = u >= 0 && u <= 1 && v >= 0 && v <= 1 && w >= 0 && w <= 1;
+        inside = !fixedExposure && u >= 0 && u <= 1 && v >= 0 && v <= 1 && w >= 0 && w <= 1;
         if (inside) {
           let reach = localDaylight ? windowDaylightReach(worldX, worldY, worldZ) : 1;
           if (cafeWindowSky && cafeDaylight > 0) reach *= sampleCafeWindowSky(cafeWindowSky, worldX, worldY, worldZ, nx, ny, nz);
@@ -191,7 +208,7 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
           }
         }
       }
-      if (!inside) {
+      if (!inside && !fixedExposure) {
         r *= grade[0] + lift * (1 - r / 255);
         g *= grade[1] + lift * (1 - g / 255);
         b *= grade[2] + lift * (1 - b / 255);
@@ -260,6 +277,11 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         r *= 1 - shade * ceramicShadowTint[0];
         g *= 1 - shade * ceramicShadowTint[1];
         b *= 1 - shade * ceramicShadowTint[2];
+      }
+      if (displaySky > 0 || Math.max(displayRed, displayGreen, displayBlue) > 0) {
+        r = Math.min(255, r + (64 + .75 * (source & 255)) * (displayDaylightTint[0] * displaySky + displayRed));
+        g = Math.min(255, g + (64 + .75 * ((source >>> 8) & 255)) * (displayDaylightTint[1] * displaySky + displayGreen));
+        b = Math.min(255, b + (64 + .75 * ((source >>> 16) & 255)) * (displayDaylightTint[2] * displaySky + displayBlue));
       }
       const threshold = (propContour ? propContourStyle.start : start) + (perspective ? distance * .0028 : 0);
       const edge = Math.min(1, Math.max(0, (bend - threshold) / (propContour ? propContourStyle.span : span)));
