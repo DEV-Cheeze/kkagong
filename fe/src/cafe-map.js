@@ -16,6 +16,7 @@ import { spillDisplayLight } from './furniture/cafe-display-lighting.js';
 import { buildCafeSeating } from './cafe-seating.js';
 import { cafeCeilingY, ceilingFixtureRise, ceilingLamps, ceilingRise, counterRailZ, railBackZ, railFrontZ, railsX, rearLampMount, room, windowCeilingBeam, windowRail } from './cafe-lighting.js';
 import { prepareCafeStaticShadows } from './cafe-static-shadows.js';
+import { captureStaticDraws } from './static-draw-ranges.js';
 import { cafeRearInterior, cafeRoomInterior, shadeCafeBeam, shadeCafeCeilings, shadeCafeShelf, shadeCafeWall, shadeRoomTrim } from './cafe-room-shadows.js';
 import { bakeCounterShadows, prepTop } from './counter-lighting.js';
 import { bakeryDisplay, counterTop, dessertDisplay } from './cafe-counter-layout.js';
@@ -978,7 +979,7 @@ function displayCake(parent, x, y, z, variant) {
   box(slice, '#f3c29c', -.009, .164, .002, .024, .009, .024);
 }
 
-function buildCounter(parent, backWall) {
+async function buildCounter(parent, backWall) {
   const g = groupAt(parent);
   const { left, split: step, right, front, depth, displayLevel: dessertSurface, level: counterSurface } = counterTop;
   const centerZ = front - depth / 2;
@@ -1002,6 +1003,7 @@ function buildCounter(parent, backWall) {
   const bakeryService = buildBakeryDisplay(stack, {
     ...bakeryDisplay, x: bakeryDisplay.x - x, y: bakeryDisplay.y - y, z: bakeryDisplay.z - z
   });
+  await yieldToBrowser();
 
   const goods = groupAt(g);
   const espresso = groupAt(goods, 1.58, counterSurface, -4.83);
@@ -1017,12 +1019,16 @@ function buildCounter(parent, backWall) {
 
   const menuBoard = countertopDisplay(goods);
   buildCounterCorner(goods, counterSurface);
+  await yieldToBrowser();
   const { shelf, speaker } = counterShelf(backWall);
+  await yieldToBrowser();
   const prep = buildBackCounter(parent, backWall);
   for (const group of [goods, prep.goods]) group.traverse(mesh => {
     if (mesh.isMesh) mesh.layers.enable(counterReflectionLayer);
   });
+  await yieldToBrowser();
   const shadows = bakeCounterShadows([goods], [stack], [prep.goods, shelf]);
+  await yieldToBrowser();
   const storage = buildRearPrep(parent);
   const roast = buildRoastingStation(parent);
   const back = front - depth;
@@ -1076,38 +1082,51 @@ function buildCounter(parent, backWall) {
   return { speaker, menuBoard, shadows, displayLights, baristaStation, rearPrep: storage.nook };
 }
 
+function yieldToBrowser() {
+  return globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+}
+
 export async function createCafeMap(scene) {
   const interior = groupAt(scene);
   interior.scale.x = room.widthScale;
   const { walls, neutralGlazing } = buildEnvelope(interior);
+  await yieldToBrowser();
   const wallDecor = buildWallDecor(walls);
+  await yieldToBrowser();
   const ceiling = buildCeiling(interior);
+  await yieldToBrowser();
   const furnishings = groupAt(interior);
-  const { speaker, menuBoard, shadows, displayLights, baristaStation, rearPrep } = buildCounter(furnishings, walls.back.full);
+  const { speaker, menuBoard, shadows, displayLights, baristaStation, rearPrep } = await buildCounter(furnishings, walls.back.full);
   interior.cafeCounterShadows = shadows;
+  await yieldToBrowser();
   const seats = buildCafeSeating(furnishings).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
   for (const side of ['left', 'right']) {
+    await yieldToBrowser();
     const { plants, posters } = wallDecor[side];
     shadeCafeWall(walls[side].sideWall, 'front', cafeRoomInterior, true, { plants, objects: [furnishings, ...posters] });
   }
   const { surfaces, vent } = walls.back.rearSpace;
   for (const { mesh, face, lateral } of surfaces) {
+    await yieldToBrowser();
     shadeCafeWall(mesh, face, cafeRearInterior, lateral, { objects: [rearPrep, vent] });
   }
   const { ready } = await prepareCafeStaticShadows(furnishings, ceiling.shadowCasters, walls, storefrontOpenings, {
     lights: displayLights, width: dessertDisplay.width, front: counterTop.front - dessertDisplay.z,
     back: -dessertDisplay.depth / 2 + .015
   });
-  // Keep the display lights and their targets attached while batching the static furniture meshes.
+  await yieldToBrowser();
+  // Keep the spotlights and the composited shelf wash outside the static mesh batch.
   interior.attach(displayLights);
   // Animation needs the equipment pivots and moving contents after the furniture bake.
   for (const station of [baristaStation.bakery, baristaStation.loadOven, baristaStation.fridge,
     baristaStation.iceMaker, baristaStation.grind, baristaStation.roastBeans]) interior.attach(station.model);
   batch(furnishings, [...seats, menuBoard]);
   for (const { full, cut } of Object.values(walls)) {
+    await yieldToBrowser();
     batch(full);
     batch(cut);
   }
+  interior.staticDraws = captureStaticDraws([furnishings, ...Object.values(walls).flatMap(({ full, cut }) => [full, cut])]);
   Object.assign(interior, await ready);
   return {
     root: interior,

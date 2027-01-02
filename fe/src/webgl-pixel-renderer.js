@@ -1,20 +1,20 @@
 import { createCupRefraction, shadeCupRefraction } from './cup-refraction.js';
 import * as THREE from './vendor/three.module.min.js';
-import { createRiverMirror } from './river-mirror.js';
+import { createRiverMirror, reflectHorizontalCamera } from './river-mirror.js';
 import { shadeRiverMaterial } from './river-shadows.js';
 import { streetSunlightShader } from './street-sunlight.js';
-import { createStreetReflection, shadeWetAsphalt } from './street-reflection.js';
+import { asphaltLevel, streetReflectionLayer, createStreetReflection, shadeWetAsphalt } from './street-reflection.js';
 import { createStreetLightEffects, streetLightEffectsShader } from './street-light-effects.js';
 import { createStreetGlassUniforms, shadeStreetGlass, updateStreetGlass } from './street-glass.js';
 import { avatarDisplayLightShader, avatarDisplayTint } from './props/display-light.js';
 import { createDisplaySpillPass } from './props/display-spill-pass.js';
 import { StaticDrawRanges } from './static-draw-ranges.js';
 import { roomFloorShadowShader } from './cafe-floor-shadow.js';
-import { cafeCounterShadowShader } from './counter-lighting.js';
+import { cafeCounterShadowShader, counterReflectLevel } from './counter-lighting.js';
 import { glassFootLighting, glassLampProfiles, glassLightLevels, glassReflectionShader, glassSunResponse } from './glass-lighting.js';
 import { tabletopShadowLimit, tabletopShadowShader } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
-import { counterFinishAlpha, counterReflectionShader, createCounterMirror } from './counter-mirror.js';
+import { counterFinishAlpha, counterReflectionLayer, counterReflectionShader, createCounterMirror } from './counter-mirror.js';
 import { cloudInk, inkStyle, propContourStyle, riverInkBand, streetInkBand } from './pixel-style.js';
 import { activeCafeLampMask, cafeContactShadowStrength, cafeLampLightShader, cafeLightVolume, createCafeLampTextures,
   defaultCafeLampAppearance, lampBounce, lampGain, lampHighlights, lampOcclusionShader, lightningBounce, roomExposure, trackLightColor, worldLampBounds } from './cafe-lighting.js';
@@ -549,6 +549,24 @@ const fragmentShader = `
   }
 `;
 
+function yieldForFramePreparation() {
+  return globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+}
+
+async function finishFramePreparation(gl, signal) {
+  if (signal.aborted || gl.isContextLost()) return;
+  const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!fence) return;
+  gl.flush();
+  try {
+    while (!signal.aborted && !gl.isContextLost() && gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+      await new Promise(resolve => setTimeout(resolve, 12));
+    }
+  } finally {
+    gl.deleteSync(fence);
+  }
+}
+
 export class WebGLPixelRenderer {
   static create(canvas) {
     const attributes = {
@@ -577,7 +595,15 @@ export class WebGLPixelRenderer {
     this.shadowMap.enabled = true;
     this.shadowMap.type = THREE.PCFShadowMap;
     this.shadowMap.autoUpdate = false;
+    this.pendingFrames = [];
+    this.preparedCoffeeModels = new WeakMap();
     context.disable(context.DITHER);
+    canvas.addEventListener('webglcontextlost', () => {
+      this.pendingFrames.length = 0;
+      this.preparedStreet = null;
+      this.tablePrograms?.clear();
+      this.preparedCoffeeModels = new WeakMap();
+    });
     canvas.addEventListener('webglcontextrestored', () => {
       this.renderer.setClearColor(0x000000, 0);
       context.disable(context.DITHER);
@@ -592,11 +618,9 @@ export class WebGLPixelRenderer {
     this.glassLights = { glassLight: { value: [0, 0] },
       glassProfiles: { value: glassLampProfiles(defaultCafeLampAppearance).map(profile => new THREE.Vector4(...profile)) } };
     this.selectionCenter = new THREE.Vector3();
+    this.sceneDrawRanges = new StaticDrawRanges();
     this.outlinedSlot = { value: 0 };
-    this.target = new THREE.WebGLRenderTarget(1, 1, {
-      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
-      stencilBuffer: false, colorSpace: THREE.LinearSRGBColorSpace, count: 3
-    });
+    this.target = sceneTarget(1, 1);
     this.cupRefraction = createCupRefraction(this.target);
     this.target.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
     this.target.depthTexture.magFilter = THREE.NearestFilter;
@@ -606,7 +630,6 @@ export class WebGLPixelRenderer {
     this.streetReflection = createStreetReflection();
     this.streetLightEffects = createStreetLightEffects(this.target.textures[2]);
     this.streetGlassUniforms = createStreetGlassUniforms();
-    this.streetDrawRanges = new StaticDrawRanges();
     this.displayGlows = [];
 
     const ink = inkStyle.color.map(channel => channel / 255);
@@ -724,9 +747,484 @@ export class WebGLPixelRenderer {
     this.output = new THREE.Scene();
     this.output.add(quad);
     this.screen = new THREE.Camera();
+    this.renderer.compile(this.output, this.screen);
+    this.displaySpillPass.compile(this.renderer, this.screen);
   }
 
   get shadowMap() { return this.renderer.shadowMap; }
+
+  canSubmitFrame() {
+    const { context, pendingFrames } = this;
+    while (pendingFrames.length) {
+      const oldest = pendingFrames[0];
+      if (context.clientWaitSync(oldest.fence, 0, 0) === context.TIMEOUT_EXPIRED) break;
+      pendingFrames.shift();
+      context.deleteSync(oldest.fence);
+    }
+    // Let a fast GPU pipeline frames, but stop adding work as soon as the
+    // oldest frame misses its budget. Input can still update the next view.
+    return pendingFrames.length < 3 &&
+      (!pendingFrames.length || performance.now() - pendingFrames[0].submitted < 1000 / 30);
+  }
+
+  markSubmittedFrame() {
+    const { context, pendingFrames } = this;
+    if (context.isContextLost()) return;
+    const fence = context.fenceSync(context.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) return;
+    pendingFrames.push({ fence, submitted: performance.now() });
+    context.flush();
+  }
+
+  async prepareOpeningFrame(scene, camera, street, signal) {
+    const { context } = this;
+    const completion = context.getExtension('KHR_parallel_shader_compile');
+    if (!completion || signal.aborted || context.isContextLost()) return;
+
+    const mirror = camera.clone();
+    mirror.layers.set(counterReflectionLayer);
+    reflectHorizontalCamera(camera, mirror, counterReflectLevel);
+    const warmTarget = sceneTarget(1, 1);
+    const mirrorTarget = new THREE.WebGLRenderTarget(1, 1, { stencilBuffer: false });
+    const passes = [
+      { view: camera, target: warmTarget, clipping: [] },
+      { view: mirror, target: mirrorTarget, clipping: [new THREE.Plane(new THREE.Vector3(0, 1, 0), -counterReflectLevel)] }
+    ];
+    if (street?.visible && street.streetOptics.wetness > 0) {
+      const wetView = camera.clone();
+      wetView.layers.set(streetReflectionLayer);
+      reflectHorizontalCamera(camera, wetView, asphaltLevel);
+      passes.push({ view: wetView, target: mirrorTarget, clipping: [new THREE.Plane(new THREE.Vector3(0, 1, 0), -asphaltLevel - .013)] });
+    }
+
+    scene.updateMatrixWorld();
+    try {
+      const programs = new Set(this.renderer.info.programs);
+      for (const { view, target, clipping } of passes) {
+        if (signal.aborted || context.isContextLost()) return;
+        this.linkViewPrograms(scene, view, target, clipping);
+        await yieldForFramePreparation();
+      }
+      for (const program of this.renderer.info.programs) programs.add(program);
+      await this.prepareProgramUniforms(programs, completion, signal);
+    } finally {
+      warmTarget.dispose();
+      mirrorTarget.dispose();
+    }
+  }
+
+  async prepareTableProp(scene, view, { prop, replacing }, signal) {
+    const { renderer, context } = this;
+    const { model, screenLight } = prop;
+    await yieldForFramePreparation();
+    if (signal.aborted || context.isContextLost() || !model.parent) return;
+
+    const completion = context.getExtension('KHR_parallel_shader_compile');
+    // A fast menu change can reuse a program from an unfinished preparation.
+    const programs = this.tablePrograms ??= new Set();
+    const modelVisibility = model.visible;
+    const replaceVisibility = replacing?.visible;
+    if (completion) {
+      const existing = renderer.info.programs.length;
+      model.visible = true;
+      if (replacing) replacing.visible = false;
+      try {
+        model.updateWorldMatrix(true, true);
+        this.linkViewPrograms(scene, view, this.target, [], model);
+        if (screenLight) {
+          // An equipped laptop adds a spotlight even at zero intensity.
+          this.linkViewPrograms(scene, view, this.target, []);
+        }
+      } finally {
+        if (replacing) replacing.visible = replaceVisibility;
+        model.visible = modelVisibility;
+      }
+      for (const entry of renderer.info.programs.slice(existing)) programs.add(entry);
+    }
+
+    const textures = new Set();
+    model.traverse(object => { if (object.isMesh && object.material.map) textures.add(object.material.map); });
+    for (const texture of textures) {
+      if (signal.aborted || context.isContextLost() || !model.parent) return;
+      renderer.initTexture(texture);
+      await yieldForFramePreparation();
+    }
+    if (completion && programs.size) await this.prepareProgramUniforms(programs, completion, signal);
+  }
+
+  async prepareCoffee(scene, camera, buildModels, signal, onProgress = () => {}) {
+    const { renderer, context } = this;
+    const cancelled = () => signal.aborted || context.isContextLost();
+    if (cancelled()) return;
+    const lights = [];
+    scene.traverseVisible(object => { if (object.isLight) lights.push(object); });
+    const layout = [
+      camera.layers.mask, renderer.shadowMap.enabled, renderer.shadowMap.type, scene.environment?.id, scene.fog?.constructor.name,
+      ...lights.map(light => [light.type, light.layers.mask, light.castShadow, Boolean(light.map)].join('/')).sort()
+    ].join(',');
+    const models = [];
+    const meshes = [];
+    for (const [index, build] of buildModels.entries()) {
+      await yieldForFramePreparation();
+      if (cancelled()) return;
+      const model = build();
+      onProgress(.2 * (index + 1) / buildModels.length);
+      if (this.preparedCoffeeModels.get(model)?.has(layout)) continue;
+      models.push(model);
+      model.traverse(object => {
+        if (!object.isMesh || !object.material.visible) return;
+        this.prepareMesh(object, false);
+        const mesh = new THREE.Mesh(object.geometry, object.material);
+        mesh.layers.mask = object.layers.mask;
+        mesh.frustumCulled = false;
+        mesh.receiveShadow = object.receiveShadow;
+        meshes.push(mesh);
+      });
+    }
+    if (!meshes.length) return;
+
+    const staging = new THREE.Scene();
+    staging.environment = scene.environment;
+    staging.fog = scene.fog;
+    for (const light of lights) {
+      const copy = light.clone(false);
+      if (light.shadow) copy.shadow = light.shadow;
+      staging.add(copy);
+    }
+
+    const view = camera.clone();
+    view.updateMatrixWorld();
+    const target = sceneTarget(8, 8);
+    const passes = [{ view, target, clipping: [] }];
+    const mirrorTarget = meshes.some(mesh => mesh.layers.isEnabled(counterReflectionLayer))
+      ? new THREE.WebGLRenderTarget(8, 8, { colorSpace: THREE.LinearSRGBColorSpace, stencilBuffer: false }) : null;
+    if (mirrorTarget) {
+      const reflected = view.clone();
+      reflected.layers.set(counterReflectionLayer);
+      reflectHorizontalCamera(view, reflected, counterReflectLevel);
+      passes.push({ view: reflected, target: mirrorTarget, clipping: [new THREE.Plane(new THREE.Vector3(0, 1, 0), -counterReflectLevel)] });
+    }
+
+    const completion = context.getExtension('KHR_parallel_shader_compile');
+    const programs = this.tablePrograms ??= new Set();
+    const batchSize = completion ? 4 : 1;
+    try {
+      for (const [passIndex, pass] of passes.entries()) {
+        const resources = new Set();
+        const visible = meshes.filter(mesh => {
+          if (!mesh.layers.test(pass.view.layers)) return false;
+          // Glass bodies and ice are shared by several drinks.
+          const key = `${mesh.geometry.id}/${mesh.material.id}/${mesh.receiveShadow}`;
+          if (resources.has(key)) return false;
+          resources.add(key);
+          return true;
+        });
+        if (completion && visible.length) {
+          const drawables = new THREE.Group().add(...visible);
+          const existing = renderer.info.programs.length;
+          this.withPreparationTarget(pass.target, pass.clipping, () => {
+            this.emptyFrame ??= new THREE.Scene();
+            renderer.render(this.emptyFrame, pass.view);
+            renderer.compile(drawables, pass.view, staging);
+          });
+          for (const program of renderer.info.programs.slice(existing)) programs.add(program);
+          await this.prepareProgramUniforms(programs, completion, signal);
+        }
+        for (let start = 0; start < visible.length; start += batchSize) {
+          await yieldForFramePreparation();
+          if (cancelled()) return;
+          const batch = visible.slice(start, start + batchSize);
+          const ranges = new Map();
+          staging.add(...batch);
+          try {
+            // A small draw uploads all attributes and maps and initializes the draw on the driver.
+            for (const mesh of batch) {
+              const { drawRange } = mesh.geometry;
+              if (drawRange.count <= 3) continue;
+              ranges.set(drawRange, drawRange.count);
+              drawRange.count = 3;
+            }
+            this.withPreparationTarget(pass.target, pass.clipping, () => renderer.render(staging, pass.view));
+          } finally {
+            for (const [range, count] of ranges) range.count = count;
+            staging.remove(...batch);
+          }
+          // Avoid queuing more warm-up draws behind a driver that is still
+          // preparing the previous batch for its first use.
+          await this.waitForFrame(signal);
+          if (cancelled()) return;
+          onProgress(.2 + .8 * (passIndex + Math.min(1, (start + batchSize) / visible.length)) / passes.length);
+        }
+      }
+      if (cancelled()) return;
+      for (const model of models) {
+        let layouts = this.preparedCoffeeModels.get(model);
+        if (!layouts) {
+          layouts = new Set();
+          this.preparedCoffeeModels.set(model, layouts);
+        }
+        layouts.add(layout);
+      }
+    } finally {
+      target.dispose();
+      mirrorTarget?.dispose();
+    }
+  }
+
+  linkViewPrograms(scene, view, target, clipping, root = scene, cull = root === scene) {
+    const { renderer } = this;
+    const frustum = cull ? new THREE.Frustum().setFromProjectionMatrix(
+      new THREE.Matrix4().multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse)
+    ) : null;
+    const meshes = new THREE.Group();
+    root.traverseVisible(object => {
+      if (!object.isMesh || !object.layers.test(view.layers) || !object.material.visible ||
+          object.material.userData.displaySpill || (frustum && object.frustumCulled && !frustum.intersectsObject(object))) return;
+      if (!object.material.isShaderMaterial) this.prepareMesh(object, false);
+      meshes.add(new THREE.Mesh(object.geometry, object.material).copy(object, false));
+    });
+    this.withPreparationTarget(target, clipping, () => {
+      this.emptyFrame ??= new THREE.Scene();
+      renderer.render(this.emptyFrame, view); // Establish the draw's clipping state before linking.
+      renderer.compile(meshes, view, scene);
+    });
+  }
+
+  withPreparationTarget(target, clipping, draw) {
+    const { renderer } = this;
+    const previous = renderer.getRenderTarget();
+    const previousClipping = renderer.clippingPlanes;
+    const shadowUpdate = renderer.shadowMap.needsUpdate;
+    try {
+      renderer.clippingPlanes = clipping;
+      renderer.shadowMap.needsUpdate = false;
+      renderer.setRenderTarget(target);
+      draw();
+    } finally {
+      renderer.setRenderTarget(previous);
+      renderer.clippingPlanes = previousClipping;
+      renderer.shadowMap.needsUpdate = shadowUpdate;
+    }
+  }
+
+  async prepareProgramUniforms(programs, completion, signal) {
+    const { context } = this;
+    while (programs.size && !signal.aborted && !context.isContextLost()) {
+      const start = performance.now();
+      let didWork = false;
+      for (const entry of programs) {
+        if (!entry.program || context.getProgramParameter(entry.program, completion.COMPLETION_STATUS_KHR)) {
+          programs.delete(entry);
+          if (!entry.program) continue;
+          // Three reads the link log and uniform locations together. Some drivers
+          // still do work here after reporting that the program is linked.
+          entry.getUniforms();
+          didWork = true;
+          if (performance.now() - start >= 8) break;
+        }
+      }
+      if (!programs.size) return;
+      if (didWork) await yieldForFramePreparation();
+      else await new Promise(resolve => setTimeout(resolve, 24));
+    }
+  }
+
+  prepareMesh(object, selected) {
+    const { material } = object;
+    const shadows = material.riverShadows ?? null;
+    const previous = this.surfaceMaterials.get(material);
+    if (previous?.shadows === shadows && previous.selected === selected) return;
+    writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength,
+      this.cafeLightingUniforms, this.glassLights, this.streetReflection.uniforms, this.streetGlassUniforms, this.cupRefraction);
+    this.surfaceMaterials.set(material, { shadows, selected });
+  }
+
+  prepareStreet(root) {
+    if (this.preparedStreet === root || this.context.isContextLost()) return;
+    this.preparedStreet = root;
+    root.traverse(object => {
+      if (!object.isMesh) return;
+      if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
+      if (!object.material.userData.displaySpill) this.prepareMesh(object, false);
+    });
+  }
+
+  waitForFrame(signal) {
+    return finishFramePreparation(this.context, signal);
+  }
+
+  getRiverMirror() {
+    if (!this.riverMirror) {
+      this.riverMirror = createRiverMirror();
+      this.riverMirror.resize(this.target.width, this.target.height);
+    }
+    return this.riverMirror;
+  }
+
+  async prepareMyRoom(scene, ortho, camera, cafe, room, water, signal, onProgress) {
+    const { context, renderer } = this;
+    const cancelled = () => signal.aborted || context.isContextLost();
+    if (cancelled()) return;
+    const { scene: river, body, level, fallback } = water.riverMirror;
+    const mirrored = camera.clone();
+    reflectHorizontalCamera(camera, mirrored, level);
+    const warmTarget = sceneTarget(16, 12);
+    const mirrorTarget = new THREE.WebGLRenderTarget(16, 12, { stencilBuffer: false });
+    const material = water.material;
+    const mirror = this.getRiverMirror();
+    const passes = [
+      { root: scene, view: ortho, target: warmTarget, clipping: [], show: [room], hide: [cafe, river] },
+      { root: scene, view: camera, target: warmTarget, clipping: [], show: [room, river], hide: [cafe, ...fallback] },
+      { root: river, view: mirrored, target: mirrorTarget, clipping: [new THREE.Plane(new THREE.Vector3(0, 1, 0), -level)],
+        show: [river], hide: [body, ...fallback] }
+    ];
+    const withPass = ({ root, view, target, clipping, show, hide }, draw) => {
+      const visibility = [...show, ...hide].map(object => [object, object.visible]);
+      try {
+        for (const object of show) object.visible = true;
+        for (const object of hide) object.visible = false;
+        if (view === camera) water.material = mirror.material;
+        draw(root, view, target, clipping);
+      } finally {
+        water.material = material;
+        for (const [object, visible] of visibility) object.visible = visible;
+      }
+    };
+    try {
+      // Upload large facade atlases separately from the first draw that needs them.
+      const textures = new Set();
+      room.traverse(object => {
+        if (!object.isMesh) return;
+        if (object.material.map) textures.add(object.material.map);
+        if (object.material.dayNight) textures.add(object.material.dayNight.map.value);
+      });
+      let uploadDeadline = 0;
+      for (const texture of textures) {
+        if (performance.now() >= uploadDeadline) {
+          await yieldForFramePreparation();
+          uploadDeadline = performance.now() + 6;
+        }
+        if (cancelled()) return;
+        renderer.initTexture(texture);
+      }
+      onProgress(.35);
+      const completion = context.getExtension('KHR_parallel_shader_compile');
+      if (completion) {
+        const existing = renderer.info.programs.length;
+        for (const pass of passes) {
+          await yieldForFramePreparation();
+          if (cancelled()) return;
+          withPass(pass, (root, view, target, clipping) => this.linkViewPrograms(root, view, target, clipping, root, false));
+        }
+        await this.prepareProgramUniforms(new Set(renderer.info.programs.slice(existing)), completion, signal);
+      }
+      for (const [index, pass] of passes.entries()) {
+        await yieldForFramePreparation();
+        if (cancelled()) return;
+        withPass(pass, (root, view, target, clipping) => this.drawPreparationFrame(root, view, target, clipping));
+        await this.waitForFrame(signal);
+        onProgress(.35 + .65 * (index + 1) / passes.length);
+      }
+    } finally {
+      warmTarget.dispose();
+      mirrorTarget.dispose();
+    }
+  }
+
+  async prepareInitialFrame(scene, camera, street, signal, onProgress) {
+    const { context, renderer } = this;
+    // Wait without blocking the main thread while the full-size frame finishes.
+    await this.waitForFrame(signal);
+    if (signal.aborted || context.isContextLost()) return;
+    const streetShadow = street.streetSunlight.uniforms.streetShadowDepth.value;
+    if (streetShadow.version > 0) renderer.initTexture(streetShadow);
+    const completion = context.getExtension('KHR_parallel_shader_compile');
+    const warmTarget = sceneTarget(32, 24);
+    const mirrorTarget = new THREE.WebGLRenderTarget(32, 24, {
+      colorSpace: THREE.LinearSRGBColorSpace, stencilBuffer: false
+    });
+    const counterClip = [new THREE.Plane(new THREE.Vector3(0, 1, 0), -counterReflectLevel)];
+    const asphaltClip = [new THREE.Plane(new THREE.Vector3(0, 1, 0), -asphaltLevel - .013)];
+    try {
+      // Prepare each lighting and clipping setup once, independent of the
+      // direction the visitor turns or the size of the viewport.
+      const counter = camera.clone();
+      counter.layers.set(counterReflectionLayer);
+      reflectHorizontalCamera(camera, counter, counterReflectLevel);
+      const passes = [
+        { view: camera, target: warmTarget, clipping: [], outdoors: false },
+        { view: counter, target: mirrorTarget, clipping: counterClip, outdoors: false },
+        { view: camera, target: warmTarget, clipping: [], outdoors: true }
+      ];
+      if (street.streetOptics.wetness > 0) {
+        const wetStreet = camera.clone();
+        wetStreet.layers.set(streetReflectionLayer);
+        reflectHorizontalCamera(camera, wetStreet, asphaltLevel);
+        passes.push({ view: wetStreet, target: mirrorTarget, clipping: asphaltClip, outdoors: true });
+      }
+      if (completion) {
+        const existing = this.renderer.info.programs.length;
+        for (const [index, { view, target, clipping, outdoors }] of passes.entries()) {
+          await yieldForFramePreparation();
+          if (signal.aborted || context.isContextLost()) return;
+          const streetVisible = street.visible;
+          try {
+            street.visible = outdoors;
+            this.linkViewPrograms(scene, view, target, clipping, scene, false);
+          } finally {
+            street.visible = streetVisible;
+          }
+          onProgress(.35 * (index + 1) / passes.length);
+        }
+        await this.prepareProgramUniforms(new Set(this.renderer.info.programs.slice(existing)), completion, signal);
+      }
+      if (signal.aborted || context.isContextLost()) return;
+      onProgress(.5);
+      for (const [index, { view, target, clipping, outdoors }] of passes.entries()) {
+        if (signal.aborted || context.isContextLost()) return;
+        const streetVisible = street.visible;
+        street.visible = outdoors;
+        try {
+          this.drawPreparationFrame(scene, view, target, clipping);
+        } finally {
+          street.visible = streetVisible;
+        }
+        onProgress(.5 + .45 * (index + 1) / passes.length);
+        if (index % 2 === 1) await this.waitForFrame(signal);
+        else await yieldForFramePreparation();
+      }
+      if (passes.length % 2) await this.waitForFrame(signal);
+    } finally {
+      warmTarget.dispose();
+      mirrorTarget.dispose();
+    }
+  }
+
+  drawPreparationFrame(scene, camera, target, clipping) {
+    const culled = [];
+    const counts = new Map();
+    try {
+      scene.traverseVisible(object => {
+        if (!object.isMesh || !camera.layers.test(object.layers) || !object.material.visible ||
+            object.material.userData.displaySpill) return;
+        if (!object.material.isShaderMaterial) this.prepareMesh(object, false);
+        if (object.frustumCulled) {
+          culled.push(object);
+          object.frustumCulled = false;
+        }
+        const { drawRange } = object.geometry;
+        if (drawRange.count > 3) {
+          counts.set(drawRange, drawRange.count);
+          // A single triangle initializes the same buffers and textures.
+          drawRange.count = 3;
+        }
+      });
+      this.withPreparationTarget(target, clipping, () => this.renderer.render(scene, camera));
+    } finally {
+      for (const mesh of culled) mesh.frustumCulled = true;
+      for (const [range, count] of counts) range.count = count;
+    }
+  }
 
   setSize(width, height) {
     const { canvas } = this.context;
@@ -823,53 +1321,17 @@ export class WebGLPixelRenderer {
     bounds.set(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight);
   }
 
-  prepareSurface(object, selected) {
-    const { material } = object;
-    const shadows = material.riverShadows ?? null;
-    const previous = this.surfaceMaterials.get(material);
-    if (previous?.shadows === shadows && previous.selected === selected) return;
-    writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeLightingUniforms, this.glassLights,
-      this.streetReflection.uniforms, this.streetGlassUniforms, this.cupRefraction);
-    this.surfaceMaterials.set(material, { shadows, selected });
-  }
-
-  async prepareTableProp(scene, camera, { prop, replacing }, signal) {
-    const { renderer, context } = this;
-    const { model } = prop;
-    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
-    const cancelled = () => signal?.aborted || context.isContextLost() || !model.parent;
-    await nextFrame();
-    if (cancelled()) return;
-
-    const textures = new Set();
-    model.traverse(object => {
-      if (!object.isMesh) return;
-      this.prepareSurface(object, false);
-      if (object.material.map) textures.add(object.material.map);
-    });
-    for (const texture of textures) {
-      if (cancelled()) return;
-      renderer.initTexture(texture);
-      await nextFrame();
-    }
-    if (cancelled()) return;
-
-    // Link the programs with the same framebuffer and lights as the equipped model.
-    const target = renderer.getRenderTarget();
-    const wasVisible = model.visible;
-    const replacedVisibility = replacing?.visible;
-    model.visible = true;
-    if (replacing) replacing.visible = false;
-    let prepared;
+  drawScene(scene, camera, staticDraws) {
+    const { renderer, sceneDrawRanges } = this;
+    camera.updateMatrixWorld();
     try {
-      renderer.setRenderTarget(this.target);
-      prepared = renderer.compileAsync(scene, camera);
+      // An off-camera object can still cast a shadow in the camera's view.
+      const keepShadowCasters = renderer.shadowMap.enabled && (renderer.shadowMap.autoUpdate || renderer.shadowMap.needsUpdate);
+      for (const draws of staticDraws) sceneDrawRanges.apply(draws, camera, { keepShadowCasters });
+      renderer.render(scene, camera);
     } finally {
-      renderer.setRenderTarget(target);
-      model.visible = wasVisible;
-      if (replacing) replacing.visible = replacedVisibility;
+      sceneDrawRanges.restore();
     }
-    await prepared;
   }
 
   render(scene, camera, outlined, modelOutline) {
@@ -917,6 +1379,7 @@ export class WebGLPixelRenderer {
     let cafeDisplayBounce;
     let cafeLampOcclusion;
     const refractiveMeshes = [];
+    const staticDraws = [];
     scene.traverseVisible(object => {
       if (first && object.riverMirror) water = object;
       if (first && object.streetSunlight) streetSunlight = object.streetSunlight;
@@ -926,6 +1389,7 @@ export class WebGLPixelRenderer {
       if (object.cafeCounterShadows) cafeCounterShadows = object.cafeCounterShadows;
       if (object.cafeDisplayBounce) cafeDisplayBounce = object.cafeDisplayBounce;
       if (object.cafeLampOcclusion) cafeLampOcclusion = object.cafeLampOcclusion;
+      if (object.staticDraws) staticDraws.push(object.staticDraws);
       if (!object.isMesh) return;
       const { material } = object;
       if (material.userData.displaySpill) this.displayGlows.push(object);
@@ -934,7 +1398,7 @@ export class WebGLPixelRenderer {
       if (material.userData.cupRefraction && material.visible && object.layers.test(camera.layers)) {
         refractiveMeshes.push(object);
       }
-      this.prepareSurface(object, object === outlined);
+      this.prepareMesh(object, object === outlined);
     });
     this.uniforms.hasClouds.value = hasClouds;
     this.uniforms.hasStreet.value = hasStreet;
@@ -958,6 +1422,8 @@ export class WebGLPixelRenderer {
       this.uniforms.cafeDisplayRearEmitter.value.copy(rear);
       this.uniforms.cafeDisplayOcclusion.value = texture;
     }
+    scene.updateMatrixWorld();
+    camera.updateMatrixWorld();
     this.uniforms.hasCounterMirror.value = false;
     if (cafeCounterShadows) {
       this.uniforms.cafeCounterShadow.value = cafeCounterShadows.texture;
@@ -968,7 +1434,7 @@ export class WebGLPixelRenderer {
         this.uniforms.counterMirrorProjection.value = this.counterMirror.projection;
         this.uniforms.counterMirrorTexel.value = this.counterMirror.texel;
       }
-      this.uniforms.hasCounterMirror.value = this.counterMirror.update(this.renderer, scene, camera);
+      this.uniforms.hasCounterMirror.value = this.counterMirror.update(this.renderer, scene, camera, staticDraws);
     }
     if (streetSunlight) {
       for (const [name, uniform] of Object.entries(streetSunlight.uniforms)) this.uniforms[name].value = uniform.value;
@@ -980,34 +1446,23 @@ export class WebGLPixelRenderer {
     this.streetLightEffects.update(streetOptics, camera);
     this.streetReflection.update(this.renderer, scene, camera, streetOptics);
     this.renderer.setRenderTarget(this.target);
-    if (refractiveMeshes.length) scene.updateMatrixWorld();
     this.cupRefraction.begin(camera, refractiveMeshes);
     try {
       if (water) {
-        if (!this.riverMirror) {
-          this.riverMirror = createRiverMirror();
-          this.riverMirror.resize(this.target.width, this.target.height);
-        }
+        const riverMirror = this.getRiverMirror();
         const fallback = water.riverMirror.fallback.filter(object => object.visible);
         const material = water.material;
         for (const object of fallback) object.visible = false;
         try {
-          this.riverMirror.update(this.renderer, camera, water);
-          water.material = this.riverMirror.material;
+          riverMirror.update(this.renderer, camera, water);
+          water.material = riverMirror.material;
           this.renderer.render(scene, camera);
         } finally {
           water.material = material;
           for (const object of fallback) object.visible = true;
         }
       } else {
-        try {
-          if (streetOptics) this.streetDrawRanges.apply(streetOptics.staticDraws, camera, {
-            keepShadowCasters: this.shadowMap.needsUpdate
-          });
-          this.renderer.render(scene, camera);
-        } finally {
-          this.streetDrawRanges.restore();
-        }
+        this.drawScene(scene, camera, staticDraws);
       }
     } finally {
       this.cupRefraction.end();

@@ -821,6 +821,9 @@ const visit = attachVisit({
     persist();
     refreshProfile();
   },
+  onCoffeeChoice(choice) {
+    scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
+  },
   async onOrder(choice) {
     await saveProfile({ order: choice });
     session.orderPlacedAt = Date.now();
@@ -1488,6 +1491,8 @@ if (guestError) {
   activateGuest();
   refreshProfile();
   updateRoomControls();
+  await scene.prepareInitialView(progress => entryLoading.update(83 + Math.floor(16 * progress), '주변을 둘러볼 준비를 하고 있어요'));
+  if (scene.renderer.context?.isContextLost?.()) throw new Error('Rendering context lost during entry');
   await entryLoading.finish('카페가 준비됐어요');
   await entryLoading.showStage(stage);
   if (connectionToastPending) {

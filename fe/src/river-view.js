@@ -1226,6 +1226,7 @@ function makeRiver(parent, view, { shore, bridge, windows }, landmarks) {
   let skyGlintAmount = 0;
   let daytimeGlint = false;
   return {
+    surface: waterMesh,
     setLook(look, lit, nightBlend, veil, bridgeLevel, windowLevel) {
       depthMaterial.color.copy(deepColors[1]).lerp(deepColors[0], nightBlend).multiplyScalar(1 - veil * .25);
       shoreTint.copy(shoreNight).lerp(shoreDay, look.interiorDaylight).multiplyScalar(1 - veil * .17);
@@ -1370,6 +1371,11 @@ export function createRiverView(parent, eye, window, skySeed, cloudField, balcon
   let sunlight = 1;
   root.visible = false;
   return {
+    surface: river.surface,
+    prepareShadows() {
+      shadows.setVisible(true);
+      shadows.setVisible(root.visible);
+    },
     setVisible(value) {
       root.visible = value;
       shadows.setVisible(value);
