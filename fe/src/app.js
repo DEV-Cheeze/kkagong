@@ -40,6 +40,8 @@ import { entryLoading } from './entry-loading.js';
 
 initializeLanguage();
 const socialResult = readSocialResult();
+const sceneModule = import('./scene.js');
+sceneModule.catch(() => {}); // A guest connection error can end entry before the module is used.
 let guest;
 let preview = false;
 let guestError;
@@ -396,6 +398,7 @@ attachProfileNotebook({
     tasks.close();
     notices.close();
     bulletin.close();
+    clearSeatChoice();
     scene?.clearKeys();
   }
 });
@@ -405,7 +408,7 @@ presence = attachCafePresence({
   getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
   getCoffee: () => session.seated && session.order ? coffeeSample() : null,
   getTableProp(seatId) {
-    if (!scene?.seated || inMyRoom() || scene.selection.id !== seatId) return undefined;
+    if (inMyRoom() || !session.seated || !scene?.seated || scene.selection.id !== seatId) return null;
     return scene.tablePropBlocked ? 'NONE' : sharedTableProp(scene.tableProp, scene.tablePropColor);
   },
   onCheerNote: cheerNotes.receive,
@@ -825,7 +828,9 @@ const visit = attachVisit({
     scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
   },
   async onOrder(choice) {
+    const preparation = scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
     await saveProfile({ order: choice });
+    await preparation;
     session.orderPlacedAt = Date.now();
     persist();
     refreshProfile();
@@ -967,7 +972,7 @@ function updateSpaceLightingControls() {
 
 function chooseSeat(seat) {
   if (!seat) return clearSeatChoice();
-  if (!canSelectSeat(seat) || document.querySelector('dialog[open]')) return;
+  if (!canSelectSeat(seat) || document.querySelector('dialog:modal')) return;
   scene.previewSeat(seat);
   updateRoomControls();
 }
@@ -1108,7 +1113,7 @@ function updateNameplateDetails() {
 }
 
 function canOpenCoffeeMenu() {
-  return session.nickname && !reports.isPicking() && !document.querySelector('dialog[open]');
+  return session.nickname && !reports.isPicking() && !document.querySelector('dialog:modal');
 }
 
 function showMenuBoard(point) {
@@ -1230,7 +1235,7 @@ function showVisitorMarkers(markers, hovered) {
 function selectGuest(id, trigger = canvas) {
   const member = guests.get(id);
   if (reports.isPicking()) reports.select(id);
-  else if (member && !document.querySelector('dialog[open]')) {
+  else if (member && !document.querySelector('dialog:modal')) {
     clearSeatChoice();
     closeSettingsPanels();
     scene.clearKeys();
@@ -1240,7 +1245,7 @@ function selectGuest(id, trigger = canvas) {
 
 function openGuest(id, trigger = canvas) {
   const guest = guests.get(id);
-  if (!guest || document.querySelector('dialog[open]')) return;
+  if (!guest || document.querySelector('dialog:modal')) return;
   clearSeatChoice();
   closeSettingsPanels();
   tasks.close();
@@ -1323,8 +1328,10 @@ note.addEventListener('input', () => {
 });
 
 document.addEventListener('keydown', event => {
-  if (!scene || document.querySelector('dialog[open]') || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+  if (!scene || stage.inert || document.querySelector('dialog:modal') || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
   if (event.key === 'Escape') {
+    if (document.querySelector('.timer-chime-popover:popover-open')) return;
+    if (cafeLightMap.close()) return;
     if (reports.cancelPicking()) return;
     if (guestActions.close(true)) return;
     if (clearSeatChoice(true)) return;
@@ -1440,7 +1447,7 @@ if (guestError) {
   stage.classList.add('fallback');
 } else try {
   entryLoading.update(15, '카페를 준비하고 있어요');
-  const { createScene } = await import('./scene.js');
+  const { createScene } = await sceneModule;
   entryLoading.update(30, '카페 공간을 만드는 중이에요');
   scene = await createScene({
     canvas, viewport,

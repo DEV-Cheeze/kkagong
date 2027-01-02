@@ -179,6 +179,7 @@
   max-width: 100%; margin: 0; padding: 3px 6px; background: #3e2e25;
   color: #fff1d7; font-size: .75rem; text-align: center; overflow-wrap: anywhere;
 }
+.cheer-welcome-icon { width: 26px; }
 .cheer-choice .cheer-welcome-icon { translate: 0 2px; }
 
 .cheer-sent-heart {
@@ -241,4 +242,9 @@
   0% { opacity: 0; scale: .55; }
   68% { opacity: 1; scale: 1.12; }
   100% { opacity: 1; scale: 1; }
+}
+
+@media (max-width: 480px) {
+  .cheer-preview .cheer-message-icon { width: 32px; }
+  .cheer-preview .cheer-welcome-icon { width: 26px; }
 }

@@ -44,7 +44,6 @@ function buildChamber(oven, rack) {
   const litMetals = [[enamel, '#d89753', .21], [vent, '#d9a36a', .17], [rack, '#ffe0b3', .26]];
   for (const [material, color] of litMetals) {
     material.userData.independentExposure = 'outlined';
-    material.userData.fixtureExposure = true;
     material.emissive.set(color);
   }
   box(oven, enamel, 0, .068, .040, .91, .056, .626);
@@ -90,7 +89,7 @@ function buildChamber(oven, rack) {
 
 function buildOvenLights(oven) {
   const covers = [];
-  const bulbs = new THREE.MeshBasicMaterial({ color: '#fff1c7', toneMapped: false, userData: { independentExposure: true, fixtureExposure: true } });
+  const bulbs = new THREE.MeshBasicMaterial({ color: '#fff1c7', toneMapped: false, userData: { independentExposure: true } });
   const glowMap = radialGlow(80, [255, 225, 173], [255, 163, 83], 1.65);
   glowMap.magFilter = glowMap.minFilter = THREE.LinearFilter;
   glowMap.userData.linearPixels = true;
@@ -100,7 +99,7 @@ function buildOvenLights(oven) {
   const insideLights = [-.325, .325].map(x => {
     covers.push(box(oven, bulbs, x, .662, -.093, .065, .030, .056, false));
     const glow = plane(oven, halo, x, .648, -.052, .28, .24);
-
+    compositeDisplaySpill(glow);
     glows.push(glow);
     const spot = new THREE.SpotLight(lampColor, 0, .73, .58, .78, 2);
     spot.name = 'oven-interior-light';
@@ -110,15 +109,11 @@ function buildOvenLights(oven) {
     return spot;
   });
   const glassGlow = plane(oven, halo, 0, .525, faceZ - .041, .82, .29);
-
+  compositeDisplaySpill(glassGlow);
   glows.push(glassGlow);
   const floor = horizontalPlane(oven, spill, 0, -.124, .758, 1.28, .95);
   floor.name = 'oven-floor-glow';
-  for (const glow of [...glows, floor]) {
-    glow.material.userData.fixtureGlow = true;
-    compositeDisplaySpill(glow);
-  }
-
+  compositeDisplaySpill(floor);
   const outward = new THREE.SpotLight(lampColor, 0, 1.17, .66, .82, 2);
   outward.name = 'oven-spill-light';
   outward.position.set(0, .45, faceZ + .026);
@@ -149,7 +144,6 @@ function buildTray(oven, rack) {
     const regular = mesh.material.clone();
     const lit = regular.clone();
     lit.userData.independentExposure = 'outlined';
-    lit.userData.fixtureExposure = true;
     lit.emissive.set('#cf8844');
     mesh.material = regular;
     bread.push({ roll, mesh, regular, lit });
@@ -192,7 +186,7 @@ export function buildCafeOven(parent, x, y, z) {
   roundedBlock(model, steel, 0, .824, .326, ovenWidth, .166, .082, .019);
   roundedBlock(model, trim, 0, .827, .370, .967, .108, .014, .018);
   const standby = bakeDisplay(false), active = bakeDisplay(true);
-  const screen = new THREE.MeshBasicMaterial({ map: standby, toneMapped: false, userData: { independentExposure: true, fixtureExposure: true } });
+  const screen = new THREE.MeshBasicMaterial({ map: standby, toneMapped: false, userData: { independentExposure: true } });
   plane(model, screen, 0, .829, .380, .294, .092);
   box(model, trim, 0, .031, .334, 1.034, .047, .061);
   frame(model, trim, .389, .336, 1.016, .685, .043, [.854, .592, .049], .023);
