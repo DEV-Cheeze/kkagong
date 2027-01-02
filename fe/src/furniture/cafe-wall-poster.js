@@ -94,8 +94,9 @@ export function buildCafeWallPoster(parent, index, angle) {
   paper.name = ['matcha-latte-poster', 'bakery-poster', 'advertising-poster'][index];
   const w = paperWidths[index];
   const h = w * height / width;
-  box(paper, '#b5a797', 0, 0, .005, w, h, .009, false);
+  box(paper, '#b5a797', 0, 0, .005, w, h, .009, false).castShadow = true;
   const texture = canvasTexture(width, height, designs[index]);
-  plane(paper, mapped(texture), 0, 0, .011, w, h);
+  const print = plane(paper, mapped(texture), 0, 0, .011, w, h);
+  print.receiveShadow = true;
   for (const x of [-1, 1]) box(paper, '#bca27c', x * (w / 2 - .045), h / 2 - .025, .018, .056, .021, .009, false);
 }

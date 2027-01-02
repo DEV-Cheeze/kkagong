@@ -18,9 +18,9 @@ function randomFrom(seed) {
   };
 }
 
-function canvasTexture(width, height, draw) {
+function canvasTexture(width, height, draw, contextOptions) {
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', contextOptions);
   ctx.imageSmoothingEnabled = false;
   draw(ctx);
   const texture = new THREE.CanvasTexture(canvas);
