@@ -10,7 +10,6 @@ const cubeLayout = [
 // Coordinates match the tumbler sprite and its slightly tapered inner walls.
 const coffeeTop = 19;
 const coffeeBottom = 164;
-const coffeeLevel = percent => coffeeBottom - (coffeeBottom - coffeeTop) * (percent / 100) ** .86;
 const innerLeft = y => 5 + y * 7 / coffeeBottom;
 const innerRight = y => 103 - y * 7 / coffeeBottom;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -85,10 +84,10 @@ function makeCoffeeTexture(width, height) {
   return texture.canvas;
 }
 
-function cubePositions(level, time, rise, motion, rattle) {
+function cubePositions(level, time, rise, motion, rattle, iceFraction) {
   const left = innerLeft(level);
   const span = innerRight(level) - left;
-  return cubeLayout.map(cube => {
+  return cubeLayout.slice(0, Math.ceil(cubeLayout.length * iceFraction)).map(cube => {
     const swaying = Math.sin(time * (cube.depth > .1 ? 3.1 : 4.3) + cube.phase) * motion;
     const drift = Math.sin(time * 2.7 - cube.phase);
     const knock = rattle * Math.cos(cube.phase);
@@ -192,9 +191,10 @@ function drawFrontReflections(context, profile, time) {
   }
 }
 
-export function createEntryCoffeeArt(canvas, iceImage) {
+export function createEntryCoffeeArt(canvas, iceImage, { linearFill = false } = {}) {
   const { width, height } = canvas;
   const context = canvas.getContext('2d');
+  const coffeeLevel = percent => coffeeBottom - (coffeeBottom - coffeeTop) * (percent / 100) ** (linearFill ? 1 : .86);
   if (!context) return percent => coffeeLevel(percent) / height;
 
   const texture = makeCoffeeTexture(width, height);
@@ -202,12 +202,12 @@ export function createEntryCoffeeArt(canvas, iceImage) {
   const cavity = new Path2D('M5 11 L15 5 H93 L103 11 L96 157 L92 164 H16 L12 157 Z');
   context.imageSmoothingEnabled = false;
 
-  return (percent, time, rise = 0, settling) => {
+  return (percent, time, rise = 0, settling, iceFraction = 1) => {
     const level = coffeeLevel(percent);
     const motion = (1 - (settling ?? 0)) ** 2;
     const rattle = motion * Math.sin((settling ?? 0) * Math.PI * 5);
-    const cubes = cubePositions(level, time, rise, motion, rattle);
-    const profile = percent > .5 ? waterProfile(level, time, rise, cubes, motion, rattle) : null;
+    const cubes = cubePositions(level, time, rise, motion, rattle, iceFraction);
+    const profile = percent > (linearFill ? 0 : .5) ? waterProfile(level, time, rise, cubes, motion, rattle) : null;
 
     context.clearRect(0, 0, width, height);
     context.save();

@@ -64,6 +64,7 @@ function coffeeOrder(choice) {
 }
 
 function cupArea(seat, choice, placement) {
+  if (choice === null) return null;
   const { x, z, scale } = drinkPlacement(seat, placement);
   const order = coffeeOrder(choice);
   const temperature = coffeeDetails(order)?.temperature;
@@ -134,8 +135,8 @@ export function createTableDrink(parent, cups = createTableDrinkPool()) {
       return cup && coffeeOrder(kind) === order ? cup.model : cups.prepare(order);
     },
     update(seat, choice, seated, placement) {
-      root.visible = seated;
-      if (!seated) return;
+      root.visible = seated && choice !== null;
+      if (!root.visible) return;
       const order = coffeeOrder(choice);
       if (choice !== kind) {
         clearCup();
@@ -212,8 +213,8 @@ export function createTableSetting(parent, cups) {
       const layout = laptopLayout(seat);
       const area = tabletopPropArea(layout.laptop, seat.tabletop.y, tabletopProps[prop].footprint);
       const ownCup = cupArea(seat, choice, layout.drink);
-      if (overlapsCup(area, ownCup)) return false;
-      if (obstacles.some(box => overlapsTabletopBox(area, box) || overlapsCupBox(ownCup, box))) return false;
+      if (ownCup && overlapsCup(area, ownCup)) return false;
+      if (obstacles.some(box => overlapsTabletopBox(area, box) || (ownCup && overlapsCupBox(ownCup, box)))) return false;
 
       const occupiedSeats = new Set([seat.id]);
       for (const visitor of visitors) {
@@ -222,10 +223,11 @@ export function createTableSetting(parent, cups) {
         occupiedSeats.add(other.id);
         const otherLayout = Object.hasOwn(tabletopProps, visitor.prop) ? laptopLayout(other) : null;
         const cup = cupArea(other, visitor.drink, otherLayout?.drink);
-        if (overlapsCup(area, cup) || Math.hypot(ownCup.x - cup.x, ownCup.z - cup.z) <= ownCup.radius + cup.radius) return false;
+        const cupsOverlap = ownCup && cup && Math.hypot(ownCup.x - cup.x, ownCup.z - cup.z) <= ownCup.radius + cup.radius;
+        if (cupsOverlap || (cup && overlapsCup(area, cup))) return false;
         if (otherLayout) {
           const otherArea = tabletopPropArea(otherLayout.laptop, other.tabletop.y, tabletopProps[visitor.prop].footprint);
-          if (overlapsTabletopAreas(area, otherArea) || overlapsCup(otherArea, ownCup)) return false;
+          if (overlapsTabletopAreas(area, otherArea) || (ownCup && overlapsCup(otherArea, ownCup))) return false;
         }
       }
       return true;

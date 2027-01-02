@@ -6,6 +6,7 @@ import { createSpeechTyper } from './speech-text.js';
 const sentDate = localizedDate({ dateStyle: 'medium', timeStyle: 'short' });
 const arrivalDuration = 2500;
 const confirmationDuration = 3400;
+export const cheerSendCooldownMs = 30_000;
 
 function attachCheerConfirmation(announce) {
   const get = id => document.getElementById(id);
@@ -127,7 +128,7 @@ function loadInbox(key) {
   return null;
 }
 
-export function attachCheerNotes({ accountId, nickname, onStack, onSend, announce, beforeRead, fallbackFocus }) {
+export function attachCheerNotes({ accountId, nickname, onStack, onSend, onCooldownChange, announce, beforeRead, fallbackFocus }) {
   const get = id => document.getElementById(id);
   const reader = get('cheer-reader');
   const letter = get('cheer-letter');
@@ -146,6 +147,30 @@ export function attachCheerNotes({ accountId, nickname, onStack, onSend, announc
   let readNote;
   let previewedNote;
   let arrivalTimeout;
+  let sending = false;
+  let sendCooldown;
+
+  function cooldownKey() {
+    const id = accountId();
+    return id == null ? null : `kkagong-cheer-send-until-v1/${id}`;
+  }
+
+  function cooldownUntil() {
+    const storageKey = cooldownKey();
+    const local = sendCooldown?.key === storageKey ? sendCooldown.until : 0;
+    if (!storageKey) return local;
+    try {
+      const stored = Number(localStorage.getItem(storageKey));
+      return Number.isFinite(stored) ? Math.max(local, stored) : local;
+    } catch { return local; }
+  }
+
+  function startCooldown(storageKey) {
+    const until = Date.now() + cheerSendCooldownMs;
+    sendCooldown = { key: storageKey, until };
+    if (!storageKey) return;
+    try { localStorage.setItem(storageKey, String(until)); } catch { /* Keep the cooldown in this tab. */ }
+  }
 
   function previewNext() {
     const note = inbox.notes[0];
@@ -244,6 +269,7 @@ export function attachCheerNotes({ accountId, nickname, onStack, onSend, announc
     if (readNote) renderLetter(readNote);
   });
   window.addEventListener('storage', event => {
+    if (event.key === cooldownKey()) onCooldownChange?.();
     if (event.key !== key || key == null) return;
     const saved = loadInbox(key);
     if (saved) { inbox = saved; renderInbox(); }
@@ -251,10 +277,24 @@ export function attachCheerNotes({ accountId, nickname, onStack, onSend, announc
   refresh();
 
   return {
-    refresh, openInbox,
+    refresh, openInbox, cooldownUntil,
     async send({ id, nickname: recipient }, messageId) {
-      await onSend(id, messageId, 'sticky');
+      if (sending) throw new Error('쪽지를 보내고 있어요.');
+      if (cooldownUntil() > Date.now()) return false;
+      const storageKey = cooldownKey();
+      sending = true;
+      try {
+        await onSend(id, messageId, 'sticky');
+      } catch (error) {
+        if (error.status !== 429) throw error;
+        if (cooldownUntil() <= Date.now()) startCooldown(storageKey);
+        return false;
+      } finally {
+        sending = false;
+      }
+      startCooldown(storageKey);
       showConfirmation('{name}님에게 마음을 전했어요.', recipient);
+      return true;
     },
     receive(note) {
       refresh();

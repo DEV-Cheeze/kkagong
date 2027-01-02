@@ -589,12 +589,6 @@
           </section>
         </div>
       </div>
-      <div class="cheer-inbox-anchor" id="cheer-inbox-anchor" hidden>
-        <button type="button" class="pixel-button icon-button" id="cheer-inbox-toggle" aria-label="받은 응원 쪽지" aria-haspopup="dialog" aria-controls="cheer-reader">
-          <img src="./assets/cheer/message-cheer.png" alt="" width="22" height="22">
-          <span class="notice-badge" aria-hidden="true">!</span>
-        </button>
-      </div>
       <div class="notice-anchor" id="notice-anchor">
         <button type="button" class="pixel-button icon-button inbox-toggle" id="notice-toggle" aria-label="알림 보관함" data-tooltip="알림 보관함" aria-expanded="false" aria-controls="notice-inbox">
           <svg class="icon pixel-glyph" aria-hidden="true"><use href="#notice-bell-glyph"/></svg>
@@ -860,11 +854,39 @@
         </button>
         <button type="button" class="guest-action" id="guest-action-cheer" aria-label="응원" data-tooltip="응원" data-tooltip-placement="above" aria-expanded="false" aria-controls="cheer-messages">
           <img class="guest-action-icon" src="./assets/cheer/action-clover.png" width="24" height="24" alt="" loading="lazy" draggable="false">
+          <span class="cheer-cooldown" id="cheer-cooldown" aria-hidden="true" hidden></span>
         </button>
       </div>
       <div class="cheer-choices" id="cheer-messages" role="group" aria-label="응원 문구" inert></div>
       <p class="guest-action-status" id="guest-action-status" role="status" hidden></p>
       <img class="cheer-sent-heart" src="./assets/cheer/message-cheer.png" alt="" width="24" height="24" draggable="false">
+    </div>
+    <div class="coffee-preparation" id="coffee-preparation" role="group" aria-label="주문 영수증" inert>
+      <div class="coffee-preparation-heading">
+        <strong>까공</strong>
+        <span>주문 영수증</span>
+      </div>
+      <div class="coffee-preparation-line coffee-preparation-item">
+        <span id="coffee-preparation-drink"></span><span>×1</span>
+      </div>
+      <div class="coffee-preparation-work">
+        <div class="coffee-preparation-glass" aria-hidden="true">
+          <canvas width="108" height="176"></canvas>
+          <img src="./assets/entry-loading/tumbler.png" alt="" width="108" height="176">
+          <img class="coffee-preparation-ice" src="./assets/entry-loading/coffee-ice.png" alt="" hidden>
+        </div>
+        <div class="coffee-preparation-stamp" id="coffee-preparation-stamp" aria-hidden="true" hidden>
+          <span class="coffee-preparation-stamp-ring"></span>
+          <svg class="icon pixel-glyph" aria-hidden="true"><use href="#task-check-glyph"/></svg>
+          <span>주문 완료</span>
+        </div>
+      </div>
+      <p class="coffee-preparation-status" role="status">커피를 만들고 있으니 잠시만 기다려주세요.</p>
+      <div class="coffee-preparation-line coffee-preparation-total">
+        <span>이번 세션 주문 내역</span><strong id="coffee-preparation-count"></strong>
+      </div>
+      <ul class="coffee-preparation-history" id="coffee-preparation-history" aria-label="이번 세션 주문 내역"></ul>
+      <button class="coffee-preparation-dismiss" type="button" aria-label="영수증 닫기"><span aria-hidden="true">×</span></button>
     </div>
     <div id="barista-speech" class="barista-speech" aria-hidden="true" hidden>
       <img class="barista-speech-portrait" src="./assets/sweetsants-barista-portrait.png" alt="" width="34" height="27">

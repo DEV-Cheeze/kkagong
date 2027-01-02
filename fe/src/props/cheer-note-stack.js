@@ -1,7 +1,6 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { addMesh, canvasTexture, groupAt, randomFrom } from '../scene-mesh.js';
 import { overlapsCup, overlapsTabletopAreas, tabletopPropArea } from './tabletop-collision.js';
-import { tabletopSeatAnchorZ } from './laptop-layout.js';
 
 const size = .19;
 const thickness = .002;
@@ -10,6 +9,7 @@ const footprint = { halfWidth: .101, front: .101, back: .101, height: .056 };
 const corners = [-1, 1];
 const turns = [0, -Math.PI / 8, Math.PI / 8, Math.PI / 4];
 const noteScales = [1, .84, .70, .60, .54];
+const nearbyScore = .045;
 let lastSeat;
 const candidatesByScale = new Map();
 
@@ -37,10 +37,9 @@ function noteCandidates(seat, scale) {
   const yaw = seat.heading + Math.PI;
   const cos = Math.cos(yaw);
   const sin = Math.sin(yaw);
-  const anchorZ = tabletopSeatAnchorZ(seat);
   const shortRadius = Math.min(halfWidth, halfDepth - halfStraight);
-  const preferredSide = -Math.min(.46, shortRadius * .71);
-  const preferredNear = shortRadius * .72;
+  const preferredSide = Math.min(.28, shortRadius * .71);
+  const preferredForward = (seat.x - top.x) * sin + (seat.z - top.z) * cos - shortRadius * .65;
   const step = (scale <= .6 ? .024 : .028) * scale;
   const columns = Math.floor((halfWidth - footprint.halfWidth * scale) / step);
   const rows = Math.floor((halfDepth - footprint.front * scale) / step);
@@ -49,16 +48,19 @@ function noteCandidates(seat, scale) {
     for (let row = -rows; row <= rows; row++) {
       const x = top.x + column * step;
       const z = top.z + row * step;
-      const side = (x - top.x) * cos - (z - anchorZ) * sin;
-      const near = (x - top.x) * sin + (z - anchorZ) * cos;
-      const distance = (side - preferredSide) ** 2 + (near - preferredNear) ** 2 * 1.5;
-      const nearLeft = side <= preferredSide * .5 && near >= preferredNear * .32;
+      const dx = x - seat.x;
+      const dz = z - seat.z;
+      const side = dx * cos - dz * sin;
+      const forward = -dx * sin - dz * cos;
+      // Keep the note in the seated view, with a slight preference for the left.
+      const distance = (Math.abs(side) - preferredSide) ** 2 * 4 + (forward - preferredForward) ** 2 * 1.5;
+      const sidePenalty = side > 0 ? .018 : 0;
       for (const turn of turns) {
         const spot = { x, z, yaw: yaw + turn, scale };
         const area = tabletopPropArea(spot, top.y, footprint);
         if (!fitsTable(area, top, halfWidth, halfDepth, halfStraight)) continue;
-        const score = distance + Math.abs(turn) * .013;
-        candidates.push({ spot, area, score, nearLeft });
+        const score = distance + sidePenalty + Math.abs(turn) * .013;
+        candidates.push({ spot, area, score });
       }
     }
   }
@@ -74,15 +76,18 @@ export function findCheerNoteSpot(seat, occupied) {
   let fallback;
   for (const scale of noteScales) {
     if (!candidatesByScale.has(scale)) candidatesByScale.set(scale, noteCandidates(seat, scale));
-    for (const { spot, area, nearLeft } of candidatesByScale.get(scale)) {
-      if (!nearLeft && fallback) continue;
+    for (const candidate of candidatesByScale.get(scale)) {
+      const { spot, area, score } = candidate;
+      if (fallback && score >= fallback.score) break;
       if (occupied.some(({ cup, prop }) => (cup && overlapsCup(area, cup))
         || (prop && overlapsTabletopAreas(area, prop)))) continue;
-      if (nearLeft) return spot;
-      fallback = spot;
+      // Try a smaller note before settling on a spot farther from the seat.
+      if (score <= nearbyScore) return spot;
+      fallback = candidate;
+      break;
     }
   }
-  return fallback;
+  return fallback?.spot;
 }
 
 const paperPixels = 32;

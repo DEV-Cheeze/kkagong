@@ -1,16 +1,20 @@
 import { cheerMessages } from './cheer-note-design.js';
-import { createCheerMessageIcon } from './cheer-notes.js';
+import { cheerSendCooldownMs, createCheerMessageIcon } from './cheer-notes.js';
 import { setAttribute, setText } from './localization.js';
 
-export function attachGuestActions({ viewport, fallbackFocus, onSelection, onProfile, onCheer,
+export function attachGuestActions({ viewport, fallbackFocus, onSelection, onProfile, onCheer, getCooldownUntil,
   showsTask = () => false }) {
   const byId = id => document.getElementById(id);
   const menu = byId('guest-actions');
   const profile = byId('guest-action-profile');
   const cheer = byId('guest-action-cheer');
+  const cooldown = byId('cheer-cooldown');
   const choices = byId('cheer-messages');
   const status = byId('guest-action-status');
-  const pending = new Set();
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let pending = false;
+  let cooldownAnimation;
+  let cooldownTimer;
   let markers = [];
   let selection;
   let sentBubble;
@@ -115,10 +119,25 @@ export function attachGuestActions({ viewport, fallbackFocus, onSelection, onPro
     }
   }
 
-  function updatePending() {
-    const busy = pending.has(selection?.id);
-    for (const button of choices.children) button.disabled = busy;
-    choices.setAttribute('aria-busy', String(busy));
+  function updateCooldown() {
+    clearTimeout(cooldownTimer);
+    cooldownAnimation?.cancel();
+    const remaining = Math.max(0, getCooldownUntil() - Date.now());
+    const cooling = remaining > 0;
+    const unavailable = pending || cooling;
+    cooldown.hidden = !cooling;
+    if (cooling) {
+      cooldownAnimation = cooldown.animate([
+        { '--cheer-cooldown-angle': '0deg' }, { '--cheer-cooldown-angle': '360deg' }
+      ], { duration: cheerSendCooldownMs, easing: reducedMotion.matches ? 'steps(30, end)' : 'linear', fill: 'both' });
+      cooldownAnimation.currentTime = Math.max(0, cheerSendCooldownMs - remaining);
+      cooldownTimer = setTimeout(updateCooldown, remaining);
+      if (selection && !pending && !choices.inert) showChoices(false, false);
+    }
+    cheer.setAttribute('aria-disabled', String(unavailable));
+    for (const button of choices.children) button.disabled = unavailable;
+    choices.setAttribute('aria-busy', String(pending));
+    return unavailable;
   }
 
   function showChoices(open, focus) {
@@ -149,23 +168,26 @@ export function attachGuestActions({ viewport, fallbackFocus, onSelection, onPro
     button.append(createCheerMessageIcon(id));
     button.addEventListener('click', async () => {
       const target = selection;
-      if (!target || pending.has(target.id)) return;
+      if (!target || updateCooldown()) return;
       const focused = document.activeElement === button;
       let retry = false;
-      pending.add(target.id);
-      updatePending();
+      pending = true;
+      updateCooldown();
       showStatus('쪽지를 보내고 있어요.');
       try {
-        await onCheer(target, id);
-        if (selection === target) showSentBubble();
+        const sent = await onCheer(target, id);
+        if (selection === target) {
+          if (sent) showSentBubble();
+          else showStatus('');
+        }
       } catch (error) {
         if (selection === target) {
           showStatus(error.message || '쪽지를 보내지 못했어요.');
           retry = focused;
         }
       } finally {
-        pending.delete(target.id);
-        updatePending();
+        pending = false;
+        updateCooldown();
         if (retry && document.activeElement === document.body) button.focus({ preventScroll: true });
       }
     });
@@ -178,7 +200,9 @@ export function attachGuestActions({ viewport, fallbackFocus, onSelection, onPro
     close();
     onProfile(id, trigger);
   });
-  cheer.addEventListener('click', event => showChoices(choices.inert, event.detail === 0));
+  cheer.addEventListener('click', event => {
+    if (!updateCooldown()) showChoices(choices.inert, event.detail === 0);
+  });
   menu.addEventListener('animationend', event => {
     if (event.target === menu && event.animationName === 'cheer-sent-fade') hideSentBubble();
   });
@@ -194,11 +218,12 @@ export function attachGuestActions({ viewport, fallbackFocus, onSelection, onPro
       selection = { id, nickname, trigger };
       onSelection(id);
       status.hidden = true;
-      updatePending();
       showChoices(false, false);
+      updateCooldown();
       if (!menu.hidden && trigger !== fallbackFocus) profile.focus({ preventScroll: true });
     },
     update(next) { markers = next; place(); },
+    updateCooldown,
     close
   };
 }

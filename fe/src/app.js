@@ -26,6 +26,7 @@ import { attachCafeTutorial } from './cafe-tutorial.js';
 import { attachSpaceSwitcher } from './space-switcher.js';
 import { attachInquiry } from './inquiry.js';
 import { coffeeMenu, validCoffee } from './coffee-menu.js';
+import { attachCoffeePreparation } from './coffee-preparation.js';
 import { attachVisit, readNickname } from './visit.js';
 import { initializeLanguage, onLanguageChange, seatLabel, setAttribute, setText, t } from './localization.js';
 import { isApiMissing } from './api.js';
@@ -68,10 +69,12 @@ const presenceLabels = get('presence-labels');
 const baristaBubble = get('barista-speech');
 const baristaAnnouncement = get('barista-announcement');
 const baristaTyper = createSpeechTyper(get('barista-speech-text'), get('barista-speech-remainder'));
+const coffeePreparation = attachCoffeePreparation();
 const localBaristaGuest = Symbol('local barista guest');
 let baristaMessage;
 let baristaUiArrival;
 let cafeWelcome = 'waiting';
+let tutorialOnReturn = false;
 let baristaFarewellTimer;
 const visitorPins = new Map();
 const guests = new Map();
@@ -120,6 +123,7 @@ const arrowKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowLeft']);
 const panKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 const PREFERENCES = 'sweetsants-room-v1';
 const NOTE = 'sweetsants-notebook-v1';
+const seatLayoutVersion = 1;
 const cafeLightingVersion = 1;
 const previousBenchSeats = new Map([
   ['wall-b', 'lower-bench-1'], ['lower-bench-2', 'lower-bench-1'],
@@ -163,6 +167,8 @@ const nickname = readNickname(fromServer
 const order = validCoffee(fromServer
   ? (profileOverrides?.order?.server === fromServer.order ? profileOverrides.order.value : fromServer.order)
   : preferences?.order);
+let coffeeOrder = order && preferences?.coffeePending && preferences.order === order
+  ? { id: Symbol(), drink: order, receiptRecorded: preferences.coffeePendingReceiptRecorded !== false } : null;
 const savedSeat = typeof preferences?.seat === 'string' ? preferences.seat : 'window-a';
 if (Number.isFinite(preferences?.cameraHeight)) cameraHeight.input.valueAsNumber = preferences.cameraHeight;
 const session = {
@@ -174,7 +180,7 @@ const session = {
   nickname,
   showNames: preferences?.showNames !== false,
   order,
-  orderPlacedAt: order ? (preferences?.order === order && Number.isSafeInteger(preferences?.orderPlacedAt) && preferences.orderPlacedAt > 0
+  orderPlacedAt: order && !coffeeOrder ? (preferences?.order === order && Number.isSafeInteger(preferences?.orderPlacedAt) && preferences.orderPlacedAt > 0
     && preferences.orderPlacedAt <= Date.now() ? preferences.orderPlacedAt : Date.now()) : 0,
   avatar: fromServer?.avatar ?? (preferences?.avatar === 'man' ? 'man' : 'woman'),
   weather: validWeather(preferences?.weather),
@@ -194,6 +200,9 @@ if (upgradeCafeLighting && cafeLights.every(light => light.intensity === 80)) {
 }
 const tableStyle = readPersonalStyle(preferences?.style);
 const propPlacementBlocked = '테이블 위 물건과 겹쳐 소품을 놓을 수 없어요.';
+const propPlacementWarningDelay = 500;
+let propPlacementWarningTimer;
+let dismissPropPlacementWarning;
 if (order && session.orderPlacedAt !== preferences?.orderPlacedAt) persist();
 
 attachButtonTooltips();
@@ -226,7 +235,10 @@ function hasSeat() {
 function startTutorialWhenReady() {
   if (get('bulletin-dialog').open) return;
   if (scene && !stage.inert && session.nickname && hasSeat()
-    && (inMyRoom() || cafeWelcome === 'finished') && tutorial.start()) scene.clearKeys();
+    && (inMyRoom() || cafeWelcome === 'finished')) {
+    if (document.hidden) tutorialOnReturn = true;
+    else if (tutorial.start()) scene.clearKeys();
+  }
 }
 
 const outdoorClock = attachOutdoorClock({
@@ -323,17 +335,13 @@ const reports = attachReports({
 function paintNotebookAvatar(target, member) {
   scene?.paintAvatarPreview(target, member.activity, member.avatar, 1);
 }
-const cheerInbox = get('cheer-inbox-toggle');
-const cheerInboxAnchor = get('cheer-inbox-anchor');
 const cheerNoteHint = get('cheer-note-hint');
 const cheerNotes = attachCheerNotes({
   accountId: () => guest?.userId ?? null,
   nickname: () => session.nickname,
-  onStack: unread => {
-    cheerInboxAnchor.hidden = !unread;
-    scene?.setCheerNote(unread);
-  },
+  onStack: unread => scene?.setCheerNote(unread),
   onSend: (...args) => presence.sendCheerNote(...args),
+  onCooldownChange: () => guestActions.updateCooldown(),
   announce,
   beforeRead() {
     closeSettingsPanels();
@@ -342,14 +350,14 @@ const cheerNotes = attachCheerNotes({
   },
   fallbackFocus: canvas
 });
-cheerInbox.addEventListener('click', cheerNotes.openInbox);
 const guestActions = attachGuestActions({
   viewport,
   fallbackFocus: canvas,
   showsTask: id => session.showNames && Boolean(guests.get(id)?.taskTitle),
   onSelection: id => scene?.setSelectedGuest(id),
   onProfile: openGuest,
-  onCheer: cheerNotes.send
+  onCheer: cheerNotes.send,
+  getCooldownUntil: cheerNotes.cooldownUntil
 });
 const guestNotebook = attachGuestNotebook({
   paintAvatar: paintNotebookAvatar,
@@ -406,7 +414,7 @@ presence = attachCafePresence({
   stomp, isGuest,
   isInCafe: () => Boolean(scene && !inMyRoom() && session.nickname && session.order),
   getSeats: () => scene?.map.seats.map(seat => seat.id) ?? [],
-  getCoffee: () => session.seated && session.order ? coffeeSample() : null,
+  getCoffee: () => session.seated && session.order && !coffeeOrder ? coffeeSample() : null,
   getTableProp(seatId) {
     if (inMyRoom() || !session.seated || !scene?.seated || scene.selection.id !== seatId) return null;
     return scene.tablePropBlocked ? 'NONE' : sharedTableProp(scene.tableProp, scene.tablePropColor);
@@ -496,6 +504,8 @@ function showRoomClock() {
 function persist() {
   try {
     localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides, seatLayoutVersion, cafeLightingVersion,
+      coffeePending: Boolean(coffeeOrder),
+      coffeePendingReceiptRecorded: coffeeOrder ? Boolean(coffeeOrder.receiptRecorded) : undefined,
       style: { ...preferences?.style, prop: tableStyle.prop, propColor: tableStyle.propColor }
     }));
   } catch {
@@ -542,8 +552,10 @@ function updateRoomControls() {
 }
 
 function updateAdVisibility() {
-  const inCafe = Boolean(scene && !inMyRoom() && !focusSessionActive);
-  adCarousel.setVisible({ room: inCafe && hasSeat(), bulletin: inCafe });
+  adCarousel.setVisible({
+    room: Boolean(scene && !inMyRoom() && hasSeat() && activity !== 'focus'),
+    bulletin: true
+  });
 }
 
 function updateCanvasLabel() {
@@ -564,10 +576,20 @@ function refreshProfile() {
   get('settings-user-id').textContent = guest?.userId ?? '–';
   updateSocialLinkStatus();
   setText(get('settings-order'), coffeeMenu[session.order] ?? '');
-  scene?.setAvatar(session.avatar, session.order || 'mug');
+  scene?.setAvatar(session.avatar, coffeeOrder ? null : session.order || 'mug');
   if (scene) scene.setCoffeeAmount(coffeeSample());
   presence.refresh();
   presence.updateCoffee();
+}
+
+function prepareOrderedCoffee() {
+  const pending = coffeeOrder;
+  if (!scene || !pending) return;
+  coffeePreparation.show(pending.drink);
+  scene.requestBarista({
+    type: 'order', orderId: pending.id, drink: pending.drink, nickname: session.nickname, guestKey: localBaristaGuest,
+    onProgress(progress, ice, phase) { if (coffeeOrder === pending) coffeePreparation.update(progress, ice, phase); }
+  });
 }
 
 function activateGuest() {
@@ -828,19 +850,16 @@ const visit = attachVisit({
     scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
   },
   async onOrder(choice) {
-    const preparation = scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
+    scene?.prepareCoffee(choice).catch(failure => console.warn(failure));
     await saveProfile({ order: choice });
-    await preparation;
-    session.orderPlacedAt = Date.now();
+    coffeeOrder = { id: Symbol(), drink: choice };
+    session.orderPlacedAt = 0;
     persist();
     refreshProfile();
     updateRoomControls();
     presence.shareCoffeeOrder(choice);
-    announce(t('{drink} 주문이 완료됐어요.', { drink: t(coffeeMenu[choice]) }));
-    if (!inMyRoom()) {
-      greetOnCafeEntry();
-      scene?.requestBarista({ type: 'order', drink: choice, nickname: session.nickname, guestKey: localBaristaGuest });
-    }
+    greetOnCafeEntry();
+    prepareOrderedCoffee();
     if (!session.seated) requestAnimationFrame(() => canvas.focus({ preventScroll: true }));
   },
   onSolo() { moveSpace('my-room'); }
@@ -1144,11 +1163,16 @@ function typeBaristaSpeech(speech, animate = true) {
 }
 
 function canBaristaRespond() {
-  return !stage.inert && !baristaUiArrival && !get('visit-dialog').open && !socialLinkDialog.open;
+  return !document.hidden && !stage.inert && !baristaUiArrival && !get('visit-dialog').open && !socialLinkDialog.open;
 }
 
 function greetOnCafeEntry() {
   if (!scene || inMyRoom() || cafeWelcome !== 'waiting' || !session.nickname || !session.order) return;
+  if (document.hidden) {
+    cafeWelcome = 'finished';
+    startTutorialWhenReady();
+    return;
+  }
   cafeWelcome = 'queued';
   scene.requestBarista({ type: 'welcome', nickname: session.nickname, guestKey: localBaristaGuest, entryWelcome: true });
 }
@@ -1169,6 +1193,14 @@ function showBaristaSpeech(speech, point) {
   if (speech !== baristaMessage) {
     const welcomeEnded = cafeWelcome === 'queued' && baristaMessage?.entryWelcome && !inMyRoom();
     if (speech?.nickname) {
+      if (coffeeOrder && speech.orderId === coffeeOrder.id) {
+        const served = coffeeOrder;
+        coffeeOrder = null;
+        session.orderPlacedAt = Date.now();
+        persist();
+        refreshProfile();
+        coffeePreparation.complete(served.drink, { previouslyRecorded: served.receiptRecorded });
+      }
       baristaMessage = speech;
       typeBaristaSpeech(speech);
     } else {
@@ -1371,10 +1403,22 @@ document.addEventListener('keyup', event => {
 });
 window.addEventListener('blur', () => scene?.clearKeys());
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) scene?.clearKeys();
-  else {
-    showRoomClock();
-    scene?.invalidate();
+  scene?.setBaristaBackgrounded(document.hidden);
+  if (document.hidden) {
+    scene?.clearKeys();
+    clearTimeout(baristaFarewellTimer);
+    if (cafeWelcome === 'queued') {
+      cafeWelcome = 'finished';
+      startTutorialWhenReady();
+    }
+    showBaristaSpeech(null);
+    return;
+  }
+  showRoomClock();
+  scene?.invalidate();
+  if (tutorialOnReturn) {
+    tutorialOnReturn = false;
+    startTutorialWhenReady();
   }
 });
 
@@ -1472,16 +1516,26 @@ if (guestError) {
     onSpaceGap: spaceSwitcher.setGap,
     onBlind: showBlindControl,
     onTablePropBlocked() {
-      if (!propPicker.showPlacementFeedback(propPlacementBlocked)) reportError(propPlacementBlocked);
+      // Consecutive room updates can clear an overlap before the table settles.
+      propPlacementWarningTimer = setTimeout(() => {
+        if (!scene?.tablePropBlocked) return;
+        dismissPropPlacementWarning = propPicker.showPlacementFeedback(propPlacementBlocked) ?? notices.warn(propPlacementBlocked);
+      }, propPlacementWarningDelay);
     },
-    onTablePropChange() { presence.updateTableProp(); },
+    onTablePropChange() {
+      if (!scene?.tablePropBlocked) {
+        clearTimeout(propPlacementWarningTimer);
+        dismissPropPlacementWarning?.();
+        dismissPropPlacementWarning = undefined;
+      }
+      presence.updateTableProp();
+    },
     spaceHeadroom: spaceSwitcher.headroom,
     seated: false,
     tableProp: tableStyle.prop,
     tablePropColor: tableStyle.propColor
   });
   entryLoading.update(65, '첫 화면을 그리는 중이에요');
-  scene.setCheerNote(!cheerInboxAnchor.hidden);
   if (!scene.seats.some(seat => seat.id === session.seat)) {
     session.seated = false;
     session.seat = scene.selection.id;
@@ -1503,6 +1557,7 @@ if (guestError) {
   scene.setActivity(activity, focusSessionActive);
   activateGuest();
   refreshProfile();
+  prepareOrderedCoffee();
   updateRoomControls();
   await scene.prepareInitialView(progress => entryLoading.update(83 + Math.floor(16 * progress), '주변을 둘러볼 준비를 하고 있어요'));
   if (scene.renderer.context?.isContextLost?.()) throw new Error('Rendering context lost during entry');

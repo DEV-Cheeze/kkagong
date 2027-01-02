@@ -2,11 +2,13 @@ import { cloneLocalized } from './localization.js';
 
 const dragThreshold = 8;
 const swipeThreshold = 35;
+const autoplayDelay = 10_000;
 
 function mountCarousel(slot, template) {
   const carousel = cloneLocalized(template);
   slot.prepend(carousel);
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const hover = matchMedia('(hover: hover)');
   const viewport = carousel.querySelector('.ad-copy');
   const slides = [...viewport.querySelectorAll('.ad-slide')];
   const announcement = carousel.querySelector('[data-ad-announcement]');
@@ -14,6 +16,9 @@ function mountCarousel(slot, template) {
   let selected = 0;
   let drag;
   let suppressClick = false;
+  let onScreen = false;
+  let autoplayTimer;
+  let autoplayTarget;
 
   function select(index) {
     if (index === selected) return;
@@ -24,7 +29,9 @@ function mountCarousel(slot, template) {
     const slide = slides[selected];
     slide.inert = false;
     if (moveFocus) slide.focus({ preventScroll: true });
-    else announcement.textContent = slide.querySelector('.ad-title').textContent;
+    else if (autoplayTarget === undefined) announcement.textContent = slide.querySelector('.ad-title').textContent;
+    if (selected === autoplayTarget) autoplayTarget = undefined;
+    restartAutoplay();
   }
 
   function scrollToSlide(index, behavior = motion.matches ? 'instant' : 'smooth') {
@@ -32,10 +39,28 @@ function mountCarousel(slot, template) {
     viewport.scrollTo({ left: target * viewport.clientWidth, behavior });
   }
 
+  function canAutoplay() {
+    return canSwipe && onScreen && !document.hidden && !drag && viewport.clientWidth > 0
+      && !carousel.closest('[inert]') && !carousel.contains(document.activeElement)
+      && !(hover.matches && carousel.matches(':hover'));
+  }
+
+  function restartAutoplay() {
+    clearTimeout(autoplayTimer);
+    if (!canAutoplay()) return;
+    autoplayTimer = setTimeout(() => {
+      if (!canAutoplay()) return;
+      autoplayTarget = (selected + 1) % slides.length;
+      scrollToSlide(autoplayTarget);
+      restartAutoplay();
+    }, autoplayDelay);
+  }
+
   function finishDrag(event) {
     if (drag?.id !== event.pointerId) return;
     const completed = drag;
     drag = null;
+    restartAutoplay();
     if (!completed.moved) return;
     delete viewport.dataset.dragging;
     const distance = completed.startX - event.clientX;
@@ -60,13 +85,18 @@ function mountCarousel(slot, template) {
       || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
     event.preventDefault();
     event.stopPropagation();
+    autoplayTarget = undefined;
     scrollToSlide(selected + (event.key === 'ArrowLeft' ? -1 : 1));
   });
   viewport.addEventListener('pointerdown', event => {
     suppressClick = false;
-    if (!canSwipe || event.pointerType !== 'mouse' || event.button !== 0) return;
-    drag = { id: event.pointerId, index: selected, startX: event.clientX, startScroll: viewport.scrollLeft, moved: false };
+    autoplayTarget = undefined;
+    if (canSwipe && event.pointerType === 'mouse' && event.button === 0) {
+      drag = { id: event.pointerId, index: selected, startX: event.clientX, startScroll: viewport.scrollLeft, moved: false };
+    }
+    restartAutoplay();
   });
+  viewport.addEventListener('wheel', () => { autoplayTarget = undefined; }, { passive: true });
   window.addEventListener('pointermove', event => {
     if (drag?.id !== event.pointerId) return;
     if (!event.buttons) {
@@ -94,6 +124,25 @@ function mountCarousel(slot, template) {
 
   const sizeObserver = new ResizeObserver(() => scrollToSlide(selected, 'instant'));
   sizeObserver.observe(viewport);
+
+  if (canSwipe) {
+    const visibilityObserver = new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting;
+      restartAutoplay();
+    });
+    visibilityObserver.observe(carousel);
+    // The bulletin and the café controls can be inert while still in the layout.
+    const inertObserver = new MutationObserver(restartAutoplay);
+    for (const selector of ['.stage', '.room-flyout']) {
+      const container = carousel.closest(selector);
+      if (container) inertObserver.observe(container, { attributeFilter: ['inert'] });
+    }
+    carousel.addEventListener('pointerenter', restartAutoplay);
+    carousel.addEventListener('pointerleave', restartAutoplay);
+    carousel.addEventListener('focusin', restartAutoplay);
+    carousel.addEventListener('focusout', () => queueMicrotask(restartAutoplay));
+    document.addEventListener('visibilitychange', restartAutoplay);
+  }
 
   return visible => {
     const hidden = !visible || slides.length === 0;

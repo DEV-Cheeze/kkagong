@@ -16,7 +16,7 @@ export function createStompClient() {
       if (event.connected && (!enabled || pagePaused)) return;
       connected = event.connected;
       for (const listen of listeners) listen(connected, connected ? undefined : event);
-    } else if (isConnected()) subscriptions.get(event.id)?.receive(event.body);
+    } else if (isConnected()) subscriptions.get(event.id)?.receive(event.body, event.receivedAt);
   }
 
   function restoreSubscriptions() {

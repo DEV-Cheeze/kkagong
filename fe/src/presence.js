@@ -9,6 +9,7 @@ const reportTypes = {
 };
 const rooms = '/rooms';
 const publicTaskRefreshMs = 20_000;
+const coffeeOrderNoticeMs = 5000;
 
 function elapsedPublicFocus(timer, until) {
   if (timer?.phase !== 'FOCUS' || timer.status !== 'RUNNING') return 0;
@@ -64,7 +65,7 @@ export function attachCafePresence({
   let nameplatesVisible = false;
   let nameplateRefreshTimer;
   let status;
-  const pendingOrders = [];
+  let pendingOrder;
 
   function report(next) {
     if (status === next) return;
@@ -98,32 +99,50 @@ export function attachCafePresence({
     onMembers([], null);
   }
 
+  function emitBaristaMembership(current, visitors) {
+    const previous = current.baristaVisitors;
+    current.baristaVisitors = visitors;
+    const event = current.baristaMembershipEvent;
+    if (!event || event.revision > current.revision) return;
+    current.baristaMembershipEvent = null;
+    // A snapshot alone does not indicate a new arrival or departure.
+    if (!previous) return;
+    const joining = event.type === 'ROOM_MEMBER_JOINED';
+    for (const [guestKey, { nickname, participationId }] of joining ? visitors : previous) {
+      if (participationId !== event.data.participationId || (joining ? previous : visitors).has(guestKey)) continue;
+      onBarista({
+        type: joining ? 'welcome' : 'farewell', nickname, guestKey, receivedAt: event.receivedAt,
+        isCurrent: () => room === current && (joining
+          ? current.baristaVisitors.get(guestKey)?.participationId === participationId
+          : !current.baristaVisitors.has(guestKey))
+      });
+      break;
+    }
+  }
+
+  function emitBaristaOrder(current, member, order) {
+    const { guestId, participationId } = member;
+    onBarista({ ...order, guestKey: guestId ?? participationId,
+      isCurrent: () => room === current && current.members.has(participationId) });
+  }
+
   function emitMembers(current) {
     const seats = getSeats();
-    const members = Array.from(current.members.values())
-      .filter(member => member.participationId !== assignment?.participationId)
-      .map(member => visitor(member, seats));
-    // Seed the first snapshot silently. Greet only membership changes observed within this room.
+    const members = [];
     const visitors = new Map();
     for (const member of current.members.values()) {
-      if (member.participationId === assignment?.participationId) continue;
-      const { nickname } = guestProfile(member.profile);
-      if (nickname) visitors.set(member.guestId ?? member.participationId, nickname);
+      const { participationId, guestId } = member;
+      if (participationId === assignment?.participationId) continue;
+      const guest = visitor(member, seats);
+      members.push(guest);
+      if (guest.nickname) visitors.set(guestId ?? participationId, { nickname: guest.nickname, participationId });
     }
-    if (current.baristaVisitors) {
-      for (const [guestKey, nickname] of visitors) {
-        if (!current.baristaVisitors.has(guestKey)) onBarista({ type: 'welcome', nickname, guestKey });
-      }
-      for (const [guestKey, nickname] of current.baristaVisitors) {
-        if (!visitors.has(guestKey)) onBarista({ type: 'farewell', nickname, guestKey });
-      }
-    }
-    current.baristaVisitors = visitors;
+    emitBaristaMembership(current, visitors);
     for (const [id, order] of current.baristaOrders) {
       const member = current.members.get(id);
       if (!member) continue;
       current.baristaOrders.delete(id);
-      onBarista({ ...order, guestKey: member.guestId ?? id });
+      emitBaristaOrder(current, member, order);
     }
     const self = current.members.get(assignment?.participationId);
     onMembers(members, current.members.size, undefined, self ? visitor(self, seats) : null);
@@ -169,8 +188,8 @@ export function attachCafePresence({
       reload = current.members.get(participationId)?.tableProp !== tableProp;
     } catch (error) {
       if (room !== current) return;
-      if (error.code === 'ROOM_STATE_CHANGED') reload = true;
-      else if (error.code === 'ROOM_PARTICIPATION_CHANGED') {
+      if (error.status === 409) {
+        // A room update may have changed the revision or the seat assignment.
         await readMembership().catch(() => {});
         reload = true;
       } else {
@@ -237,13 +256,13 @@ export function attachCafePresence({
   }
 
   function flushCoffeeOrders() {
-    if (!assignment || !confirmed || !stomp.connected) return;
+    if (!assignment || !confirmed || !stomp.connected || !pendingOrder) return;
     const { participationId } = assignment;
-    for (const { drinkType, until } of pendingOrders.splice(0)) {
-      if (until <= Date.now()) continue;
-      api(rooms + '/me/coffee-orders', { method: 'POST', query: { participationId, drinkType } })
-        .catch(error => onError(error.message));
-    }
+    const { drinkType, until } = pendingOrder;
+    pendingOrder = null;
+    if (until <= Date.now()) return;
+    api(rooms + '/me/coffee-orders', { method: 'POST', query: { participationId, drinkType } })
+      .catch(error => onError(error.message));
   }
 
   function applyRoomEvent(current, event) {
@@ -351,22 +370,27 @@ export function attachCafePresence({
       clearRoom();
       const current = { id: assignment.roomId, buffer: [], members: new Map(), baristaOrders: new Map() };
       room = current;
-      current.unsubscribe = stomp.subscribe(`/topic/rooms/${current.id}`, event => {
+      current.unsubscribe = stomp.subscribe(`/topic/rooms/${current.id}`, (event, receivedAt = Date.now()) => {
         if (room !== current || event.roomId !== current.id || !event.data) return;
         if (event.type === 'CAFE_COFFEE_ORDERED') {
           const { participationId, nickname, drinkType } = event.data;
           const drink = roomDrinkId(drinkType);
           if (typeof participationId === 'string' && participationId !== assignment?.participationId
             && typeof nickname === 'string' && drink) {
-            onCoffeeOrder({ nickname, drink });
-            const order = { type: 'order', nickname, drink };
+            if (Date.now() - receivedAt >= coffeeOrderNoticeMs) return;
+            if (!document.hidden) onCoffeeOrder({ nickname, drink });
+            const order = { type: 'order', nickname, drink, receivedAt };
             const member = current.members.get(participationId);
-            if (member) onBarista({ ...order, guestKey: member.guestId ?? participationId });
+            if (member) emitBaristaOrder(current, member, order);
             else if (current.loading) current.baristaOrders.set(participationId, order);
           }
           return;
         }
-        current.buffer.push({ ...event, receivedAt: Date.now() });
+        const received = { ...event, receivedAt };
+        if ((event.type === 'ROOM_MEMBER_JOINED' || event.type === 'ROOM_MEMBER_LEFT')
+          && event.revision > (current.revision ?? -1)
+          && event.revision > (current.baristaMembershipEvent?.revision ?? -1)) current.baristaMembershipEvent = received;
+        current.buffer.push(received);
         drain(current);
       });
       loadRoom(current);
@@ -543,9 +567,7 @@ export function attachCafePresence({
     shareCoffeeOrder(drink) {
       const drinkType = roomDrinkType(drink);
       if (!isGuest() || !isInCafe() || !drinkType) return;
-      const now = Date.now();
-      while (pendingOrders[0]?.until <= now) pendingOrders.shift();
-      pendingOrders.push({ drinkType, until: now + 30_000 });
+      pendingOrder = { drinkType, until: Date.now() + coffeeOrderNoticeMs };
       flushCoffeeOrders();
     },
     refresh() {
@@ -562,7 +584,7 @@ export function attachCafePresence({
       pendingSeat = assignment = null;
       confirmed = false;
       status = null;
-      pendingOrders.length = 0;
+      pendingOrder = null;
       clearRoom();
       watched = null;
       if (isGuest()) leaving = api(rooms + '/me', { method: 'DELETE' }).catch(error => onError(error.message));
