@@ -40,7 +40,8 @@ const deskSeat = {
   tabletop: {
     x: 2.06, y: 1.09, z: 1.13, depth: 1.32,
     surfaceSize: [1.32, 2.846],
-    drinkSpot: { x: 1.70, z: .365 }, propSpot: { x: 1.615, z: 2.05 }
+    laptopSpot: { x: 1.66, z: .92, yaw: deskTurn, scale: 1.35 },
+    laptopDrinkSpot: { x: 1.64, z: .365 }
   }
 };
 const balconyDoor = { x: 1.18, y: 1.936, width: 2.54, height: 3.78 };
@@ -185,7 +186,7 @@ function wall(root, x, z, yaw, width, opening) {
   return { group, part, plaster };
 }
 
-function makeBalconyEntry({ group, part: back }, laptopBounds, exteriorParent, skySeed, cloudField, balcony) {
+function makeBalconyEntry({ group, part: back }, exteriorParent, skySeed, cloudField, balcony) {
   const { x, y, width, height } = balconyDoor;
   const bottom = y - height / 2;
   const top = y + height / 2;
@@ -294,9 +295,9 @@ function makeBalconyEntry({ group, part: back }, laptopBounds, exteriorParent, s
     travel: maxDrop - minDrop,
     setOpenness,
     project,
-    hit(ray) {
+    hit(ray, propDistance = Infinity) {
       const p = project(ray);
-      if (!p || (ray.intersectsBox(laptopBounds) && laptopBounds.min.z > p.z)) return null;
+      if (!p || ray.origin.distanceTo(p) > propDistance) return null;
       const onShade = p.y <= top + .11 && p.y >= rail.position.y - .125 && Math.abs(p.x - x) <= width / 2 + .055;
       const onCord = p.y <= top + .10 && p.y >= pullBottom - .12 && Math.abs(p.x - pullX) <= .11;
       return onShade || onCord ? p.y : null;
@@ -572,8 +573,8 @@ export function createMyRoom(world, skySeed, cloudField) {
   buildDesk(groupAt(staticProps, top.x, 0, top.z, deskTurn), top);
   const accessories = groupAt(root, top.x, 0, top.z, deskTurn);
   accessories.userData.tabletop = top;
-  const { fixture: deskFixture, laptopBounds } = buildDeskAccessories(accessories, rig, top);
-  const entry = makeBalconyEntry(back, laptopBounds, exterior, skySeed, cloudField, balcony);
+  const deskFixture = buildDeskAccessories(accessories, rig, top);
+  const entry = makeBalconyEntry(back, exterior, skySeed, cloudField, balcony);
   const chair = groupAt(staticProps, deskSeat.x, 0, deskSeat.z, deskSeat.heading);
   buildTaskChair(chair);
   tagOutlineMeshes(chair, deskSeat.id);
