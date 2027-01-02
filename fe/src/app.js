@@ -1512,9 +1512,10 @@ if (guestError) {
     socialLinkDialog.addEventListener('close', beginVisit, { once: true });
   } else beginVisit();
 } catch (error) {
-  revealStage();
-  get('stage-feedback').hidden = false;
   console.error(error);
   stage.classList.add('fallback');
-  setText(stageStatus, '이 브라우저에서 3D 카페를 열 수 없어요.');
+  setText(stageStatus, '3D 카페를 불러오지 못했어요. 다시 연결해 주세요.');
+  get('stage-feedback').hidden = false;
+  get('retry-connection').hidden = false;
+  revealStage();
 }

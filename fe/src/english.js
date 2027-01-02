@@ -587,7 +587,7 @@ export const english = {
   "쪽지를 보내지 못했어요.": "Couldn't send the note.",
   "아이소메트릭으로 전환 (1)": "Switch to isometric (1)",
   "시점을 원위치로 돌렸어요.": "View reset.",
-  "이 브라우저에서 3D 카페를 열 수 없어요.": "This browser couldn't load the 3D café.",
+  "3D 카페를 불러오지 못했어요. 다시 연결해 주세요.": "Couldn't load the 3D café. Please try reconnecting.",
   "신고가 접수됐어요.": "Report received.",
   "신고를 보내는 중이에요.": "Sending report…",
   "이 손님이 카페에서 나갔어요. 다른 손님을 선택해 주세요.": "This guest left the café. Choose another guest.",
