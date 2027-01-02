@@ -359,7 +359,7 @@ const focusStats = createFocusStats(isGuest, reportError);
 const propPicker = attachPropPicker({
   current: () => ({ ...tableStyle, placed: scene?.seated && !scene.tablePropBlocked && tableStyle.prop !== 'none' }),
   onPreview(prop, color, signal) {
-    scene?.prepareTableProp(prop, color, signal).catch(failure => console.warn(failure));
+    return scene?.prepareTableProp(prop, color, signal);
   },
   async onApply(prop, color = tableStyle.propColor, signal) {
     if (signal.aborted) return;
