@@ -45,6 +45,10 @@ const cafeSunWindow = {
     halfSize: [w * room.widthScale / 2, h / 2, d / 2]
   }))
 };
+const storefrontViewBounds = new THREE.Box3(
+  new THREE.Vector3(-room.halfWidth * room.widthScale - .25, -.25, room.frontZ - .25),
+  new THREE.Vector3(room.halfWidth * room.widthScale + .25, room.height + .25, room.frontZ + .25)
+);
 
 function loadImage(path) {
   return new Promise((resolve, reject) => {
@@ -309,6 +313,8 @@ class CafeScene {
     this.ortho = new THREE.OrthographicCamera(-10, 10, 8, -8, .02, 100);
     this.first = new THREE.PerspectiveCamera(65, 1, .055, 100);
     this.first.rotation.order = 'YXZ';
+    this.firstFrustum = new THREE.Frustum();
+    this.firstViewProjection = new THREE.Matrix4();
     this.frameTarget = new THREE.Vector3();
     this.isoPan = new THREE.Vector2();
     this.pickPoint = new THREE.Vector2();
@@ -1225,6 +1231,12 @@ class CafeScene {
     this.frame(now);
   }
 
+  seesStorefront() {
+    return Math.cos(this.firstYaw) < .83 && this.firstFrustum.setFromProjectionMatrix(
+      this.firstViewProjection.multiplyMatrices(this.first.projectionMatrix, this.first.matrixWorldInverse)
+    ).intersectsBox(storefrontViewBounds);
+  }
+
   frame(now) {
     this.raf = 0;
     if (this.resizePending) {
@@ -1263,7 +1275,8 @@ class CafeScene {
     if (cafe) this.map.updateView(isFirst, this.yaw, this.zoom);
     else riverVisible = this.myRoom.updateView(isFirst ? this.first : null, this.yaw, atBalcony);
     this.world.background = isFirst ? this.interiorColor : null;
-    const exteriorVisible = cafe && isFirst && Math.cos(this.firstYaw) < .83;
+    // A turn toward a side wall can pass the yaw threshold before the storefront enters the view.
+    const exteriorVisible = cafe && isFirst && this.seesStorefront();
     this.street?.setVisible(exteriorVisible);
     const advanceStreet = Boolean(this.street) && cafe && isFirst && (exteriorVisible || this.conditions.weather === 'storm');
     if (cafe) {
