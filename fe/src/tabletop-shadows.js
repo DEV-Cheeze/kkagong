@@ -10,10 +10,10 @@ const heightTolerance = .008;
 export const tabletopAmbient = .112;
 export const tabletopShadowTint = [1, .95, .88];
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
-const cafeLights = ceilingLamps.map(({ source, direction, power, reach, outer, inner }) => ({
+const cafeLights = ceilingLamps.map(({ source, direction, power, reach, outer, inner, group }) => ({
   source: [source[0] * room.widthScale, source[1], source[2]],
   direction: new THREE.Vector3(direction[0] * room.widthScale, direction[1], direction[2]).normalize().toArray(),
-  power, reach, outer, inner
+  power, reach, outer, inner, group
 }));
 
 function roomTableLights(lights) {
@@ -124,8 +124,10 @@ export function createTabletopShadows() {
         if (!tables.has(top)) tables.set(top, []);
         tables.get(top).push(model);
       }
-      const lights = localLights ? roomTableLights(localLights) : appearance.strength > 0 ? cafeLights : [];
-      const lampLevel = localLights ? 1 : 1 - Math.exp(-.65 * appearance.strength);
+      const lights = localLights ? roomTableLights(localLights) : cafeLights.map(light => ({
+        ...light, power: light.power * (1 - Math.exp(-.65 * appearance.groups[light.group].strength))
+      }));
+      const lampLevel = 1;
       let tile = 0;
       for (const [top, casters] of tables) {
         if (tile === tabletopShadowLimit) break;

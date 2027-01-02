@@ -10,6 +10,7 @@ import { buildWindowMonstera } from './furniture/cafe-window-monstera.js';
 import { buildWindowOliveTree } from './furniture/cafe-window-olive-tree.js';
 import { buildRoundTable } from './furniture/cafe-round-table.js';
 import { buildRectangularTable } from './furniture/cafe-rectangular-table.js';
+import { shadeCafePlant } from './cafe-plant-shadows.js';
 
 function placeTable(parent, x, z, { radius, depth, straightLength = 0 }) {
   const g = groupAt(parent, x, 0, z);
@@ -88,7 +89,9 @@ export function buildCafeSeating(parent) {
     [buildWallTerracottaPlant, -4.10, 1.31, Math.PI / 2], [buildWindowMonstera, -2.05, 5.68, -.10],
     [buildWindowOliveTree, -3.19, 5.70, .16], [buildWindowAlocasia, -4.07, 5.59, -.13]
   ]) {
-    build(groupAt(parent, x, .005, z, yaw));
+    const plant = groupAt(parent, x, .005, z, yaw);
+    build(plant);
+    shadeCafePlant(plant);
   }
   return seats;
 }

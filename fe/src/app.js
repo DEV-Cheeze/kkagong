@@ -5,7 +5,8 @@ import { attachTimer } from './timer.js';
 import { attachFocusTimer } from './focus-timer.js';
 import { fullCupMs } from './coffee-state.js';
 import { formatClock, isRainWeather, normalizeCloudAmount, seoulClock, validWeather } from './atmosphere.js';
-import { readLampSettings, restoreLampSettings } from './cafe-lighting.js';
+import { readCafeLampSettings, readLampSettings, restoreLampSettings } from './cafe-lighting.js';
+import { attachCafeLightMap } from './cafe-light-map.js';
 import { attachOutdoorClock } from './outdoor-clock.js';
 import { readPersonalStyle, sharedTableProp } from './personal-style.js';
 import { attachPropPicker } from './prop-picker.js';
@@ -117,7 +118,7 @@ const arrowKeys = new Set(['ArrowUp', 'ArrowDown', 'ArrowRight', 'ArrowLeft']);
 const panKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 const PREFERENCES = 'sweetsants-room-v1';
 const NOTE = 'sweetsants-notebook-v1';
-const seatLayoutVersion = 1;
+const cafeLightingVersion = 1;
 const previousBenchSeats = new Map([
   ['wall-b', 'lower-bench-1'], ['lower-bench-2', 'lower-bench-1'],
   ['left-bench-1', 'lower-bench-1'], ['left-bench-2', 'lower-bench-1'],
@@ -179,6 +180,16 @@ const session = {
   lighting: restoreLampSettings(preferences?.lighting),
   cameraHeight: cameraHeight.input.valueAsNumber
 };
+const upgradeCafeLighting = preferences?.cafeLightingVersion !== cafeLightingVersion;
+const cafeLightingFallback = upgradeCafeLighting && preferences?.lighting?.intensity === 80
+  ? { white: session.lighting.white } : session.lighting;
+session.cafeLighting = readCafeLampSettings(preferences?.cafeLighting, cafeLightingFallback);
+const cafeLights = Object.values(session.cafeLighting);
+if (upgradeCafeLighting && cafeLights.every(light => light.intensity === 80)) {
+  // Update the old uniform default while retaining individually set dimmers.
+  const { intensity } = readLampSettings();
+  for (const light of cafeLights) light.intensity = intensity;
+}
 const tableStyle = readPersonalStyle(preferences?.style);
 const propPlacementBlocked = '테이블 위 물건과 겹쳐 소품을 놓을 수 없어요.';
 if (order && session.orderPlacedAt !== preferences?.orderPlacedAt) persist();
@@ -450,6 +461,20 @@ presence = attachCafePresence({
 applyNameplateSetting();
 lighting.white.value = session.lighting.white;
 lighting.intensity.value = session.lighting.intensity;
+const cafeLightMap = attachCafeLightMap({
+  current: () => session.cafeLighting,
+  onChange(settings) {
+    session.cafeLighting = settings;
+    scene?.setCafeLampSettings(session.cafeLighting);
+    persist();
+  },
+  onOpen() {
+    showSettings(false);
+    scene?.clearKeys();
+  },
+  onClose: () => settingsToggle.focus({ preventScroll: true })
+});
+updateSpaceLightingControls();
 updateLightingLabels();
 updateCameraHeightLabel();
 showRoomClock();
@@ -467,7 +492,7 @@ function showRoomClock() {
 
 function persist() {
   try {
-    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides, seatLayoutVersion,
+    localStorage.setItem(PREFERENCES, JSON.stringify({ ...preferences, ...session, profileOverrides, seatLayoutVersion, cafeLightingVersion,
       style: { ...preferences?.style, prop: tableStyle.prop, propColor: tableStyle.propColor }
     }));
   } catch {
@@ -495,6 +520,7 @@ function updateRoomControls() {
   get('task-anchor').hidden = !seated;
   cameraControls.hidden = !seated;
   if (!seated) {
+    cafeLightMap.close();
     tutorial.pause();
     showOutdoorSettings(false);
     roomAudio.close();
@@ -600,6 +626,7 @@ function showSettings(open) {
   settingsPanel.inert = !open;
   settingsToggle.setAttribute('aria-expanded', String(open));
   if (!open) return;
+  cafeLightMap.close();
   showOutdoorSettings(false);
   roomAudio.close();
   tasks.close();
@@ -615,6 +642,7 @@ function showOutdoorSettings(open) {
     weatherMenu.close();
     return;
   }
+  cafeLightMap.close();
   showSettings(false);
   roomAudio.close();
   tasks.close();
@@ -625,6 +653,7 @@ function showOutdoorSettings(open) {
 }
 
 function closeSettingsPanels() {
+  cafeLightMap.close();
   showSettings(false);
   showOutdoorSettings(false);
   roomAudio.close();
@@ -859,6 +888,7 @@ function moveSpace(next) {
   const solo = next === 'my-room';
   if (solo) applyView('iso');
   session.space = next;
+  updateSpaceLightingControls();
   checkingSeat = false;
   if (solo) {
     presence.leave();
@@ -902,7 +932,7 @@ for (const input of [lighting.white, lighting.intensity]) {
   input.addEventListener('input', () => {
     session.lighting = readLampSettings({ white: lighting.white.valueAsNumber, intensity: lighting.intensity.valueAsNumber });
     updateLightingLabels();
-    scene?.setLampSettings(session.lighting);
+    scene?.setLampSettings(session.lighting, session.cafeLighting);
     persist();
   });
 }
@@ -922,6 +952,12 @@ function canSelectSeat(seat) {
   }
   return session.seated && seat.id !== session.seat
     && !occupiedSeats.has(seat.id);
+}
+
+function updateSpaceLightingControls() {
+  const solo = inMyRoom();
+  get('open-cafe-light-map').hidden = solo;
+  get('my-room-light-settings').hidden = !solo;
 }
 
 function chooseSeat(seat) {
@@ -1445,7 +1481,7 @@ if (guestError) {
   }
   scene.setCloudAmount(session.cloudAmount);
   outdoorClock.refresh();
-  scene.setLampSettings(session.lighting);
+  scene.setLampSettings(session.lighting, session.cafeLighting);
   scene.setFirstHeightOffset(session.cameraHeight / 100);
   if (!inMyRoom()) applyView('first');
   scene.setActivity(activity, focusSessionActive);

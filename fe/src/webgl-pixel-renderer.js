@@ -10,13 +10,17 @@ import { createDisplaySpillPass } from './props/display-spill-pass.js';
 import { StaticDrawRanges } from './static-draw-ranges.js';
 import { roomFloorShadowShader } from './cafe-floor-shadow.js';
 import { cafeCounterShadowShader } from './counter-lighting.js';
-import { glassFootLighting, glassLampColor, glassLightLevels, glassReflectionShader, glassSunResponse } from './glass-lighting.js';
+import { glassFootLighting, glassLampProfiles, glassLightLevels, glassReflectionShader, glassSunResponse } from './glass-lighting.js';
 import { tabletopShadowLimit, tabletopShadowShader } from './tabletop-shadows.js';
 import { ceramicShadowTint } from './ceramic-shadows.js';
 import { counterFinishAlpha, counterReflectionShader, createCounterMirror } from './counter-mirror.js';
 import { cloudInk, inkStyle, propContourStyle, riverInkBand, streetInkBand } from './pixel-style.js';
-import { cafeContactShadowStrength, cafeLightVolume, defaultLampAppearance, getLampField, lampGain, lampGrid, lightningBounce, plasterLightShader, roomExposure, trackLightColor, worldLampBounds } from './cafe-lighting.js';
-import { frameShade, minFloorIncidence, minShadowIncidence, minSunIncidence, sunBlockerLimit, sunFeather, sunlightShadowBias, sunPaneLimit } from './window-sunlight.js';
+import { activeCafeLampMask, cafeContactShadowStrength, cafeLampLightShader, cafeLightVolume, createCafeLampTextures,
+  defaultCafeLampAppearance, lampBounce, lampGain, lampHighlights, lampOcclusionShader, lightningBounce, roomExposure, trackLightColor, worldLampBounds } from './cafe-lighting.js';
+import { displayBounceShader, displayBounceTint, displayDaylightShader, displayDaylightTint } from './cafe-display-bounce.js';
+import { cafeBaseAmbient, cafeDaylightShader, cafeLampReferenceDaylight, windowDaylightStrength } from './cafe-daylight.js';
+import { cafeWindowSkyShader } from './cafe-window-occlusion.js';
+import { minFloorIncidence, minShadowIncidence, minSunIncidence, sunBlockerLimit, sunFeather, sunlightShadowBias, sunPaneLimit } from './window-sunlight.js';
 
 // Store the continuous-lighting flag alongside the normal in the surface target.
 const smoothLightingAlpha = .985;
@@ -29,7 +33,7 @@ const windowLightUniforms = [
   'windowMin', 'windowMax', 'windowSunTint', 'windowSunDirection',
   'windowSlope', 'windowOutline', 'windowPanes', 'windowPaneCount',
   'windowBlockers', 'windowBlockerSides', 'windowBlockerCount', 'windowDepth',
-  'windowSpread', 'windowSunAmount',
+  'windowSpread', 'windowSunAmount', 'windowFeather', 'windowFrameShade',
 ];
 
 const windowLightShader = `
@@ -46,6 +50,8 @@ const windowLightShader = `
   uniform int windowBlockerCount;
   uniform float windowDepth;
   uniform float windowSpread;
+  uniform vec4 windowFeather;
+  uniform float windowFrameShade;
   uniform float windowSunAmount;
 
   float rectangleCoverage(vec2 point, vec4 bounds, float radius) {
@@ -59,8 +65,8 @@ const windowLightShader = `
     if (windowSunAmount <= 0.0 || any(lessThan(position, windowMin)) || any(greaterThan(position, windowMax))) return vec2(0.0);
     float distance = windowDepth - position.z;
     vec2 atWindow = position.xy + distance * windowSlope;
-    float radius = min(${sunFeather.limit}, ${sunFeather.near} + abs(distance) * windowSpread);
-    float spillRadius = radius * ${sunFeather.spillWidth};
+    float radius = min(windowFeather.y, windowFeather.x + abs(distance) * windowSpread);
+    float spillRadius = radius * windowFeather.z;
     if (rectangleCoverage(atWindow, windowOutline, spillRadius) <= 0.0) return vec2(0.0);
     float blocked = 0.0;
     for (int i = 0; i < ${sunBlockerLimit}; i++) {
@@ -82,28 +88,33 @@ const windowLightShader = `
     }
     float outline = rectangleCoverage(atWindow, windowOutline, radius);
     float amount = windowSunAmount * (1.0 - blocked);
-    float shade = amount * ${frameShade} * max(0.0, outline - panes);
+    float shade = amount * windowFrameShade * max(0.0, outline - panes);
     float direct = min(1.0, panes);
     float fringe = max(0.0, min(1.0, spread) - direct);
-    float daylight = amount * (direct + fringe * ${sunFeather.spillStrength});
+    float daylight = amount * (direct + fringe * windowFeather.w);
     return vec2(daylight, shade);
   }
 `;
 
-const directionalLightFragment = THREE.ShaderChunk.lights_fragment_begin.replace(
+const cafeLightFragment = THREE.ShaderChunk.lights_fragment_begin.replace('IncidentLight directLight;', `
+  bool cafeSurface = false;
+  if (cafeWindowOnly) {
+    vec3 world = cameraPosition - transpose(mat3(viewMatrix)) * vViewPosition;
+    cafeSurface = all(greaterThanEqual(world, vec3(${cafeLightVolume.min.join(', ')})))
+      && all(lessThanEqual(world, vec3(${cafeLightVolume.max.join(', ')})));
+  }
+  IncidentLight directLight;
+`).replace(
   'getDirectionalLightInfo( directionalLight, directLight );',
   `getDirectionalLightInfo( directionalLight, directLight );
-   if (cafeWindowOnly) {
-     vec3 world = cameraPosition - transpose(mat3(viewMatrix)) * vViewPosition;
-     if (all(greaterThanEqual(world, vec3(${cafeLightVolume.min.map(value => value.toFixed(6)).join(', ')})))
-       && all(lessThanEqual(world, vec3(${cafeLightVolume.max.map(value => value.toFixed(6)).join(', ')})))) {
-       directLight.color = vec3(0.0);
-       directLight.visible = false;
-     }
-   }`
+   if (cafeSurface) {
+     directLight.color = vec3(0.0);
+     directLight.visible = false;
+  }`
 );
 
-function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeWindowOnly, glassLights, streetUniforms, streetGlassUniforms) {
+function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, cafeLighting, glassLights, streetUniforms, streetGlassUniforms) {
+  const litSurface = material.isMeshLambertMaterial || material.isMeshStandardMaterial;
   const tabletopPaper = material.userData.tabletopPaper;
   const receivesSun = (material.isMeshLambertMaterial || material.userData.streetFacade || tabletopPaper) && material.depthWrite && !material.transparent;
   const marksModels = material.userData.outlineSlots && material.depthWrite && !material.transparent;
@@ -155,11 +166,16 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
         + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCeramicShadow = ceramicShadow;');
       shader.fragmentShader = 'varying float vCeramicShadow;\n' + shader.fragmentShader;
     }
-    if (material.isMeshLambertMaterial) {
-      shader.uniforms.cafeWindowOnly = cafeWindowOnly;
-      shader.fragmentShader = 'uniform bool cafeWindowOnly;\n' + shader.fragmentShader.replace(
-        '#include <lights_fragment_begin>', directionalLightFragment
-      );
+    if (litSurface) {
+      Object.assign(shader.uniforms, cafeLighting);
+      shader.fragmentShader = 'uniform bool cafeWindowOnly;\nuniform float cafeAmbientScale;\n' + shader.fragmentShader
+        .replace('#include <lights_fragment_begin>', cafeLightFragment)
+        .replace('#include <lights_fragment_end>', `
+          #if defined( RE_IndirectDiffuse )
+            if (cafeSurface) irradiance *= cafeAmbientScale;
+          #endif
+          #include <lights_fragment_end>
+        `);
     }
     if (riverShadows) shadeRiverMaterial(shader, riverShadows);
     if (dayNight) {
@@ -195,11 +211,13 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
     }
     if (glassReflection) {
       Object.assign(shader.uniforms, glassLights);
-      shader.fragmentShader = windowLightShader + glassReflectionShader + shader.fragmentShader.replace('#include <opaque_fragment>', `
+      shader.fragmentShader = windowLightShader + lampOcclusionShader + glassReflectionShader + shader.fragmentShader.replace('#include <opaque_fragment>', `
         if (cafeWindowOnly) {
           mat3 viewToWorld = transpose(mat3(viewMatrix));
           vec3 hit = cameraPosition - viewToWorld * vViewPosition;
-          vec2 reflection = glassReflection(hit, viewToWorld * reflect(-glassEye, normal));
+          vec3 reflectedLamps;
+          vec2 reflection = glassReflection(hit, viewToWorld * reflect(-glassEye, normal), viewToWorld * normal,
+            dot(normal, glassEye), false, reflectedLamps);
           float incidence = dot(viewToWorld * normal, windowSunDirection);
           float direct = 0.0;
           if (incidence > ${minSunIncidence} && windowSunAmount > 0.0) {
@@ -221,7 +239,7 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
             vec3 base = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb;
             base *= 1.0 - shade * ${glassSunResponse.shade};
             base = mix(base, windowSunTint, direct * ${glassSunResponse.scatter});
-            vec3 color = (base * baseWeight + glassWindowTint * reflection.x + glassLightTint * reflection.y)
+            vec3 color = (base * baseWeight + glassWindowTint * reflection.x + reflectedLamps)
               / max(diffuseColor.a, .0001);
             outgoingLight = sRGBTransferEOTF(vec4(color, 1.0)).rgb;
           }
@@ -267,7 +285,6 @@ const fragmentShader = `
   uniform sampler2D frameSurface;
   uniform sampler2D sunOcclusion;
   uniform float cafeContactStrength;
-  uniform highp sampler3D lampField;
   uniform vec2 texel;
   uniform vec4 selectionBounds;
   uniform vec3 strokeColor;
@@ -275,7 +292,6 @@ const fragmentShader = `
   uniform vec3 roomOrigin;
   uniform vec3 roomSpan;
   uniform vec3 insideFill;
-  uniform vec3 lampTint;
   uniform vec3 lightningTint;
   uniform vec2 cameraScale;
   uniform vec2 cameraOffset;
@@ -305,9 +321,11 @@ const fragmentShader = `
   ${streetSunlightShader}
   ${roomFloorShadowShader}
   ${cafeCounterShadowShader}
+  ${displayBounceShader}
+  ${displayDaylightShader}
   ${windowLightShader}
   ${tabletopShadowShader}
-  ${plasterLightShader}
+  ${cafeLampLightShader}
 
   float worldDepth(vec2 loc) {
     float value = texture2D(frameDepth, loc).r;
@@ -373,7 +391,7 @@ const fragmentShader = `
       + lift * vec3(${glassFootLighting.tint.map(value => value.toFixed(2)).join(', ')});
   }
 
-  vec3 applyRoomLighting(vec3 rgb, float depth, bool smoothLighting, out float inkExposure, out vec3 position) {
+  vec3 applyRoomLighting(vec3 rgb, float depth, vec3 normal, out float inkExposure, out vec3 position) {
     vec2 ray = (vUv * 2.0 - 1.0 - cameraOffset) * cameraScale;
     if (perspective) ray *= depth;
     position = (cameraWorld * vec4(ray, -depth, 1.0)).xyz;
@@ -385,19 +403,34 @@ const fragmentShader = `
       if (roomPoint.z > 1.0) graded += exteriorLift * rgb * (vec3(1.0) - rgb);
       return graded;
     }
-    vec3 interiorGrade = mix(vec3(1.0), lightGrade, exteriorInfluence);
-    float albedo = 0.34 + 0.66 * max(rgb.r, max(rgb.g, rgb.b));
-    float intensity = 0.0;
+    float reach = cafeDaylightStrength >= 0.0 ? windowDaylightReach(position) : 1.0;
+    if (cafeDaylightStrength > 0.0) reach *= sampleCafeWindowSky(position, normal);
+    vec3 interiorGrade = mix(vec3(1.0), lightGrade, exteriorInfluence * mix(.30, 1.0, reach));
+    float albedo = .34 + .66 * max(rgb.r, max(rgb.g, rgb.b));
+    vec4 reflectedLamp = vec4(0.0);
+    vec4 flux = vec4(0.0);
+    vec3 specular;
     if (lampStrength > 0.0) {
-      intensity = lampStrength * (smoothLighting ? samplePlasterLight(position) : texture(lampField, roomPoint).r);
+      flux = sampleCafeLampLight(position, normal, true, reflectedLamp, vec3(0.0), specular) * lampStrength;
+      reflectedLamp *= lampStrength;
     }
+    float intensity = flux.a;
+    float excess = max(0.0, intensity - ${lampHighlights.knee});
+    float softened = min(intensity, ${lampHighlights.knee})
+      + ${lampHighlights.headroom} * excess / (${lampHighlights.headroom} + excess);
+    vec3 directLight = flux.rgb * (softened / max(.0001, intensity));
+    float ambientExposure = cafeDaylightStrength >= 0.0
+      ? 1.0 - (1.0 - localCafeDaylight(reach)) * (1.0 - .88 * flash) : insideExposure;
+    float exposure = 1.0 - (1.0 - ambientExposure) * exp(-${lampBounce.exposure} * reflectedLamp.a);
     float bounce = flash * mix(${lightningBounce.minimum}, 1.0, roomPoint.z * roomPoint.z);
-    inkExposure = .12 + .88 * insideExposure;
-    return (rgb * interiorGrade + albedo * insideFill) * insideExposure
-      + albedo * (lampTint * intensity + lightningTint * bounce);
+    inkExposure = .12 + .88 * exposure;
+    return (rgb * interiorGrade + albedo * insideFill) * exposure
+      + albedo * (directLight + reflectedLamp.rgb * ${lampBounce.color} + lightningTint * bounce);
   }
 
   ${streetLightEffectsShader}
+  ${cafeDaylightShader}
+  ${cafeWindowSkyShader}
 
   float cloudMask(vec4 surface) {
     return step(.98, min(surface.g, surface.b));
@@ -460,7 +493,10 @@ const fragmentShader = `
       bool smoothLighting = smoothProp || abs(surface.a - ${smoothLightingAlpha}) < .004;
       float inkExposure;
       vec3 position;
-      rgb = applyRoomLighting(rgb, center, smoothLighting, inkExposure, position);
+      bool glassFoot = surface.a > .95 && surface.r < .04 && surface.g < .04 && abs(surface.b - .75) < .035;
+      vec3 normal = surface.a > .5 && !glassFoot ? normalize(mat3(cameraWorld) * (surface.xyz * 2.0 - 1.0)) : vec3(0.0);
+      vec3 baseColor = rgb;
+      rgb = applyRoomLighting(rgb, center, normal, inkExposure, position);
       float bend = max(left + right, up + down) - 2.0 * center;
       bool street = perspective && hasStreet && position.z >= ${streetInkBand.frontZ.toFixed(2)}
         && position.y >= ${streetInkBand.bottom} && position.y <= ${streetInkBand.top};
@@ -475,7 +511,10 @@ const fragmentShader = `
       rgb = applyStreetSunlight(rgb, position);
       rgb += streetLightBloom(center) + streetAtmosphere(position);
       rgb = applyRoomFloorShadow(rgb, position, cafeContactStrength);
-      bool glassFoot = surface.a > .95 && surface.r < .04 && surface.g < .04 && abs(surface.b - .75) < .035;
+      if (hasCafeDisplayLight && surface.a > .5 && !glassFoot) {
+        float bounce = sampleCafeDisplayLight(position, normal);
+        rgb += bounce * vec3(${displayBounceTint.map(channel => channel.toFixed(2)).join(', ')}) * (.22 + .78 * baseColor);
+      }
       if (!glassFoot) rgb = applyWindowSunlight(rgb, position, surface);
       rgb = applyCafeCounterShadow(rgb, position, cafeContactStrength);
       if (glassFoot) rgb = lightGlassFoot(rgb);
@@ -533,8 +572,10 @@ export class WebGLPixelRenderer {
     });
 
     this.surfaceMaterials = new WeakMap();
-    this.cafeWindowOnly = { value: false };
-    this.glassLights = { glassLight: { value: [0, 0] }, glassLightTint: { value: [1, 1, 1] } };
+    this.cafeLightingUniforms = { cafeWindowOnly: { value: false }, cafeAmbientScale: { value: 1 } };
+    this.sceneAmbient = 1;
+    this.glassLights = { glassLight: { value: [0, 0] },
+      glassProfiles: { value: glassLampProfiles(defaultCafeLampAppearance).map(profile => new THREE.Vector4(...profile)) } };
     this.selectionCenter = new THREE.Vector3();
     this.outlinedSlot = { value: 0 };
     this.target = new THREE.WebGLRenderTarget(1, 1, {
@@ -553,24 +594,25 @@ export class WebGLPixelRenderer {
     this.displayGlows = [];
 
     const ink = inkStyle.color.map(channel => channel / 255);
-    const lights = new THREE.Data3DTexture(getLampField(), ...lampGrid.size);
-    lights.format = THREE.RedFormat;
-    lights.type = THREE.UnsignedByteType;
-    lights.minFilter = lights.magFilter = THREE.LinearFilter;
-    lights.needsUpdate = true;
+    const cafeLampTextures = createCafeLampTextures();
     this.daylightStrength = 1;
     this.roomDaylight = 1;
     this.contactDaylight = 1;
     this.sunTransmission = 1;
     this.flash = 0;
-    this.lampAppearance = defaultLampAppearance;
-    this.lampLevel = defaultLampAppearance.strength;
-    this.contactLampLevel = defaultLampAppearance.strength;
+    this.lampAppearance = defaultCafeLampAppearance;
+    this.lampLevel = defaultCafeLampAppearance.peak;
+    this.contactLampLevel = 0;
     this.uniforms = {
       ...this.streetLightEffects.uniforms,
       frameColor: { value: this.target.texture },
       frameDepth: { value: this.target.depthTexture },
       frameSurface: { value: this.target.textures[1] },
+      hasCafeDisplayLight: { value: false },
+      cafeDisplayEmitter: { value: new THREE.Vector4() },
+      cafeDisplayRearEmitter: { value: new THREE.Vector3() },
+      cafeDisplayOcclusion: { value: null },
+      cafeDisplayDaylight: { value: 0 },
       roomFloorShadow: { value: null },
       hasRoomFloorShadow: { value: false },
       roomFloorBounds: { value: new THREE.Vector4() },
@@ -607,10 +649,14 @@ export class WebGLPixelRenderer {
       windowBlockerCount: { value: 0 },
       windowDepth: { value: 0 },
       windowSpread: { value: 0 },
+      windowFeather: { value: new THREE.Vector4() },
+      windowFrameShade: { value: 0 },
       windowSunAmount: { value: 0 },
       windowShadowBias: { value: 0 },
       windowOcclusion: { value: false },
-      lampField: { value: lights },
+      hasCafeLampOcclusion: { value: false },
+      cafeLampOcclusionMap: { value: null },
+      cafeLampProjection: { value: null },
       texel: { value: new THREE.Vector2(1, 1) },
       selectionBounds: { value: new THREE.Vector4(1, 1, 0, 0) },
       strokeColor: { value: new THREE.Vector3(...ink) },
@@ -619,7 +665,12 @@ export class WebGLPixelRenderer {
       roomOrigin: { value: new THREE.Vector3(...worldLampBounds.origin) },
       roomSpan: { value: new THREE.Vector3(...worldLampBounds.span) },
       insideFill: { value: new THREE.Vector3(...trackLightColor.fill) },
-      lampTint: { value: new THREE.Vector3(...defaultLampAppearance.tint) },
+      cafeLampGeometry: { value: cafeLampTextures.geometry },
+      cafeLampCells: { value: cafeLampTextures.cells },
+      cafeLampCellBand: { value: 1 },
+      activeCafeLamps: { value: activeCafeLampMask(defaultCafeLampAppearance) },
+      lampProfiles: { value: defaultCafeLampAppearance.profiles.map(profile => new THREE.Vector4(...profile)) },
+      lampSpreadProfiles: { value: defaultCafeLampAppearance.spreadProfiles.map(profile => new THREE.Vector4(...profile)) },
       lightningTint: { value: new THREE.Vector3(...lightningBounce.tint) },
       exteriorInfluence: { value: trackLightColor.exteriorInfluence },
       cameraScale: { value: new THREE.Vector2(1, 1) },
@@ -627,6 +678,9 @@ export class WebGLPixelRenderer {
       cameraWorld: { value: new THREE.Matrix4() },
       lampStrength: { value: 1 },
       insideExposure: { value: 1 },
+      cafeDaylightStrength: { value: -1 },
+      hasCafeWindowSky: { value: false },
+      cafeWindowSkyAtlas: { value: null },
       flash: { value: 0 },
       paletteStep: { value: inkStyle.paletteStep / 255 },
       hasClouds: { value: false },
@@ -640,6 +694,10 @@ export class WebGLPixelRenderer {
       perspective: { value: false }
     };
     for (const name of windowLightUniforms) this.glassLights[name] = this.uniforms[name];
+    for (const name of ['hasCafeLampOcclusion', 'cafeLampOcclusionMap', 'cafeLampProjection', 'cafeLampGeometry', 'cafeLampCells',
+      'cafeLampCellBand', 'activeCafeLamps']) {
+      this.glassLights[name] = this.uniforms[name];
+    }
     const material = new THREE.ShaderMaterial({
       uniforms: this.uniforms, vertexShader, fragmentShader, depthTest: false,
       depthWrite: false, blending: THREE.NoBlending, toneMapped: false
@@ -666,7 +724,8 @@ export class WebGLPixelRenderer {
 
   setLight(look, sunlight = null, sunShadow = null) {
     this.counterMirror?.invalidate();
-    this.cafeWindowOnly.value = Boolean(look.cafeWindowOnly);
+    this.cafeLightingUniforms.cafeWindowOnly.value = Boolean(look.cafeWindowOnly);
+    this.sceneAmbient = look.ambient;
     this.uniforms.lightGrade.value.set(...look.grade);
     this.exteriorLift = look.exteriorLift;
     this.daylightStrength = look.strength;
@@ -684,6 +743,9 @@ export class WebGLPixelRenderer {
     this.uniforms.windowSunDirection.value.set(...sunlight.direction);
     this.uniforms.windowDepth.value = sunlight.z;
     this.uniforms.windowSpread.value = sunlight.spread;
+    const feather = sunlight.feather ?? sunFeather;
+    this.uniforms.windowFeather.value.set(feather.near, feather.limit, feather.spillWidth, feather.spillStrength);
+    this.uniforms.windowFrameShade.value = feather.frameShade;
     this.uniforms.windowSlope.value.set(...sunlight.slope);
     this.uniforms.windowOutline.value.set(...sunlight.outline);
     this.uniforms.windowPaneCount.value = sunlight.panes.length;
@@ -709,11 +771,16 @@ export class WebGLPixelRenderer {
     this.uniforms.flash.value = strength;
   }
 
-  setLampAppearance(appearance, cafeLampField = true) {
+  setLampAppearance(appearance, cafeLampField, contactLevel) {
+    this.contactLampLevel = contactLevel;
+    this.lampLevel = cafeLampField ? appearance.peak : 0;
+    if (this.lampAppearance === appearance) return;
     this.lampAppearance = appearance;
-    this.contactLampLevel = appearance.strength;
-    this.lampLevel = cafeLampField ? appearance.strength : 0;
-    this.uniforms.lampTint.value.set(...appearance.tint);
+    this.uniforms.cafeLampCellBand.value = Number(appearance.peak <= defaultCafeLampAppearance.peak);
+    this.uniforms.activeCafeLamps.value = activeCafeLampMask(appearance);
+    appearance.profiles.forEach((profile, i) => this.uniforms.lampProfiles.value[i].set(...profile));
+    appearance.spreadProfiles.forEach((profile, i) => this.uniforms.lampSpreadProfiles.value[i].set(...profile));
+    glassLampProfiles(appearance).forEach((profile, i) => this.glassLights.glassProfiles.value[i].set(...profile));
   }
 
   setSelectionBounds(mesh, camera, projection, padding = 0) {
@@ -743,7 +810,7 @@ export class WebGLPixelRenderer {
     const shadows = material.riverShadows ?? null;
     const previous = this.surfaceMaterials.get(material);
     if (previous?.shadows === shadows && previous.selected === selected) return;
-    writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeWindowOnly, this.glassLights,
+    writeSurfaceNormal(material, selected, this.outlinedSlot, this.uniforms.cafeContactStrength, this.cafeLightingUniforms, this.glassLights,
       this.streetReflection.uniforms, this.streetGlassUniforms);
     this.surfaceMaterials.set(material, { shadows, selected });
   }
@@ -790,7 +857,6 @@ export class WebGLPixelRenderer {
   render(scene, camera, outlined, modelOutline) {
     if (this.context.isContextLost()) return;
     glassLightLevels(this.glassLights.glassLight.value, this.roomDaylight, this.sunTransmission, this.lampAppearance, this.flash);
-    glassLampColor(this.glassLights.glassLightTint.value, this.lampAppearance.tone);
     const first = !!camera.isPerspectiveCamera;
     const preset = first ? inkStyle.first : inkStyle.iso;
     this.uniforms.perspective.value = first;
@@ -803,8 +869,13 @@ export class WebGLPixelRenderer {
     this.uniforms.cameraOffset.value.set(first ? 0 : projection[12], first ? 0 : projection[13]);
     this.outlinedSlot.value = modelOutline?.slot ?? 0;
     this.setSelectionBounds(outlined ?? modelOutline?.bounds, camera, projection, modelOutline ? .24 : 0);
-    this.uniforms.lampStrength.value = lampGain(this.daylightStrength, first) * this.lampLevel;
-    this.uniforms.insideExposure.value = roomExposure(this.roomDaylight, this.lampLevel, this.flash);
+    const cafe = this.cafeLightingUniforms.cafeWindowOnly.value;
+    const flashFill = .37 * this.flash;
+    this.cafeLightingUniforms.cafeAmbientScale.value = (cafeBaseAmbient + flashFill) / Math.max(.01, this.sceneAmbient + flashFill);
+    this.uniforms.lampStrength.value = lampGain(cafe ? cafeLampReferenceDaylight : this.daylightStrength) * this.lampLevel;
+    this.uniforms.insideExposure.value = roomExposure(this.roomDaylight, this.flash);
+    this.uniforms.cafeDaylightStrength.value = cafe ? windowDaylightStrength(this.roomDaylight, this.sunTransmission) : -1;
+    this.uniforms.cafeDisplayDaylight.value = this.glassLights.glassLight.value[0];
     this.uniforms.cafeContactStrength.value = cafeContactShadowStrength(this.contactDaylight, this.contactLampLevel, this.flash);
     const tableShadows = scene.tabletopShadows;
     const regions = tableShadows?.regions ?? [];
@@ -823,13 +894,19 @@ export class WebGLPixelRenderer {
     let streetOptics;
     this.displayGlows.length = 0;
     let roomFloorShadow;
+    let cafeWindowSky;
     let cafeCounterShadows;
+    let cafeDisplayBounce;
+    let cafeLampOcclusion;
     scene.traverseVisible(object => {
       if (first && object.riverMirror) water = object;
       if (first && object.streetSunlight) streetSunlight = object.streetSunlight;
       if (first && object.streetOptics) streetOptics = object.streetOptics;
       if (object.roomFloorShadow) roomFloorShadow = object.roomFloorShadow;
+      if (cafe && object.cafeWindowSky) cafeWindowSky = object.cafeWindowSky;
       if (object.cafeCounterShadows) cafeCounterShadows = object.cafeCounterShadows;
+      if (object.cafeDisplayBounce) cafeDisplayBounce = object.cafeDisplayBounce;
+      if (object.cafeLampOcclusion) cafeLampOcclusion = object.cafeLampOcclusion;
       if (!object.isMesh) return;
       const { material } = object;
       if (material.userData.displaySpill) this.displayGlows.push(object);
@@ -840,6 +917,8 @@ export class WebGLPixelRenderer {
     this.uniforms.hasClouds.value = hasClouds;
     this.uniforms.hasStreet.value = hasStreet;
     this.uniforms.hasRoomFloorShadow.value = Boolean(roomFloorShadow);
+    this.uniforms.hasCafeWindowSky.value = Boolean(cafeWindowSky);
+    this.uniforms.cafeWindowSkyAtlas.value = cafeWindowSky?.texture ?? null;
     if (roomFloorShadow) {
       const { region, texture } = roomFloorShadow;
       this.uniforms.roomFloorShadow.value = texture;
@@ -847,6 +926,16 @@ export class WebGLPixelRenderer {
       this.uniforms.roomFloorFront.value = region.front;
     }
     this.uniforms.hasCafeCounterShadow.value = Boolean(cafeCounterShadows);
+    this.uniforms.hasCafeDisplayLight.value = Boolean(cafeDisplayBounce);
+    this.uniforms.hasCafeLampOcclusion.value = Boolean(cafeLampOcclusion);
+    this.uniforms.cafeLampOcclusionMap.value = cafeLampOcclusion?.texture ?? null;
+    this.uniforms.cafeLampProjection.value = cafeLampOcclusion?.projection ?? null;
+    if (cafeDisplayBounce) {
+      const { front, rear, spread, texture } = cafeDisplayBounce;
+      this.uniforms.cafeDisplayEmitter.value.set(front.x, front.y, front.z, spread);
+      this.uniforms.cafeDisplayRearEmitter.value.copy(rear);
+      this.uniforms.cafeDisplayOcclusion.value = texture;
+    }
     this.uniforms.hasCounterMirror.value = false;
     if (cafeCounterShadows) {
       this.uniforms.cafeCounterShadow.value = cafeCounterShadows.texture;

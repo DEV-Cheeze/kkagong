@@ -4,7 +4,7 @@ export const ceramicShadowTint = [1, .95, .87];
 const shadowMaterials = new WeakMap();
 const { smoothstep } = THREE.MathUtils;
 
-function shadeSurface(mesh, sample) {
+export function shadeSurface(mesh, sample) {
   const points = mesh.geometry.getAttribute('position');
   const normals = mesh.geometry.getAttribute('normal');
   const shades = new Float32Array(points.count);

@@ -7,7 +7,8 @@ export const sunlightShadowBias = .016;
 export const minSunIncidence = .025;
 export const minFloorIncidence = .28;
 export const minShadowIncidence = .14;
-export const sunFeather = { near: .014, growth: .0045, limit: .044, spillWidth: 1.9, spillStrength: .16 };
+export const sunFeather = { near: .014, growth: .0045, limit: .044, spillWidth: 1.9, spillStrength: .16, frameShade };
+export const cafeSunFeather = { near: .032, growth: .012, limit: .104, spillWidth: 2.35, spillStrength: .29, frameShade: .12 };
 
 function projectBlockers(blockers, plane, [slopeX, slopeY]) {
   const length = Math.hypot(slopeX, slopeY);
@@ -50,11 +51,12 @@ export function projectWindowLight(look, window, blind) {
   }
   if (!panes.length) return null;
 
+  const feather = window.feather ?? sunFeather;
   const tint = new THREE.Color(moonlit ? look.moonColor : look.beamColor).getHex(THREE.SRGBColorSpace);
   return {
     min: window.min, max: window.max, z: window.z, direction, slope, outline, panes,
     blockers: projectBlockers(window.blockers ?? [], window.z, slope),
-    spread: sunFeather.growth / Math.max(.25, Math.abs(direction[2])),
+    feather, spread: feather.growth / Math.max(.25, Math.abs(direction[2])),
     amount, moonlit, sourceColor: moonlit ? look.moonColor : look.sunColor,
     color: [(tint >>> 16) / 255, (tint >>> 8 & 255) / 255, (tint & 255) / 255]
   };
@@ -78,8 +80,9 @@ export function sampleWindowSunlight(light, x, y, z, sample) {
   const distance = light.z - z;
   const windowX = x + distance * light.slope[0];
   const windowY = y + distance * light.slope[1];
-  const radius = Math.min(sunFeather.limit, sunFeather.near + Math.abs(distance) * light.spread);
-  const spillRadius = radius * sunFeather.spillWidth;
+  const feather = light.feather ?? sunFeather;
+  const radius = Math.min(feather.limit, feather.near + Math.abs(distance) * light.spread);
+  const spillRadius = radius * feather.spillWidth;
   if (rectangleCoverage(light.outline, windowX, windowY, spillRadius) <= 0) return false;
 
   let blocked = 0;
@@ -101,8 +104,8 @@ export function sampleWindowSunlight(light, x, y, z, sample) {
   const outline = rectangleCoverage(light.outline, windowX, windowY, radius);
   const direct = Math.min(1, panes);
   const fringe = Math.max(0, Math.min(1, spread) - direct);
-  sample.light = amount * (direct + fringe * sunFeather.spillStrength);
-  sample.shade = amount * frameShade * Math.max(0, outline - panes);
+  sample.light = amount * (direct + fringe * feather.spillStrength);
+  sample.shade = amount * feather.frameShade * Math.max(0, outline - panes);
   return true;
 }
 

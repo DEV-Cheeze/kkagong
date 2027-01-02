@@ -7,7 +7,7 @@ import { counterReflectionLayer } from './counter-mirror.js';
 import { cafeAtmosphere, homeLight, makeAtmosphere, seoulClock, seoulSolarDay } from './atmosphere.js';
 import { createStreet, createWindowFlash } from './street.js';
 import { streetReflectionLayer } from './street-reflection.js';
-import { cafeFlashStrength, cafeStorefrontShell, ceilingLamps, defaultLampAppearance, lampAppearance, room } from './cafe-lighting.js';
+import { cafeFlashStrength, cafeLampAppearance, cafeLampFade, cafeStorefrontShell, ceilingLamps, defaultCafeLampAppearance, defaultLampAppearance, lampAppearance, pendantSpreadScale, room } from './cafe-lighting.js';
 import { createAvatarFrames } from './avatar-art.js';
 import { collectDisplayEmitter, lightAvatarFromDisplays } from './props/display-light.js';
 import { createCheerNote, findCheerNoteSpot } from './props/cheer-note-stack.js';
@@ -16,7 +16,7 @@ import { createCafeBarista } from './cafe-barista.js';
 import { fullCupMs, remainingCoffee } from './coffee-state.js';
 import { createMyRoom } from './my-room.js';
 import { riverFrameMs } from './river-view.js';
-import { projectWindowLight } from './window-sunlight.js';
+import { cafeSunFeather, projectWindowLight } from './window-sunlight.js';
 import { createCloudField } from './sky-clouds.js';
 import { createTabletopShadows } from './tabletop-shadows.js';
 
@@ -34,6 +34,7 @@ const ASSETS = './assets/';
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const cafeWindowLimit = (room.halfWidth - .082) * room.widthScale;
 const cafeSunWindow = {
+  feather: cafeSunFeather,
   facing: 1, z: room.frontZ,
   min: [-cafeWindowLimit, .001, room.backZ + .075],
   max: [cafeWindowLimit, room.height, room.frontZ - .135],
@@ -84,63 +85,80 @@ function seatPicks(seats, widthScale) {
   });
 }
 
-function lensGlowTexture(tone) {
-  return canvasTexture(24, 24, ctx => {
-    const rings = [
-      [.96, 250, 182, 92, .079], [.78, 255, 194, 105, .157],
-      [.61, 255, 210, 135, .255], [.46, 255, 222, 158, .385],
-      [.32, 255, 235, 185, .645], [.19, 255, 250, 223, .92]
-    ].map(([limit, r, g, b, alpha]) => {
-      const rgb = [r, g, b].map(channel => Math.round(THREE.MathUtils.lerp(channel, 255, tone)));
-      return [limit, `rgba(${rgb.join(',')},${alpha})`];
-    });
-    for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) {
-      const distance = Math.hypot(x - 11.5, y - 11.5) / 12;
-      let color;
-      for (const [limit, ring] of rings) {
-        if (distance <= limit) color = ring;
-      }
-      if (!color) continue;
-      ctx.fillStyle = color;
-      ctx.fillRect(x, y, 1, 1);
+function lensGlowTexture(pendant = false, tone = 0) {
+  const size = 64;
+  const warmth = pendant ? 1 - tone : 0;
+  return canvasTexture(size, size, ctx => {
+    const pixels = ctx.createImageData(size, size);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const radius = Math.hypot(x + .5 - size / 2, y + .5 - size / 2) / (size / 2);
+      const edge = 1 - THREE.MathUtils.smoothstep(radius, .0, 1);
+      const alpha = Math.exp(-(pendant ? 4.8 : 7) * radius * radius) * edge;
+      const fringe = THREE.MathUtils.smoothstep(radius, .06, .52);
+      const green = Math.round(255 - warmth * (6 + 86 * fringe));
+      const blue = Math.round(255 - warmth * (21 + 136 * fringe));
+      pixels.data.set([255, green, blue, Math.round(255 * alpha)], (y * size + x) * 4);
     }
+    ctx.putImageData(pixels, 0, 0);
   });
 }
 
 function buildLensGlows(scene) {
   const group = groupAt(scene);
-  let active = defaultLampAppearance;
-  const material = new THREE.MeshBasicMaterial({ map: lensGlowTexture(active.tone), transparent: true, depthWrite: false });
-  const spots = ceilingLamps.map(lamp => {
-    const direction = new THREE.Vector3(...lamp.direction);
-    const size = lamp.power > .65 ? .41 : .33;
-    const position = new THREE.Vector3(...lamp.source).addScaledVector(direction, .051);
+  group.name = 'cafe-lens-glows';
+  let active = defaultCafeLampAppearance;
+  const whiteGlow = new THREE.Color('#ffffff');
+  const trackTexture = lensGlowTexture();
+  const materials = [];
+  function addGlow(position, size, circuit, direction) {
     position.x *= room.widthScale;
-    direction.x *= room.widthScale;
-    direction.normalize();
-    const glow = plane(group, material, position.x, position.y, position.z, size, size);
-    glow.scale.setScalar(active.glowScale);
+    const material = materials[circuit] ??= new THREE.MeshBasicMaterial({
+      map: direction ? trackTexture : lensGlowTexture(true, active.groups[circuit].tone),
+      color: direction ? new THREE.Color().setRGB(...active.groups[circuit].color, THREE.SRGBColorSpace) : whiteGlow,
+      transparent: true, depthWrite: false, toneMapped: Boolean(direction)
+    });
+    const width = direction ? size : size * pendantSpreadScale;
+    const glow = plane(group, material, position.x, position.y, position.z, width, width);
+    glow.scale.setScalar(active.groups[circuit].glowScale);
     glow.renderOrder = 16;
-    return { glow, direction };
+    return { glow, direction, circuit };
+  }
+  const spots = ceilingLamps.flatMap(({ pendant, source, direction, power, group: circuit }) => {
+    if (pendant === 'drop') {
+      const [x, y, z] = source;
+      return [addGlow(new THREE.Vector3(x, y + .046, z), .47, circuit), addGlow(new THREE.Vector3(x, y - .10, z), .30, circuit)];
+    }
+    const position = new THREE.Vector3(...source);
+    if (pendant) return [addGlow(position, .45, circuit)];
+    const axis = new THREE.Vector3(...direction);
+    position.addScaledVector(axis, .051);
+    axis.x *= room.widthScale;
+    return [addGlow(position, power > .65 ? .44 : .36, circuit, axis.normalize())];
   });
   const view = new THREE.Vector3();
   group.visible = false;
   return {
     setLampAppearance(appearance) {
-      if (appearance.tone !== active.tone) {
-        material.map.dispose();
-        material.map = lensGlowTexture(appearance.tone);
+      for (const [i, material] of materials.entries()) {
+        const { tone, color } = appearance.groups[i];
+        if (material.map === trackTexture) material.color.setRGB(...color, THREE.SRGBColorSpace);
+        else if (tone !== active.groups[i].tone) {
+          material.map.dispose();
+          material.map = lensGlowTexture(true, tone);
+        }
       }
-      for (const { glow } of spots) glow.scale.setScalar(appearance.glowScale);
+      for (const { glow, circuit } of spots) glow.scale.setScalar(appearance.groups[circuit].glowScale);
       active = appearance;
     },
     update(camera, daylightStrength) {
-      group.visible = !!camera && active.glowStrength > 0;
+      group.visible = !!camera && active.peak > 0;
       if (!group.visible) return;
-      material.opacity = Math.min(1, (.86 + (1 - daylightStrength) * .13) * Math.sqrt(active.glowStrength));
-      for (const { glow, direction } of spots) {
+      for (const [i, material] of materials.entries()) {
+        material.opacity = Math.min(1, (.86 + (1 - daylightStrength) * .13) * Math.sqrt(active.groups[i].glowStrength));
+      }
+      for (const { glow, direction, circuit } of spots) {
         view.subVectors(camera.position, glow.position);
-        glow.visible = view.dot(direction) > .09;
+        glow.visible = active.groups[circuit].glowStrength > 0 && (!direction || view.dot(direction) > .09);
         if (glow.visible) glow.quaternion.copy(camera.quaternion);
       }
     }
@@ -215,7 +233,11 @@ export async function createScene(options) {
     const { SoftwareRenderer } = await import('./software-renderer.js');
     renderer = new SoftwareRenderer(options.canvas);
   }
-  return new CafeScene(options, { woman: createAvatarFrames(woman), man: createAvatarFrames(man) }, renderer, barista);
+  const world = new THREE.Scene();
+  const cafe = groupAt(world);
+  const map = await createCafeMap(cafe);
+  return new CafeScene(options, { woman: createAvatarFrames(woman), man: createAvatarFrames(man) },
+    renderer, barista, world, cafe, map);
 }
 
 class CafeScene {
@@ -227,7 +249,7 @@ class CafeScene {
     onSpaceGap = () => {}, onBlind = () => {}, spaceHeadroom = () => 70, seated = true, tableProp = 'none', tablePropColor = 'black',
     onTablePropBlocked = () => {}, onTablePropChange = () => {},
     onCheerNote = () => {}, onCheerNoteHover = () => {}
-  }, frames, renderer, baristaSheet) {
+  }, frames, renderer, baristaSheet, world, cafe, map) {
     this.canvas = canvas;
     this.viewport = viewport;
     this.onSeat = onSeat;
@@ -250,19 +272,21 @@ class CafeScene {
     this.frames = frames;
     this.renderer = renderer;
     this.renderer.shadowMap.needsUpdate = true;
-    this.world = new THREE.Scene();
+    this.world = world;
     this.world.tabletopShadows = createTabletopShadows();
     this.interiorColor = indoorDay.clone();
     this.lightTint = new THREE.Color();
     this.lights = lighting(this.world);
-    this.cafe = groupAt(this.world);
-    this.map = createCafeMap(this.cafe);
+    this.cafe = cafe;
+    this.map = map;
     this.mapBounds = roomBounds(this.map.root);
     this.barista = createCafeBarista(this.cafe, this.map.baristaStation, baristaSheet);
     this.baristaPin = new THREE.Vector3();
     this.space = 'cafe';
     this.myRoom = null;
     this.lamp = defaultLampAppearance;
+    this.cafeLamp = defaultCafeLampAppearance;
+    this.cafeLampFades = [];
     this.lensGlows = buildLensGlows(this.cafe);
     this.windowFlash = createWindowFlash(this.cafe);
     const clock = seoulClock();
@@ -449,12 +473,50 @@ class CafeScene {
     if (this.space === 'my-room') this.setBlindOpenness(this.myRoom.blind.openness === 1 ? 0 : 1);
   }
 
-  setLampSettings(settings) {
+  setLampSettings(settings, cafeSettings) {
     this.lamp = lampAppearance(settings);
-    this.map.setLampAppearance(this.lamp);
-    this.lensGlows.setLampAppearance(this.lamp);
     this.conditionsChanged = true;
+    this.setCafeLampSettings(cafeSettings, settings);
+  }
+
+  setCafeLampSettings(settings, fallback) {
+    const previous = this.cafeLampTarget;
+    const target = cafeLampAppearance(settings, fallback);
+    const now = performance.now();
+    this.cafeLampTarget = target;
+    this.cafeLampFades = previous && this.space === 'cafe' && !reducedMotion && !document.hidden
+      ? target.groups.map(({ strength }, index) => {
+        const old = previous.groups[index].strength;
+        const fade = this.cafeLampFades[index];
+        if (strength === old) return fade;
+        if (!fade && (strength > 0) === (old > 0)) return undefined;
+        const from = this.cafeLamp.groups[index].strength;
+        if (from !== strength) return { from, start: now, duration: strength > from ? 300 : 420 };
+      }) : [];
+    this.updateCafeLamp(now);
     this.invalidate();
+  }
+
+  updateCafeLamp(now) {
+    const target = this.cafeLampTarget;
+    const strengths = this.cafeLampFades.map((fade, index) => {
+      if (!fade) return undefined;
+      const progress = (now - fade.start) / fade.duration;
+      if (progress >= 1 || document.hidden || this.space !== 'cafe') {
+        this.cafeLampFades[index] = undefined;
+        return undefined;
+      }
+      const eased = THREE.MathUtils.smoothstep(progress, 0, 1);
+      return THREE.MathUtils.lerp(fade.from, target.groups[index].strength, eased);
+    });
+    const fading = strengths.some(strength => strength !== undefined);
+    this.cafeLamp = fading ? cafeLampFade(target, strengths) : target;
+    this.lensGlows.setLampAppearance(this.cafeLamp);
+    if (this.space === 'cafe') {
+      this.map.setLampAppearance(this.cafeLamp, this.cafeConditions.interiorDaylight);
+      this.renderer.setLampAppearance(this.cafeLamp, true, 0);
+    }
+    return fading;
   }
 
   applyLighting() {
@@ -465,6 +527,7 @@ class CafeScene {
       ...homeLight, strength: outside.strength, direct: outside.direct, interiorDaylight: outside.interiorDaylight
     };
     const windowLight = solo ? this.myRoom.windowLight(outside) : projectWindowLight(outside, cafeSunWindow);
+    if (!solo) this.map.setLampAppearance(this.cafeLamp, outside.interiorDaylight);
     this.tableWindowLight = windowLight;
     const sunPosition = windowLight ? windowLight.direction.map(axis => axis * 14) : look.sun;
     const { sun, hemisphere, ambient } = this.lights;
@@ -492,9 +555,10 @@ class CafeScene {
       shadowCamera.updateProjectionMatrix();
     }
     const contactDaylight = solo ? outside.interiorDaylight * this.myRoom.blind.openness : look.interiorDaylight;
-    this.renderer.setLight({ ...look, sun: sunPosition, cafeWindowOnly: !solo, contactDaylight }, windowLight, sun.shadow);
+    this.renderer.setLight({ ...look, sun: sunPosition, ambient: this.lightingAmbient, cafeWindowOnly: !solo, contactDaylight },
+      windowLight, sun.shadow);
     this.setSunTransmission(this.sunTransmission);
-    this.renderer.setLampAppearance(this.lamp, !solo);
+    this.renderer.setLampAppearance(this.cafeLamp, !solo, solo ? this.lamp.strength : 0);
     this.renderer.shadowMap.needsUpdate = true;
     this.interiorColor.copy(indoorNight).lerp(indoorDay, solo ? Math.min(1, look.ambient) : outside.interiorDaylight);
     if (solo) {
@@ -1286,6 +1350,7 @@ class CafeScene {
       if (flash !== this.flash) this.applyFlash(flash);
       this.drawVisitors();
     }
+    const fadingCafeLamps = this.cafeLampFades.some(Boolean) && this.updateCafeLamp(now);
     const stir = this.updateDrinkTurn(now);
     const tabletopModels = [...this.tableSetting.models];
     if (cafe) {
@@ -1295,7 +1360,7 @@ class CafeScene {
       tabletopModels.push(...this.myRoom.tabletopModels);
     }
     this.world.tabletopShadows.update(tabletopModels, this.tableWindowLight, this.sunTransmission,
-      this.lamp, cafe ? null : this.myRoom.tabletopLights);
+      cafe ? this.cafeLamp : this.lamp, cafe ? null : this.myRoom.tabletopLights);
     this.player.visible = this.seated && !isFirst;
     let animatedRoom = false;
     let baristaAt = Infinity;
@@ -1354,7 +1419,7 @@ class CafeScene {
       this.markerPoint.set(x, cafe ? 1.90 : height + 1.31, z).project(this.ortho);
       this.onMarker(this.seated ? { x: this.markerPoint.x, y: this.markerPoint.y } : null);
     }
-    if (!settled || this.keys.size || (canAnimate && (advanceStreet || this.drinkTurn))) this.invalidate();
+    if (!settled || this.keys.size || fadingCafeLamps || (canAnimate && (advanceStreet || this.drinkTurn))) this.invalidate();
     else if (canAnimate && riverVisible) this.raf = requestAnimationFrame(this.riverFrame);
     else if (!document.hidden) {
       let nextFrame = Math.min(baristaAt, propAt);

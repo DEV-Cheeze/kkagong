@@ -6,6 +6,7 @@ import { buildPlant } from './furniture/cafe-potted-plant.js';
 import { buildCounterShelf } from './furniture/cafe-counter-shelf.js';
 import { buildCounterCorner } from './furniture/cafe-counter-corner.js';
 import { buildCafeCounterPromoPoster } from './furniture/cafe-counter-promo-poster.js';
+import { buildCounterPendant } from './furniture/cafe-counter-pendant.js';
 import { buildCounterHangingPlant } from './furniture/cafe-counter-hanging-plant.js';
 import { buildWallHangingPlant } from './furniture/cafe-wall-hanging-plant.js';
 import { buildCafeWallPoster } from './furniture/cafe-wall-poster.js';
@@ -13,9 +14,9 @@ import { buildCafePrepDishes } from './furniture/cafe-prep-dishes.js';
 import { buildDisplayCase } from './furniture/cafe-display-case.js';
 import { spillDisplayLight } from './furniture/cafe-display-lighting.js';
 import { buildCafeSeating } from './cafe-seating.js';
-import { ceilingLamps, ceilingRise, counterRailZ, railsX, rearLampMount, room } from './cafe-lighting.js';
-import { bakeCafeFloorShadow } from './cafe-floor-shadow.js';
-import { cafeRearInterior, cafeRoomInterior, shadeCafeBeam, shadeCafeCeilings, shadeCafeWall, shadeRoomTrim } from './cafe-room-shadows.js';
+import { cafeCeilingY, ceilingFixtureRise, ceilingLamps, ceilingRise, counterRailZ, railBackZ, railFrontZ, railsX, rearLampMount, room, windowCeilingBeam, windowRail } from './cafe-lighting.js';
+import { prepareCafeStaticShadows } from './cafe-static-shadows.js';
+import { cafeRearInterior, cafeRoomInterior, shadeCafeBeam, shadeCafeCeilings, shadeCafeShelf, shadeCafeWall, shadeRoomTrim } from './cafe-room-shadows.js';
 import { bakeCounterShadows, prepTop } from './counter-lighting.js';
 import { bakeryDisplay, counterTop, dessertDisplay } from './cafe-counter-layout.js';
 import { addCafeCounterPanel, buildCafeCounterSection, buildCafeCounterSlab } from './furniture/cafe-counter.js';
@@ -32,6 +33,7 @@ import { buildCafeIceMaker } from './furniture/cafe-prep-ice-maker.js';
 import { buildCafePrepRefrigerator } from './furniture/cafe-prep-refrigerator.js';
 import { counterReflectionLayer } from './counter-mirror.js';
 import { shadeCeramicCup } from './ceramic-shadows.js';
+import { shadeCafePlant } from './cafe-plant-shadows.js';
 
 export { room };
 export const defaultSeatId = 'window-a';
@@ -58,8 +60,9 @@ export const storefrontOpenings = windowMullions.slice(1).flatMap((edge, i) => {
 const { halfWidth: wallX, frontZ, backZ, height: wallH, rear } = room;
 const roomDepth = frontZ - backZ;
 const roomCenterZ = (frontZ + backZ) / 2;
-const soffitY = 3.455;
-const soffitTrim = .040;
+const cafePlaster = '#faf8f4';
+const wallThickness = .16;
+const rearWallHalfThickness = .07;
 const ceramicMaterials = new Map();
 
 export function cafeWindowGlass() {
@@ -123,16 +126,17 @@ function buildEnvelope(scene) {
   box(ground, ink.lowerBase, 0, -.13, roomCenterZ, 9.91, .12, roomDepth + .54, false);
   box(ground, '#ead9bf', 0, -.055, roomCenterZ, 9.82, .11, roomDepth + .44, false);
   const floor = plane(ground, '#f0e3cf', 0, .005, roomCenterZ, 9.76, roomDepth + .37);
+  floor.material = floor.material.clone();
+  floor.material.userData.smoothLighting = true;
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   box(ground, '#cfb99f', 0, -.01, frontZ + .049, 8.9, .083, .25, false);
 
-  const plaster = '#f7eedf';
-  const warmPlaster = '#f3e7d5';
+  const plaster = cafePlaster;
+  const warmPlaster = '#f8f5ee';
   const wallCap = '#d0b597';
   const walls = {};
   const storefrontPlaster = [];
-  const sideSoffit = soffitY + ceilingRise - soffitTrim / 2;
   for (const spec of [
     { id: 'back', x: 0, z: backZ, yaw: 0, length: 9.68, material: warmPlaster },
     { id: 'left', x: -wallX, z: roomCenterZ, yaw: Math.PI / 2, length: roomDepth + .16, material: plaster },
@@ -142,13 +146,18 @@ function buildEnvelope(scene) {
     const cut = groupAt(scene, spec.x, 0, spec.z, spec.yaw);
     const side = spec.length / 2;
     const segments = spec.id === 'back' ? [[-side, rear.left], [rear.right, side]] : [[-side, side]];
+    let sideWall;
     for (const [left, right] of segments) {
       const center = (left + right) / 2;
       const width = right - left;
-      const wall = box(full, spec.material, center, wallH / 2, 0, width, wallH, .16, false);
+      const wall = box(full, spec.material, center, wallH / 2, 0, width, wallH, wallThickness, false);
       const lateral = spec.id !== 'back';
-      const join = lateral ? sideSoffit : cafeRoomInterior.ceiling;
-      shadeCafeWall(wall, 'front', cafeRoomInterior, lateral, join);
+      if (lateral) sideWall = wall;
+      else {
+        const returnSide = right === rear.left ? 'right' : 'left';
+        joinRearWall(wall, returnSide);
+        shadeCafeWall(wall, 'front', cafeRoomInterior, false, { returnSide });
+      }
       wall.receiveShadow = true;
       box(full, ink.trim, center, .061, .095, width, .11, .043, false);
       box(full, '#e6d6bf', center, .128, .09, width, .036, .038, false);
@@ -156,15 +165,16 @@ function buildEnvelope(scene) {
       box(cut, wallCap, center, .203, 0, width, .039, .20, false);
       box(cut, ink.trim, center, .06, .087, width, .10, .038, false);
     }
-    if (spec.id === 'back') buildRearSpace(full, cut, ground, spec.material);
+    const rearSpace = spec.id === 'back' ? buildRearSpace(full, cut, ground) : null;
     box(full, wallCap, 0, wallH + .025, 0, spec.length + .025, .07, .23, false);
-    walls[spec.id] = { full, cut };
+    walls[spec.id] = { full, cut, sideWall, rearSpace };
   }
   for (const sign of [-1, 1]) {
     const end = (frontZ - .20 - roomCenterZ) * sign;
-    const reveal = box(walls[sign < 0 ? 'left' : 'right'].full, '#e2d0b7', end,
+    const reveal = box(walls[sign < 0 ? 'left' : 'right'].full, '#eee7dc', end,
       1.84 + ceilingRise / 2, .015, .30, 3.66 + ceilingRise, .26, false);
-    storefrontPlaster.push({ mesh: reveal, sides: ['front', sign < 0 ? 'right' : 'left'], wall: { lateral: true, top: sideSoffit } });
+    storefrontPlaster.push({ mesh: reveal, sides: ['front', sign < 0 ? 'right' : 'left'],
+      wall: { lateral: true, top: cafeRoomInterior.ceiling } });
   }
 
   const front = groupAt(scene, 0, 0, frontZ);
@@ -238,33 +248,48 @@ function buildEnvelope(scene) {
   return { walls, neutralGlazing };
 }
 
-function buildRearSpace(wall, cut, ground, plaster) {
+function joinRearWall(wall, side) {
+  const geometry = wall.geometry.clone();
+  const { position } = geometry.attributes;
+  const edge = side === 'right' ? .5 : -.5;
+  // Join the opening to the inner wall face through the existing wall thickness.
+  for (let i = 0; i < position.count; i++) {
+    if (position.getX(i) === edge && position.getZ(i) < 0) {
+      position.setX(i, edge + 2 * edge * rearWallHalfThickness / wall.scale.x);
+    }
+  }
+  geometry.computeVertexNormals();
+  wall.geometry = geometry;
+}
+
+function buildRearSpace(wall, cut, ground) {
   const width = rear.right - rear.left;
   const center = (rear.left + rear.right) / 2;
   const halfDepth = rear.depth / 2;
   const floor = groupAt(ground, center, 0, backZ - halfDepth);
   box(floor, ink.base, 0, -.270, 0, width + .20, .26, rear.depth + .16, false);
   box(floor, ink.lowerBase, 0, -.130, 0, width + .22, .12, rear.depth + .17, false);
-  box(floor, '#d7c4a7', 0, -.051, 0, width + .17, .12, rear.depth + .14, false).receiveShadow = true;
-  const lintel = box(wall, plaster, center, rear.height + (wallH - rear.height) / 2, 0, width, wallH - rear.height, .16, false);
-  shadeCafeWall(lintel, 'front', cafeRoomInterior);
-  box(wall, '#c4b095', center, rear.height - .025, -.020, width, .050, .235, false);
-  const backWall = box(wall, '#c2ad93', center, rear.height / 2, -rear.depth, width + .17, rear.height, .14, false);
-  shadeCafeWall(backWall, 'front', cafeRearInterior);
+  const surface = box(floor, '#d7c4a7', 0, -.051, 0, width + .17, .12, rear.depth + .14, false);
+  surface.material = surface.material.clone();
+  surface.material.userData.smoothLighting = true;
+  surface.receiveShadow = true;
+  const backWall = box(wall, cafePlaster, center, wallH / 2, -rear.depth, width + .17, wallH, .14, false);
   backWall.receiveShadow = true;
+  const surfaces = [{ mesh: backWall, face: 'front' }];
   box(wall, '#ab9477', center, .092, -rear.depth + .082, width, .14, .045, false);
   box(cut, '#b29d82', center, .095, -rear.depth, width + .17, .19, .15, false);
   for (const x of [rear.left, rear.right]) {
-    const side = box(wall, '#cbbc9f', x, rear.height / 2, -halfDepth, .14, rear.height, rear.depth, false);
-    shadeCafeWall(side, x === rear.left ? 'right' : 'left', cafeRearInterior, true);
+    const side = box(wall, cafePlaster, x, wallH / 2, -halfDepth - wallThickness / 4,
+      2 * rearWallHalfThickness, wallH, rear.depth - wallThickness / 2, false);
     side.receiveShadow = true;
-    box(wall, '#b19b81', x, rear.height + .015, -halfDepth, .17, .05, rear.depth, false);
+    surfaces.push({ mesh: side, face: x === rear.left ? 'right' : 'left', lateral: true });
     box(cut, '#b29d82', x, .095, -halfDepth, .15, .19, rear.depth, false);
   }
   const vent = groupAt(wall, rear.right - .38, 2.43, -rear.depth + .107);
   cylinder(vent, '#777b70', 0, 0, 0, .163, .071, 12, .163, false).rotation.x = Math.PI / 2;
   cylinder(vent, '#4c5651', 0, 0, .041, .136, .018, 12, .136, false).rotation.x = Math.PI / 2;
   for (let i = -2; i <= 2; i++) box(vent, '#94998a', 0, i * .041, .052, .25 - Math.abs(i) * .035, .010, .009, false);
+  return { surfaces, vent };
 }
 
 function buildWallDecor(walls) {
@@ -272,19 +297,24 @@ function buildWallDecor(walls) {
     (z - roomCenterZ) * (side === 'left' ? -1 : 1), y, .082);
   const random = randomFrom(8243);
   const posters = [0, 1, 2];
+  const decor = { left: { plants: [], posters: [] }, right: { plants: [], posters: [] } };
   for (const [side, y, start, end] of [
     ['left', 2.54, -4.26, -2.92], ['right', 2.41, -2.72, -1.59], ['right', 2.40, 2.56, 3.58]
   ]) {
     const [design] = posters.splice(Math.floor(random() * posters.length), 1);
     const poster = mount(side, y, start + (end - start) * random());
     buildCafeWallPoster(poster, design, (random() - .5) * .052);
+    decor[side].posters.push(poster);
   }
   for (const [index, [side, y, z]] of [
     ['left', 2.17, -.33], ['right', 2.38, 1.0], ['right', 2.43, 5.17]
   ].entries()) {
     const plant = mount(side, y, z);
     buildWallHangingPlant(plant, index);
+    shadeCafePlant(plant);
+    decor[side].plants.push(plant);
   }
+  return decor;
 }
 
 function roundedPipe(points, width, bendRadius = .23) {
@@ -308,9 +338,10 @@ function roundedPipe(points, width, bendRadius = .23) {
 
 function buildCeiling(scene) {
   const ceiling = groupAt(scene);
-  const full = groupAt(ceiling, 0, ceilingRise, 0);
+  const full = groupAt(ceiling, 0, ceilingFixtureRise, 0);
+  const ceilingLocalY = cafeCeilingY - ceilingFixtureRise;
   const roof = groupAt(scene);
-  const roofMarks = groupAt(roof, 0, ceilingRise, 0);
+  const roofMarks = groupAt(roof, 0, ceilingFixtureRise, 0);
   // Composite the translucent roof over the room without extending its silhouette.
   const roofOverlay = {
     transparent: true, depthWrite: false, premultipliedAlpha: true,
@@ -320,87 +351,123 @@ function buildCeiling(scene) {
     userData: { sourceAtop: true }
   };
   const roofSurface = new THREE.MeshBasicMaterial({
-    ...roofOverlay, color: '#f8e6c3', side: THREE.DoubleSide
+    ...roofOverlay, color: cafePlaster, side: THREE.DoubleSide
   });
-  const roofEdges = new THREE.MeshBasicMaterial({ ...roofOverlay, color: '#c8a982' });
-  const roofFixtures = new THREE.MeshBasicMaterial({ ...roofOverlay, color: '#b89b76' });
-  const roofPlane = plane(roof, roofSurface, 0, wallH + .125, roomCenterZ, 9.53, roomDepth + .25);
+  const roofEdges = new THREE.MeshBasicMaterial({ ...roofOverlay, color: '#dedad1' });
+  const roofFixtures = new THREE.MeshBasicMaterial({ ...roofOverlay, color: '#e4dfd5' });
+  const join = .13;
+  const roofPlane = plane(roof, roofSurface, 0, wallH + .125, roomCenterZ, 9.53, roomDepth + 2 * join);
   roofPlane.rotation.x = -Math.PI / 2;
   roofPlane.renderOrder = 5;
   for (const x of [-4.67, 4.67]) box(roof, roofEdges, x, wallH + .09, roomCenterZ, .085, .057, roomDepth + .32, false).renderOrder = 6;
-  for (const z of [backZ - .12, frontZ + .12]) box(roof, roofEdges, 0, wallH + .09, z, 9.42, .057, .085, false).renderOrder = 6;
+  box(roof, roofEdges, 0, wallH + .09, frontZ + .12, 9.42, .057, .085, false).renderOrder = 6;
+  for (const [left, right] of [[-4.71, rear.left], [rear.right, 4.71]]) {
+    box(roof, roofEdges, (left + right) / 2, wallH + .09, backZ - .12,
+      right - left, .057, .085, false).renderOrder = 6;
+  }
 
-  const mainCeiling = box(ceiling, '#e9d1b0', 0, wallH + .055, roomCenterZ, 9.64, .14, roomDepth + .26, false);
+  const mainCeiling = box(ceiling, cafePlaster, 0, cafeCeilingY + .07, roomCenterZ, 9.64, .14, roomDepth + 2 * join, false);
+  mainCeiling.name = 'cafe-ceiling-slab';
   const rearCenter = (rear.left + rear.right) / 2;
-  const rearCenterZ = backZ - rear.depth / 2;
+  const rearCenterZ = backZ - (rear.depth + join) / 2;
   const rearWidth = rear.right - rear.left;
-  const rearCeiling = box(ceiling, '#c8b698', rearCenter, rear.height + .039, rearCenterZ, rearWidth + .13, .117, rear.depth, false);
-  const rearRoof = plane(roof, roofSurface, rearCenter, rear.height + .120, rearCenterZ, rearWidth + .12, rear.depth);
+  const rearDepth = rear.depth - join;
+  const rearCeiling = box(ceiling, cafePlaster, rearCenter, cafeCeilingY + .07, rearCenterZ, rearWidth + .13, .14, rearDepth, false);
+  rearCeiling.name = 'cafe-rear-ceiling-slab';
+  const rearRoof = plane(roof, roofSurface, rearCenter, wallH + .125, rearCenterZ, rearWidth + .12, rearDepth);
   rearRoof.rotation.x = -Math.PI / 2;
   rearRoof.renderOrder = 5;
-  box(roof, roofEdges, rearCenter, rear.height + .09, backZ - rear.depth, rearWidth + .13, .045, .066, false).renderOrder = 6;
-  for (const x of [-4.38, 4.38]) {
-    const beam = box(full, '#dac4a6', x, 3.575, roomCenterZ, .53, .27, roomDepth + .09, false);
-    const trim = box(full, '#f6e8cf', x, soffitY, roomCenterZ, .55, soffitTrim, roomDepth + .09, false);
-    shadeCafeBeam(beam, trim);
+  for (const x of [rear.left, rear.right]) {
+    box(roof, roofEdges, x, wallH + .09, rearCenterZ, .085, .057, rearDepth, false).renderOrder = 6;
   }
-  const centerBeam = box(full, '#e9d7b9', .05, 3.597, 3.62, .37, .20, 5.82, false);
-  const centerTrim = box(full, '#fbefd9', .05, 3.492, 3.62, .38, .036, 5.83, false);
-  shadeCafeBeam(centerBeam, centerTrim);
-  for (const [z, length, height] of [[backZ + .69, .52, .27], [-2.62, .51, .29], [2.84, .51, .22], [6.13, .39, .21]]) {
-    const beam = box(full, '#dabf9b', 0, 3.704 - height / 2, z, 9.32, height, length, false);
-    const trim = box(full, '#fff0d6', 0, 3.696 - height, z, 9.33, .036, length + .011, false);
+  box(roof, roofEdges, rearCenter, wallH + .09, backZ - rear.depth, rearWidth + .13, .057, .085, false).renderOrder = 6;
+  for (const [z, length, beamBottom] of [
+    [counterTop.front - .04, .51, 3.704 - .29], [2.84, .51, 3.704 - .22],
+    [windowCeilingBeam.z, windowCeilingBeam.depth, windowCeilingBeam.bottom - ceilingFixtureRise]
+  ]) {
+    const beam = box(full, cafePlaster, 0, (beamBottom + ceilingLocalY) / 2, z,
+      9.32, ceilingLocalY - beamBottom, length, false);
+    const trim = box(full, cafePlaster, 0, beamBottom - .008, z, 9.33, .036, length + .011, false);
     shadeCafeBeam(beam, trim);
-    box(full, '#a9957d', 0, 3.717 - height, z - length / 2, 9.31, .020, .020, false);
+    box(full, cafePlaster, 0, beamBottom + .013, z - length / 2, 9.31, .020, .020, false);
     box(roofMarks, roofFixtures, 0, 3.63, z, 9.27, .030, .12, false).renderOrder = 6;
   }
 
-  const track = '#756b61';
-  const trackInset = '#ded0b8';
-  const bulb = new THREE.MeshBasicMaterial({ color: '#fff9e4' });
-  const diffuser = new THREE.MeshBasicMaterial({ color: '#ffd286' });
-  const warmBulb = bulb.color.clone();
-  const warmDiffuser = diffuser.color.clone();
+  const trackInset = '#e3e1d9';
+  const bulbMaterials = [];
+  const diffusers = [];
+  const warmBulb = new THREE.Color('#fff9eb');
+  const warmDiffuser = new THREE.Color('#ffefd5');
+  const warmFilament = new THREE.Color('#fff4c9');
   const whiteBulb = new THREE.Color('#ffffff');
-  const whiteDiffuser = new THREE.Color('#f2f2ed');
   const unlit = new THREE.Color('#aa9c85');
+  const lensInDaylight = new THREE.Color();
+  const unlitFilament = new THREE.Color('#52473c');
+  const filamentInDaylight = new THREE.Color();
   const down = new THREE.Vector3(0, -1, 0);
-  for (const { mount, direction } of ceilingLamps) {
+  for (const fixture of ceilingLamps) {
+    const bulb = bulbMaterials[fixture.group] ??= new THREE.MeshBasicMaterial({
+      color: fixture.pendant ? warmFilament : warmBulb, toneMapped: false, userData: { independentExposure: true }
+    });
+    if (fixture.pendant) {
+      buildCounterPendant(ceiling, fixture, cafePlaster, bulb);
+      continue;
+    }
+    const diffuser = diffusers[fixture.group] ??= new THREE.MeshBasicMaterial({
+      color: warmDiffuser, toneMapped: false, userData: { independentExposure: true }
+    });
+    const { mount, direction } = fixture;
     const lamp = groupAt(ceiling, ...mount);
-    box(lamp, '#776b5e', 0, .043, 0, .086, .062, .085, false);
+    box(lamp, cafePlaster, 0, .043, 0, .086, .062, .085, false);
     const head = groupAt(lamp, 0, -.013, 0);
     head.quaternion.setFromUnitVectors(down, new THREE.Vector3(...direction));
-    cylinder(head, '#897c68', 0, -.015, 0, .074, .150, 9, .080, false);
-    cylinder(head, '#f3e9d3', 0, -.036, 0, .073, .124, 9, .084, false);
-    cylinder(head, '#948267', 0, -.103, 0, .085, .018, 9, .085, false);
+    cylinder(head, cafePlaster, 0, -.015, 0, .074, .150, 16, .080, false);
+    cylinder(head, cafePlaster, 0, -.036, 0, .073, .124, 16, .084, false);
+    cylinder(head, trackInset, 0, -.103, 0, .085, .018, 16, .085, false);
     cylinder(head, diffuser, 0, -.115, 0, .076, .015, 9, .078, false);
     cylinder(head, bulb, 0, -.126, 0, .066, .012, 9, .071, false);
   }
-  const railFront = 5.865;
-  const railBack = counterRailZ + .09;
-  const railCenter = (railFront + railBack) / 2;
-  const railLength = railFront - railBack;
+  const railCenter = (railFrontZ + railBackZ) / 2;
+  const railLength = railFrontZ - railBackZ;
   for (const x of railsX) {
-    box(full, track, x, 3.391, railCenter, .086, .048, railLength, false);
+    box(full, cafePlaster, x, 3.391, railCenter, .086, .048, railLength, false);
     box(full, trackInset, x - .015, 3.374, railCenter, .056, .020, railLength, false);
-    for (const z of [railBack + .14, -5.59, -2.04, 1.20, 4.67]) {
-      box(full, track, x, 3.529, z, .025, .253, .024, false);
-      box(full, '#bdb09a', x, 3.642, z, .064, .026, .056, false);
+    for (const z of [railBackZ + .14, -5.59, -2.04, 1.20, 4.67]) {
+      box(full, cafePlaster, x, (3.412 + ceilingLocalY) / 2, z, .025, ceilingLocalY - 3.412, .024, false);
+      box(full, cafePlaster, x, ceilingLocalY - .012, z, .064, .026, .056, false);
     }
     box(roofMarks, roofFixtures, x, 3.415, railCenter, .060, .021, railLength, false).renderOrder = 6;
   }
-  box(full, track, .04, 3.299, counterRailZ, 7.54, .05, .078, false);
+  box(full, cafePlaster, .04, 3.299, counterRailZ, 7.54, .05, .078, false);
   box(full, trackInset, .04, 3.283, counterRailZ + .023, 7.51, .016, .034, false);
-  for (const x of [-2.73, -.19, 2.87]) box(full, track, x, 3.439, counterRailZ, .024, .281, .025, false);
+  for (const x of [-2.73, -.19, 2.87]) {
+    box(full, cafePlaster, x, (3.322 + ceilingLocalY) / 2, counterRailZ, .024, ceilingLocalY - 3.322, .025, false);
+  }
+  const windowRailX = (windowRail.left + windowRail.right) / 2;
+  const windowRailWidth = windowRail.right - windowRail.left;
+  const windowRailY = windowRail.mountY + .054;
+  box(ceiling, cafePlaster, windowRailX, windowRailY, windowRail.z, windowRailWidth, .038, .078, false);
+  box(ceiling, trackInset, windowRailX, windowRailY - .016, windowRail.z, windowRailWidth - .032, .014, .044, false);
+  for (const x of [windowRail.left + .12, -.36, windowRail.right - .12]) {
+    box(ceiling, cafePlaster, x, windowRailY + .024, windowRail.z, .075, .020, .093, false);
+  }
+  box(roof, roofFixtures, windowRailX, windowRailY, windowRail.z, windowRailWidth, .021, .064, false).renderOrder = 6;
   const [rearLampX, rearLampY, rearLampZ] = rearLampMount;
-  box(ceiling, track, rearLampX, rearLampY + .074, rearLampZ, .56, .047, .090, false);
-  for (const side of [-1, 1]) box(ceiling, track, rearLampX + side * .195, rearLampY + .118, rearLampZ, .024, .092, .026, false);
+  box(ceiling, cafePlaster, rearLampX, rearLampY + .074, rearLampZ, .56, .047, .090, false);
+  const rearRailTop = rearLampY + .072;
+  for (const side of [-1, 1]) {
+    box(ceiling, cafePlaster, rearLampX + side * .195, (rearRailTop + cafeCeilingY) / 2, rearLampZ,
+      .024, cafeCeilingY - rearRailTop, .026, false);
+  }
 
   const ventX = -1.235;
   const ventZ = -1.475;
-  box(full, '#6d6154', ventX, 3.606, ventZ, 1.51, .215, 1.43, false);
-  box(full, '#dfd3bd', ventX, 3.514, ventZ, 1.47, .072, 1.39, false);
-  box(full, '#f8eedc', ventX, 3.471, ventZ, 1.375, .033, 1.299, false);
+  const ventHousingTop = 3.606 + .215 / 2;
+  box(full, cafePlaster, ventX, (ventHousingTop + ceilingLocalY) / 2, ventZ,
+    1.12, ceilingLocalY - ventHousingTop, 1.06, false);
+  box(full, cafePlaster, ventX, 3.606, ventZ, 1.51, .215, 1.43, false);
+  box(full, cafePlaster, ventX, 3.514, ventZ, 1.47, .072, 1.39, false);
+  box(full, cafePlaster, ventX, 3.471, ventZ, 1.375, .033, 1.299, false);
   box(full, '#655e54', ventX, 3.451, ventZ, .99, .028, .895, false);
   box(full, '#aaa092', ventX, 3.435, ventZ, .913, .020, .828, false);
   for (let i = -6; i <= 6; i++) box(full, '#cfc1aa', ventX, 3.423, ventZ + i * .062, .917, .013, .021, false);
@@ -412,42 +479,69 @@ function buildCeiling(scene) {
   }
   box(roofMarks, roofFixtures, ventX, 3.50, ventZ, 1.36, .035, 1.37, false).renderOrder = 6;
 
-  const pipes = [
-    { width: .072, color: '#f2e4cd', points: [[-.52, 3.656, -1.51], [-.41, 3.656, -1.51], [-.41, 3.485, -1.51], [3.65, 3.485, -1.51], [3.92, 3.485, -1.24], [4.10, 3.410, -1.24]] },
-    { width: .043, color: '#d0c0a7', points: [[-.53, 3.602, -1.72], [-.58, 3.516, -1.72], [3.60, 3.516, -1.72], [3.97, 3.516, -1.35]] },
-    { width: .065, color: '#f8eed9', points: [[4.13, 3.399, 6.12], [4.13, 3.399, backZ + 1.19], [4.13, 3.240, backZ + .90], [4.08, 3.240, backZ + .27], [3.84, 3.240, backZ], [3.84, 2.47 - ceilingRise, backZ]] },
-    { width: .053, color: '#e8dac0', points: [[3.936, 3.400, 6.12], [3.936, 3.400, backZ + 1.38], [3.936, 3.225, backZ + 1.07], [3.88, 3.225, backZ + .37], [3.64, 3.225, backZ + .13], [3.64, 2.51 - ceilingRise, backZ + .13]] },
-    { width: .077, color: '#f8ecd4', points: [[-4.04, 3.420, backZ + .89], [-4.04, 3.420, 3.01], [-3.57, 3.420, 3.50], [-1.27, 3.420, 3.50]] }
+  const rearWallZ = backZ - rear.depth + .07;
+  const rearPipeRuns = [
+    { runX: 4.13, runY: 3.399, x: rear.right - .151, z: rearWallZ + .23, width: .065, y: 2.66 - ceilingFixtureRise },
+    { runX: 3.936, runY: 3.400, x: rear.right - .343, z: rearWallZ + .35, width: .053, y: 2.75 - ceilingFixtureRise }
   ];
-  for (const { width, color, points } of pipes) {
+  const pipes = [
+    { width: .072, points: [[-.52, 3.656, -1.51], [-.41, 3.656, -1.51], [-.41, 3.485, -1.51], [3.65, 3.485, -1.51], [3.92, 3.485, -1.24], [4.10, 3.410, -1.24]] },
+    { width: .043, points: [[-.53, 3.602, -1.72], [-.58, 3.516, -1.72], [3.60, 3.516, -1.72], [3.97, 3.516, -1.35]] },
+    ...rearPipeRuns.map(({ runX, runY, x, z, width, y }) => ({ width, points: [
+      [runX, runY, 6.12], [runX, runY, backZ + 1.19], [x, 3.24, backZ + .83],
+      [x, 3.24, z], [x, y, z], [x, y, rearWallZ - .025]
+    ] }))
+  ];
+  const pipeMaterial = new THREE.MeshLambertMaterial({ color: cafePlaster });
+  for (const { width, points } of pipes) {
     const tube = roundedPipe(points, width);
-    addMesh(full, tube, color, 0, 0, 0, false);
+    addMesh(full, tube, pipeMaterial, 0, 0, 0, false);
     addMesh(roofMarks, tube, roofFixtures, 0, 0, 0, false).renderOrder = 6;
   }
-  for (const [x, y, width] of [[4.13, 3.399, .065], [3.936, 3.400, .053], [-4.04, 3.420, .077]]) {
+  for (const { runX: x, runY: y, width } of rearPipeRuns) {
     for (const z of [-4.69, -2.96, -.21, 1.55, 2.51]) {
-      rod(full, '#a49680', [x, y, z - .034], [x, y, z + .034], width + .020, 8, false);
-      box(full, '#988773', x, (3.655 + y) / 2, z, .035, 3.655 - y, .036, false);
+      rod(full, pipeMaterial, [x, y, z - .034], [x, y, z + .034], width + .020, 12, false);
+      box(full, cafePlaster, x, (ceilingLocalY + y) / 2, z, .035, ceilingLocalY - y, .036, false);
     }
   }
   for (const x of [.46, 1.86, 3.12]) {
-    rod(full, '#aa9c86', [x - .03, 3.485, -1.51], [x + .03, 3.485, -1.51], .090, 8, false);
-    box(full, '#a2927a', x, 3.581, -1.51, .023, .194, .035, false);
+    rod(full, pipeMaterial, [x - .03, 3.485, -1.51], [x + .03, 3.485, -1.51], .090, 12, false);
+    box(full, cafePlaster, x, (3.485 + ceilingLocalY) / 2, -1.51, .023, ceilingLocalY - 3.485, .035, false);
+  }
+  for (const { x, z, width, y } of rearPipeRuns) {
+    const wallX = rear.right - .07;
+    const braceY = 2.80;
+    rod(full, pipeMaterial, [x, braceY - .022, z], [x, braceY + .022, z], width + .013, 12, false);
+    box(full, cafePlaster, (x + wallX) / 2, braceY, z, wallX - x + .026, .037, .048, false);
+    const hangerZ = backZ - .68;
+    rod(full, pipeMaterial, [x, 3.24, hangerZ - .023], [x, 3.24, hangerZ + .023], width + .013, 12, false);
+    box(full, cafePlaster, x, (3.24 + ceilingLocalY) / 2, hangerZ, .032, ceilingLocalY - 3.24, .045, false);
+    rod(full, pipeMaterial, [x, y, rearWallZ - .009], [x, y, rearWallZ + .029], width + .027, 20, false);
   }
 
-  const ceilingUnderside = wallH - .015;
-  buildCounterHangingPlant(ceiling, {
-    x: 3.46, y: ceilingUnderside - .83, z: -5.61, ceiling: ceilingUnderside, finish: '#f7eedf'
-  });
-
+  const plantY = cafeCeilingY - (ceilingRise - ceilingFixtureRise) - .83;
+  const hangingPlant = groupAt(ceiling);
+  buildCounterHangingPlant(hangingPlant, { x: 3.46, y: plantY, z: -5.61, ceiling: cafeCeilingY, finish: cafePlaster });
+  shadeCafePlant(hangingPlant);
   shadeCafeCeilings(ceiling, mainCeiling, rearCeiling);
   batch(ceiling);
   batch(roof);
   return {
-    setLampAppearance({ tone, strength }) {
-      const light = Math.min(1, Math.sqrt(strength));
-      bulb.color.copy(warmBulb).lerp(whiteBulb, tone).lerp(unlit, 1 - light);
-      diffuser.color.copy(warmDiffuser).lerp(whiteDiffuser, tone).lerp(unlit, 1 - light);
+    shadowCasters: ceiling,
+    setLampAppearance({ groups }, daylight) {
+      lensInDaylight.copy(unlit).multiplyScalar(.018 + .982 * daylight * daylight);
+      filamentInDaylight.copy(unlitFilament).multiplyScalar(.035 + .965 * daylight);
+      for (const [i, { tone, strength, color }] of groups.entries()) {
+        const light = Math.min(1, Math.sqrt(strength));
+        const bulb = bulbMaterials[i];
+        const diffuser = diffusers[i];
+        if (diffuser) {
+          bulb.color.setRGB(...color, THREE.SRGBColorSpace).lerp(whiteBulb, .48).lerp(lensInDaylight, 1 - light);
+          diffuser.color.setRGB(...color, THREE.SRGBColorSpace).lerp(whiteBulb, .20).lerp(lensInDaylight, 1 - light);
+        } else {
+          bulb.color.copy(warmFilament).lerp(whiteBulb, tone).lerp(filamentInDaylight, 1 - light);
+        }
+      }
     },
     show(firstPerson, zoom) {
       ceiling.visible = firstPerson;
@@ -563,7 +657,7 @@ function counterShelf(parent) {
   const shelf = groupAt(parent, 0, 0, .22);
   const upper = 2.59;
   const lower = 1.971;
-  buildCounterShelf(shelf, lower, upper);
+  const surfaces = buildCounterShelf(shelf, lower, upper);
 
   const upperSurface = upper + .040;
   cup(shelf, -2.57, upperSurface, .226, { color: '#f1e6cf', scale: 1.17, sides: displayCupSides });
@@ -616,6 +710,7 @@ function counterShelf(parent) {
       }
     }
   }
+  for (const surface of surfaces) shadeCafeShelf(surface, [shelf]);
   return { shelf, speaker: speaker.localToWorld(new THREE.Vector3(0, .14, .18)) };
 }
 
@@ -746,7 +841,7 @@ function buildRearPrep(parent) {
   const top = 1.012;
   box(nook, '#70665a', 0, .076, .355, 2.098, .132, .562);
   box(nook, '#aa8c69', 0, .550, .362, 2.140, .853, .559);
-  box(nook, '#d0a877', 0, .977, .366, 2.172, .070, .604);
+  const worktop = box(nook, '#d0a877', 0, .977, .366, 2.172, .070, .604);
   for (const x of [-.679, .039, .745]) {
     box(nook, x > .5 ? '#999e92' : '#bd9b74', x, .544, .659, .668, .815, .033);
     box(nook, '#777d72', x, .857, .690, .208, .028, .047);
@@ -755,7 +850,7 @@ function buildRearPrep(parent) {
   for (const x of [-.996, .680]) {
     for (const z of [.136, .544]) box(nook, '#767970', x, 1.581, z, .043, 1.146, .046);
   }
-  for (const y of [1.417, 2.032]) box(nook, '#b68d62', -.158, y, .340, 1.704, .068, .441);
+  const shelves = [1.417, 2.032].map(y => box(nook, '#b68d62', -.158, y, .340, 1.704, .068, .441));
 
   for (let i = 0; i < 3; i++) {
     const y = top + .030 + i * .035;
@@ -781,6 +876,7 @@ function buildRearPrep(parent) {
   const open = buildCafeBeanSack(bagAnchor, { open: true, scale: .97 });
   buildCafeBeanSack(groupAt(nook, 1.011, .009, .98, .19), { scale: .88 });
   buildCafeBeanSack(groupAt(nook, 1.043, .009, 1.52, -.22), { scale: .75 });
+  for (const surface of [worktop, ...shelves]) shadeCafeShelf(surface, [nook]);
   return { nook, beans: { staffX: 2.78 * room.widthScale, staffZ: backZ - .70, heading: Math.PI / 2,
     mouth: open.model.localToWorld(open.mouth).toArray() } };
 }
@@ -977,20 +1073,31 @@ function buildCounter(parent, backWall) {
     offerDessert: { x: dessertX, y: counterSurface + .003, z: front - .25,
       staffX: dessertX - .09, staffZ: dessertStaffZ, heading: 0 }
   };
-  return { speaker, menuBoard, shadows, displayLights, baristaStation };
+  return { speaker, menuBoard, shadows, displayLights, baristaStation, rearPrep: storage.nook };
 }
 
-export function createCafeMap(scene) {
+export async function createCafeMap(scene) {
   const interior = groupAt(scene);
   interior.scale.x = room.widthScale;
   const { walls, neutralGlazing } = buildEnvelope(interior);
-  buildWallDecor(walls);
+  const wallDecor = buildWallDecor(walls);
   const ceiling = buildCeiling(interior);
   const furnishings = groupAt(interior);
-  const { speaker, menuBoard, shadows, displayLights, baristaStation } = buildCounter(furnishings, walls.back.full);
+  const { speaker, menuBoard, shadows, displayLights, baristaStation, rearPrep } = buildCounter(furnishings, walls.back.full);
   interior.cafeCounterShadows = shadows;
   const seats = buildCafeSeating(furnishings).map(seat => ({ ...seat, x: seat.x * room.widthScale }));
-  interior.roomFloorShadow = bakeCafeFloorShadow(furnishings, Object.values(walls).map(wall => wall.full));
+  for (const side of ['left', 'right']) {
+    const { plants, posters } = wallDecor[side];
+    shadeCafeWall(walls[side].sideWall, 'front', cafeRoomInterior, true, { plants, objects: [furnishings, ...posters] });
+  }
+  const { surfaces, vent } = walls.back.rearSpace;
+  for (const { mesh, face, lateral } of surfaces) {
+    shadeCafeWall(mesh, face, cafeRearInterior, lateral, { objects: [rearPrep, vent] });
+  }
+  const { ready } = await prepareCafeStaticShadows(furnishings, ceiling.shadowCasters, walls, storefrontOpenings, {
+    lights: displayLights, width: dessertDisplay.width, front: counterTop.front - dessertDisplay.z,
+    back: -dessertDisplay.depth / 2 + .015
+  });
   // Keep the display lights and their targets attached while batching the static furniture meshes.
   interior.attach(displayLights);
   // Animation needs the equipment pivots and moving contents after the furniture bake.
@@ -1001,6 +1108,7 @@ export function createCafeMap(scene) {
     batch(full);
     batch(cut);
   }
+  Object.assign(interior, await ready);
   return {
     root: interior,
     seats,

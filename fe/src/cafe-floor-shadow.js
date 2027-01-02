@@ -23,7 +23,7 @@ function undersideHeights(meshes, region, size, slopeX = 0, slopeZ = 0) {
   return nearest;
 }
 
-function bakeFloorShadow(region, size, furniture, frame, seam) {
+function rasterizeFloorShadow(region, size, furniture, frame, seam) {
   const overhead = undersideHeights([...furniture, ...frame], region, size);
   // A second projection gives the broad shade a slight inward falloff away from the storefront.
   const fromWindow = undersideHeights(furniture, region, size, 0, .38);
@@ -37,10 +37,13 @@ function bakeFloorShadow(region, size, furniture, frame, seam) {
   const { width, depth } = region;
   const tight = blurShadowTile(contact, size, width, depth, .115);
   const soft = blurShadowTile(broad, size, width, depth, .38);
-  const values = Uint8Array.from(tight, (near, i) => {
+  return Uint8Array.from(tight, (near, i) => {
     const junction = seam ? seam((i % size + .5) / size, (Math.floor(i / size) + .5) / size) : 0;
     return Math.round(255 * Math.min(.58, .44 * near + .30 * soft[i] + junction));
   });
+}
+
+export function createRoomFloorShadow(values, region, size) {
   const texture = new THREE.DataTexture(values, size, size, THREE.RedFormat, THREE.UnsignedByteType);
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
@@ -49,13 +52,18 @@ function bakeFloorShadow(region, size, furniture, frame, seam) {
 
 const opaque = mesh => mesh.material.isMeshLambertMaterial && !mesh.material.transparent;
 
-export function bakeCafeFloorShadow(furnishings, walls) {
+export function captureCafeFloorShadow(furnishings, walls, capture) {
   const region = { x: cafeX, z: cafeZ, width: cafeWidth, depth: cafeDepth, front: room.frontZ };
-  // Include the new metal furniture and keep transparent display glass out of the floor bake.
-  const castsFloorShadow = mesh => opaque(mesh) ||
-    (mesh.castShadow && mesh.material.isMeshStandardMaterial && !mesh.material.transparent);
-  const furniture = captureCasters([furnishings], castsFloorShadow, true);
-  return bakeFloorShadow(region, 512, furniture, captureCasters(walls, opaque));
+  const castsFloorShadow = mesh => opaque(mesh) || (mesh.castShadow && mesh.material.isMeshStandardMaterial && !mesh.material.transparent);
+  return {
+    region, size: 512,
+    furniture: captureCasters([furnishings], castsFloorShadow, true, capture),
+    frame: captureCasters(walls, opaque, false, capture)
+  };
+}
+
+export function rasterizeCafeFloorShadow({ region, size, furniture, frame }) {
+  return rasterizeFloorShadow(region, size, furniture, frame);
 }
 
 export function bakeMyRoomFloorShadow(furnishings, interior, opening) {
@@ -72,7 +80,8 @@ export function bakeMyRoomFloorShadow(furnishings, interior, opening) {
     const behind = (1 - atDoor) * (1 - smoothstep(v * depth, .015, .36));
     return .19 * side + .19 * Math.max(ahead, behind);
   };
-  return bakeFloorShadow(region, 256, captureCasters([furnishings], opaque, true), [], seam);
+  const values = rasterizeFloorShadow(region, 256, captureCasters([furnishings], opaque, true), [], seam);
+  return createRoomFloorShadow(values, region, 256);
 }
 
 export function sampleRoomFloorShadow({ values, region, size }, worldX, y, worldZ) {
