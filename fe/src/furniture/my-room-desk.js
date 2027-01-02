@@ -1,7 +1,7 @@
+import { Box3 } from '../vendor/three.module.min.js';
 import { batch, box, canvasTexture, cylinder, groupAt, horizontalPlane, mapped, randomFrom, rod, roundedBlock } from '../scene-mesh.js';
 import { buildDeskLamp } from '../my-room-lamps.js';
 import { bookPile } from './my-room-books.js';
-import { laptop } from './my-room-laptop.js';
 
 export function buildDesk(work, top) {
   roundedBlock(work, '#936048', 0, top.y - .056, 0, 2.846, .112, top.depth, .058);
@@ -29,12 +29,17 @@ export function buildDesk(work, top) {
 
 export function buildDeskAccessories(accessories, rig, top) {
   bookPile(accessories, -.997, 1.092, -.37, ['#b19786', '#dbb363', '#7d9b8a'], .62, .378);
-  const laptopBounds = laptop(accessories, rig);
   bookPile(accessories, .870, 1.093, -.012, ['#bfb49b'], .365, .274);
   rod(accessories, '#ba784b', [1.126, 1.104, -.098], [1.237, 1.104, .185], .016, 6);
   rod(accessories, '#e4bb65', [1.205, 1.104, -.121], [1.309, 1.104, .153], .013, 6);
 
   const fixture = buildDeskLamp(groupAt(accessories, 1.101, top.y, -.358), rig);
+  const obstacles = [];
+  accessories.updateWorldMatrix(true, true);
+  accessories.traverseVisible(mesh => {
+    if (mesh.isMesh) obstacles.push(new Box3().setFromObject(mesh));
+  });
+  accessories.userData.tabletopObstacles = obstacles;
   batch(accessories);
-  return { fixture, laptopBounds };
+  return fixture;
 }

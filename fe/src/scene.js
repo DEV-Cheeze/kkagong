@@ -900,7 +900,7 @@ class CafeScene {
     const drinkDistance = this.reportPicking ? Infinity : this.ownDrinkDistance();
     if (this.space === 'my-room') {
       if (drinkDistance < Infinity) return { drink: true };
-      const blindY = this.myRoom.blind.hit(ray);
+      const blindY = this.myRoom.blind.hit(ray, this.tableSetting.propDistance(this.cast));
       if (blindY !== null) return { blindY };
       const candidates = this.myRoomPicks.filter(mesh => mesh.userData.seat !== this.selection);
       const hit = this.cast.intersectObjects(candidates, false)[0];
