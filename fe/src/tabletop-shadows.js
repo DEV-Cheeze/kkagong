@@ -79,24 +79,34 @@ function projectCasters(casters, region, slopeX = 0, slopeZ = 0) {
   return depths;
 }
 
-function bakeTile(values, tile, region, models, [slopeX, slopeZ, strength]) {
-  const solid = captureCasters(models, mesh => mesh.castShadow && mesh.material.isMeshLambertMaterial && !mesh.material.transparent, true);
-  const glass = captureCasters(models, mesh => mesh.userData.tabletopShadowCaster);
+function captureTableShadows(models, region, shadowTextures) {
+  const capture = createCasterCapture(shadowTextures);
+  const solid = captureCasters(models, mesh => mesh.castShadow && mesh.material.isMeshLambertMaterial
+    && !mesh.material.transparent, true, capture);
+  const glass = captureCasters(models, mesh => mesh.userData.tabletopShadowCaster, false, capture);
   const { y, width, depth } = region;
   const under = projectCasters([...solid, ...glass], region);
   const contact = blurShadowTile(Float32Array.from(under, height => 1 - smoothstep(-height - y, .018, .107)),
     size, width, depth, .039);
-  let projected;
-  if (strength > 0) {
+  return { solid, glass, contact, projected: null, slopeX: null, slopeZ: null };
+}
+
+function writeTile(values, tile, region, shadows, [slopeX, slopeZ, strength]) {
+  const { solid, glass, contact } = shadows;
+  const { y, width, depth } = region;
+  if (strength > 0 && (shadows.slopeX !== slopeX || shadows.slopeZ !== slopeZ)) {
     const opaque = projectCasters(solid, region, slopeX, slopeZ);
-    const clear = projectCasters(glass, region, slopeX, slopeZ);
+    const clear = glass.length ? projectCasters(glass, region, slopeX, slopeZ) : null;
     const opacity = Float32Array.from(opaque, (height, i) => {
       const shadow = 1 - smoothstep(-height - y, .17, .55);
-      const transmission = .44 * (1 - smoothstep(-clear[i] - y, .15, .32));
+      const transmission = clear ? .44 * (1 - smoothstep(-clear[i] - y, .15, .32)) : 0;
       return shadow + (1 - shadow) * transmission;
     });
-    projected = blurShadowTile(opacity, size, width, depth, .059);
+    shadows.projected = blurShadowTile(opacity, size, width, depth, .059);
+    shadows.slopeX = slopeX;
+    shadows.slopeZ = slopeZ;
   }
+  const projected = strength > 0 ? shadows.projected : null;
   for (let row = 0; row < size; row++) {
     for (let column = 0; column < size; column++) {
       const i = row * size + column;
@@ -112,40 +122,70 @@ export function createTabletopShadows() {
   const texture = new THREE.DataTexture(values, atlasWidth, size, THREE.RedFormat);
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   const regions = [];
-  const keys = [];
+  const tables = new Map();
+  const cachedShadows = new Map();
+  // Animated poses need fresh world coordinates but can share alpha masks.
+  const shadowTextures = new WeakMap();
+  const writtenTiles = [];
   const sample = { light: 0, shade: 0 };
+  let cachedCafeAppearance;
+  let poweredCafeLights;
   return {
     values, texture, regions,
-    update(models, sunlight, transmission, appearance, localLights = null) {
-      const tables = new Map();
+    update(models, sunlight, transmission, cafeAppearance, localLights = null) {
+      tables.clear();
       for (const model of models) {
         const top = model.userData.tabletop;
         if (!model.visible || !top?.surfaceSize) continue;
         if (!tables.has(top)) tables.set(top, []);
         tables.get(top).push(model);
       }
-      const lights = localLights ? roomTableLights(localLights) : cafeLights.map(light => ({
-        ...light, power: light.power * (1 - Math.exp(-.65 * appearance.groups[light.group].strength))
-      }));
-      const lampLevel = 1;
+      // Keep each cafe light group's strength when reusing the projected shadows.
+      if (!localLights && cachedCafeAppearance !== cafeAppearance) {
+        poweredCafeLights = cafeLights.map(light => ({
+          ...light, power: light.power * (1 - Math.exp(-.65 * cafeAppearance.groups[light.group].strength))
+        }));
+        cachedCafeAppearance = cafeAppearance;
+      }
+      const lights = localLights ? roomTableLights(localLights) : poweredCafeLights;
       let tile = 0;
+      let changed = false;
       for (const [top, casters] of tables) {
         if (tile === tabletopShadowLimit) break;
-        const direction = shadowDirection(top, casters, lights, lampLevel, sunlight, transmission, sample);
-        const key = [top.x, top.y, top.z, ...top.surfaceSize, ...direction, ...casters.flatMap(model => [
-          model.id, model.userData.tabletopModel, model.position.x, model.position.y, model.position.z, model.rotation.y
+        const key = [top.x, top.y, top.z, ...top.surfaceSize, ...casters.flatMap(model => [
+          model.id, model.userData.tabletopModel, model.userData.tabletopPose,
+          model.position.x, model.position.y, model.position.z, model.rotation.y, model.scale.x
         ])].join('/');
-        if (keys[tile] !== key) {
+        let cached = cachedShadows.get(top);
+        if (cached?.key !== key) {
           const [width, depth] = top.surfaceSize;
           const region = { x: top.x - width / 2, z: top.z - depth / 2, y: top.y, width, depth };
-          bakeTile(values, tile, region, casters, direction);
-          regions[tile] = region;
-          keys[tile] = key;
-          texture.needsUpdate = true;
+          cached = { key, region, shadows: captureTableShadows(casters, region, shadowTextures), tile, direction: null };
+          cachedShadows.set(top, cached);
         }
+        if (!cached.direction || localLights || cached.sunlight !== sunlight ||
+            cached.transmission !== transmission || cached.cafeAppearance !== cafeAppearance) {
+          cached.direction = shadowDirection(top, casters, lights, 1, sunlight, transmission, sample);
+          cached.sunlight = sunlight;
+          cached.transmission = transmission;
+          cached.cafeAppearance = cafeAppearance;
+        }
+        const direction = cached.direction.join('/');
+        const previous = writtenTiles[tile];
+        if (previous?.cached !== cached || previous.direction !== direction) {
+          writeTile(values, tile, cached.region, cached.shadows, cached.direction);
+          regions[tile] = cached.region;
+          writtenTiles[tile] = { cached, direction };
+          changed = true;
+        }
+        cached.tile = tile;
         tile++;
       }
-      keys.length = regions.length = tile;
+      for (const [top, cached] of cachedShadows) {
+        if (writtenTiles[cached.tile]?.cached !== cached || cached.tile >= tile) cachedShadows.delete(top);
+      }
+      writtenTiles.length = regions.length = tile;
+      if (changed) texture.needsUpdate = true;
     }
   };
 }
