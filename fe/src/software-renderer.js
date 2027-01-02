@@ -227,6 +227,7 @@ export class SoftwareRenderer {
   }
 
   setSize(width, height) {
+    this.cancelPendingFrame();
     if (this.canvas.width === width && this.canvas.height === height && this.image) return;
     this.canvas.width = width;
     this.canvas.height = height;
@@ -245,6 +246,7 @@ export class SoftwareRenderer {
   }
 
   setLight(look, sunlight = null, sunShadow = null) {
+    this.cancelPendingFrame();
     if (sunShadow) {
       const { left, right, top, bottom, near, far } = sunShadow.camera;
       Object.assign(this.shadowCamera, { left, right, top, bottom, near, far });
@@ -271,6 +273,7 @@ export class SoftwareRenderer {
   }
 
   setSunTransmission(value, moonTransmission = 1) {
+    this.cancelPendingFrame();
     this.sunTransmission = value;
     this.exteriorLift = this.uncloudedLift * (.60 + .40 * value);
     this.shadowContrast = this.directShadow * value;
@@ -278,6 +281,7 @@ export class SoftwareRenderer {
   }
 
   setLampAppearance(appearance, cafeLampField, contactLevel) {
+    this.cancelPendingFrame();
     this.contactLampLevel = contactLevel;
     this.pixelLamps = cafeLampField ? appearance : { ...appearance, peak: 0 };
     if (this.lampAppearance === appearance) return;
@@ -286,6 +290,7 @@ export class SoftwareRenderer {
   }
 
   setFlash(strength) {
+    this.cancelPendingFrame();
     this.flash = strength;
   }
 
@@ -869,7 +874,38 @@ export class SoftwareRenderer {
     return mirror;
   }
 
-  render(scene, camera, outlined, modelOutline) {
+  canSubmitFrame() { return !this.pendingFrame; }
+
+  waitForFrame() { return this.frameWork; }
+
+  cancelPendingFrame() { this.pendingFrame = null; }
+
+  async shadeFrame(height, paint, present, streetSunlight) {
+    const frame = {};
+    this.pendingFrame = frame;
+    const shadowRevision = streetSunlight?.shadowRevision;
+    try {
+      let row = 0;
+      while (this.pendingFrame === frame && streetSunlight?.shadowRevision === shadowRevision) {
+        const deadline = performance.now() + 8;
+        do {
+          const end = Math.min(row + 4, height);
+          paint(row, end);
+          row = end;
+        } while (row < height && performance.now() < deadline);
+        if (row === height) {
+          present();
+          return;
+        }
+        await (globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0)));
+      }
+    } finally {
+      if (this.pendingFrame === frame) this.pendingFrame = null;
+    }
+  }
+
+  render(scene, camera, outlined, modelOutline, interactive = false) {
+    this.cancelPendingFrame();
     scene.updateMatrixWorld();
     glassLightLevels(this.glassLight, this.roomDaylight, this.sunTransmission, this.lampAppearance, this.flash);
     this.cafeContactStrength = cafeContactShadowStrength(this.contactDaylight, this.contactLampLevel, this.flash);
@@ -1009,18 +1045,33 @@ export class SoftwareRenderer {
     }
     const exposure = roomExposure(this.roomDaylight, this.flash);
     const cafeDaylight = this.cafeWindowOnly ? windowDaylightStrength(this.roomDaylight, this.sunTransmission) : -1;
-    paintPixelEdges(this.colors, this.depth, target.width, target.height, target.perspective, this.grade, camera,
+    // Capture the frame's view and lamp settings before yielding to input.
+    const lightingCamera = interactive ? {
+      matrixWorld: camera.matrixWorld.clone(), projectionMatrix: camera.projectionMatrix.clone()
+    } : camera;
+    const sunlight = interactive && this.sunlight ? { ...this.sunlight } : this.sunlight;
+    const lighting = [this.colors, this.depth, target.width, target.height, target.perspective, this.grade, lightingCamera,
       this.lightStrength, this.pixelLamps, exposure, this.flash, this.exteriorLift,
-      this.sunlight, this.shadowMap.enabled ? this.shadow : null, target.surfaceNormals, riverLevel,
+      sunlight, this.shadowMap.enabled ? this.shadow : null, target.surfaceNormals, riverLevel,
       target.cloudPixels, hasStreet, streetSunlight, target.streetSurfaceTags, roomFloorShadow, cafeCounterShadows,
       this.cafeContactStrength, scene.tabletopShadows, target.ceramicShadowPixels, target.surfaceStylePixels,
       target.independentExposurePixels, target.avatarDisplayPixels, cafeDisplayBounce, this.glassLight[0], target.cafeLampOcclusion,
-      cafeDaylight, cafeWindowSky);
-    if (outlined || modelOutline) {
-      const tolerance = 2 / (target.height * target.projection[5]);
-      paintSelectionOutline(this.colors, this.depth, this.selectionPixels, target.width, tolerance, target.perspective);
+      cafeDaylight, cafeWindowSky];
+    const present = () => {
+      if (outlined || modelOutline) {
+        const tolerance = 2 / (target.height * lightingCamera.projectionMatrix.elements[5]);
+        paintSelectionOutline(this.colors, this.depth, this.selectionPixels, target.width, tolerance, target.perspective);
+      }
+      for (const mesh of displayGlows) this.drawMesh(mesh, target);
+      this.context.putImageData(this.image, 0, 0);
+    };
+    if (interactive) {
+      const paint = (first, end) => paintPixelEdges(...lighting, first, end);
+      this.frameWork = this.shadeFrame(target.height, paint, present, streetSunlight);
+      this.frameWork.catch(failure => console.error(failure));
+    } else {
+      paintPixelEdges(...lighting);
+      present();
     }
-    for (const mesh of displayGlows) this.drawMesh(mesh, target);
-    this.context.putImageData(this.image, 0, 0);
   }
 }

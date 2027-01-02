@@ -1491,7 +1491,11 @@ export class WebGLPixelRenderer {
     const displayGlows = [];
     const refractiveMeshes = [];
     const staticDraws = [];
+    const updateMatrices = scene.matrixWorldAutoUpdate;
     scene.traverseVisible(object => {
+      // Reflection and main passes only draw visible branches. Update their
+      // transforms in parent-first order without walking the hidden panorama.
+      if (updateMatrices) object.updateWorldMatrix(false, false);
       if (first && object.riverMirror) water = object;
       if (first && object.streetSunlight) streetSunlight = object.streetSunlight;
       if (first && object.streetOptics) streetOptics = object.streetOptics;
@@ -1534,8 +1538,6 @@ export class WebGLPixelRenderer {
       this.uniforms.cafeDisplayRearEmitter.value.copy(rear);
       this.uniforms.cafeDisplayOcclusion.value = texture;
     }
-    const updateMatrices = scene.matrixWorldAutoUpdate;
-    if (updateMatrices) scene.updateMatrixWorld();
     if (streetSunlight) {
       for (const [name, uniform] of Object.entries(streetSunlight.uniforms)) this.uniforms[name].value = uniform.value;
     } else {
