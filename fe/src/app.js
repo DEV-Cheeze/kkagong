@@ -904,7 +904,9 @@ function moveSpace(next) {
   if (solo) {
     cafeWelcome = 'waiting';
     showBaristaSpeech({ type: 'farewell', nickname: session.nickname });
-    baristaFarewellTimer = setTimeout(() => showBaristaSpeech(null), 4600);
+    baristaFarewellTimer = setTimeout(() => {
+      if (inMyRoom()) showBaristaSpeech(null);
+    }, 4600);
   } else {
     showBaristaSpeech(null);
     greetOnCafeEntry();
@@ -1137,8 +1139,7 @@ function typeBaristaSpeech(speech, animate = true) {
 }
 
 function canBaristaRespond() {
-  return !stage.inert && !(cafeWelcome === 'queued' && baristaUiArrival)
-    && !get('visit-dialog').open && !socialLinkDialog.open;
+  return !stage.inert && !baristaUiArrival && !get('visit-dialog').open && !socialLinkDialog.open;
 }
 
 function greetOnCafeEntry() {
@@ -1159,20 +1160,25 @@ function waitForBaristaUi(arrival) {
 }
 
 function showBaristaSpeech(speech, point) {
+  if (speech?.nickname && speech !== baristaMessage && !canBaristaRespond()) return;
   if (speech !== baristaMessage) {
     const welcomeEnded = cafeWelcome === 'queued' && baristaMessage?.entryWelcome && !inMyRoom();
-    baristaMessage = speech;
+    if (speech?.nickname) {
+      baristaMessage = speech;
+      typeBaristaSpeech(speech);
+    } else {
+      if (baristaMessage) {
+        baristaTyper.cancel();
+        baristaAnnouncement.textContent = '';
+      }
+      baristaMessage = null;
+    }
     if (welcomeEnded) {
       cafeWelcome = 'finished';
       startTutorialWhenReady();
     }
-    if (speech) typeBaristaSpeech(speech, true);
-    else {
-      baristaTyper.cancel();
-      baristaAnnouncement.textContent = '';
-    }
   }
-  if (!speech) {
+  if (!speech?.nickname) {
     baristaBubble.hidden = true;
     return;
   }
@@ -1494,7 +1500,9 @@ if (guestError) {
   await scene.prepareInitialView(progress => entryLoading.update(83 + Math.floor(16 * progress), '주변을 둘러볼 준비를 하고 있어요'));
   if (scene.renderer.context?.isContextLost?.()) throw new Error('Rendering context lost during entry');
   await entryLoading.finish('카페가 준비됐어요');
-  await entryLoading.showStage(stage);
+  const arrival = entryLoading.showStage(stage);
+  waitForBaristaUi(arrival);
+  await arrival;
   if (connectionToastPending) {
     connectionToastPending = false;
     if (stomp.connected) notices.receive('connected');
