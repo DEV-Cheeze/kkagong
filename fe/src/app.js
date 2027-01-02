@@ -1143,6 +1143,7 @@ function showBaristaSpeech(speech, point) {
 
 onLanguageChange(() => {
   if (baristaMessage) typeBaristaSpeech(baristaMessage, false);
+  scene?.invalidate();
 });
 
 function showVisitorMarkers(markers, hovered) {
