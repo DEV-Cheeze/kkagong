@@ -1,17 +1,24 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { box, canvasTexture, groupAt, horizontalPlane, plane } from '../scene-mesh.js';
+import { compositeDisplaySpill } from '../props/device-display-glow.js';
 import { bakeShelfLight, shelfShadowSize } from './cafe-shelf-shadows.js';
 import { intakeMetalCoverage } from './cafe-display-intake.js';
 
 const diffuser = new THREE.MeshBasicMaterial({
-  color: '#e2f5ff', toneMapped: false
+  color: '#e2f5ff', toneMapped: false, userData: { independentExposure: true, fixtureExposure: true }
 });
 const grille = new THREE.MeshLambertMaterial({ color: '#83999d' });
 const tint = '#dcf0ff';
 
 function spillMaterial(map) {
   map.magFilter = map.minFilter = THREE.LinearFilter;
+  map.userData.linearPixels = true;
   return new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, toneMapped: false });
+}
+
+function compositeFixtureGlow(mesh) {
+  mesh.material.userData.fixtureGlow = true;
+  compositeDisplaySpill(mesh);
 }
 
 function lightFalloff(strength, peak, spread, shoulder) {
@@ -63,7 +70,9 @@ function keepCaseFill(stock) {
       const source = mesh.material;
       if (!fixed.has(source)) {
         const material = source.clone();
-        // Sample the dessert texture so the fixed fill keeps the color of each item.
+        // Keep the fixed fixture fill and its diffuse shadows out of the room's exposure pass.
+        material.userData.independentExposure = 'outlined';
+        material.userData.fixtureExposure = true;
         material.emissive.copy(surfaceColor(source)).multiply(new THREE.Color('#e2f2ff'));
         material.emissiveIntensity = .137;
         fixed.set(source, material);
@@ -88,6 +97,7 @@ function fixture(display, lights, deck, ceiling) {
   const halo = plane(lights, lightFalloff(.24, .34, .26, .17), 0, y - glowHeight * .15, z + .019,
     deck.width - .039, glowHeight);
   halo.name = 'refrigerated-display-interior-glow';
+  compositeFixtureGlow(halo);
 
   for (const side of [-1, 1]) {
     const x = side * deck.width * .26;
@@ -129,7 +139,8 @@ function shadeShelf(display, lights, casters, deck, lamp) {
     }
     ctx.putImageData(pixels, 0, 0);
   });
-  horizontalPlane(lights, spillMaterial(wash), 0, y + .0013, z, width, depth).renderOrder = 4;
+  const spill = horizontalPlane(lights, spillMaterial(wash), 0, y + .0013, z, width, depth);
+  compositeFixtureGlow(spill);
 }
 
 function shadeMetalTop(display, lights, casters, surface, lamp, intake = false) {
@@ -153,6 +164,7 @@ function shadeMetalTop(display, lights, casters, surface, lamp, intake = false) 
   // The LED reaches the upward-facing cap. The opaque rail blocks it on the outward face.
   const highlight = horizontalPlane(lights, spillMaterial(map), 0, surface.y + .0014, surface.z, surface.width, surface.depth);
   highlight.name = intake ? 'intake-grille-top-light' : 'shelf-rail-top-light';
+  compositeFixtureGlow(highlight);
   return columns;
 }
 
@@ -172,6 +184,7 @@ function shadeRail(display, lights, casters, rail, lamp) {
   const bounce = plane(lights, spillMaterial(reflected), 0, rail.y - .024, rail.z + rail.depth / 2 + .0015,
     rail.width - .004, .026);
   bounce.name = 'shelf-rail-front-bounce';
+  compositeFixtureGlow(bounce);
 }
 
 export function lightDisplayShelves(display, stock, hardware, decks, height) {
@@ -193,16 +206,20 @@ export function spillDisplayLight(lights, { width, glassFront, counterFront, flo
   const sill = horizontalPlane(lights, lightFalloff(.30, .35, .46, .18), 0, .0035,
     (glassFront + counterFront) / 2, width, lipDepth);
   sill.name = 'refrigerated-display-counter-glow';
+  compositeFixtureGlow(sill);
 
   const backGlow = horizontalPlane(lights, lightFalloff(.17, .72, .43, .19), 0, .0035,
     -glassFront - .155, width, .31);
   backGlow.name = 'refrigerated-display-back-counter-glow';
+  compositeFixtureGlow(backGlow);
 
   const apron = plane(lights, lightFalloff(.26, .13, .42, .21), 0, -.293, counterFront - .019,
     width * 1.02, .52);
   apron.name = 'refrigerated-display-apron-glow';
+  compositeFixtureGlow(apron);
 
   const floor = horizontalPlane(lights, lightFalloff(.11, .22, .44, .27), 0, floorY + .002,
     counterFront + .49, width * 1.16, .93);
   floor.name = 'refrigerated-display-floor-glow';
+  compositeFixtureGlow(floor);
 }
