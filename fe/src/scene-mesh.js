@@ -144,7 +144,7 @@ function batch(group, outlineItems = []) {
       material: child.material, castShadow: child.castShadow, receiveShadow: child.receiveShadow,
       renderOrder: child.renderOrder, layers: child.layers.mask, geometries: [], slots: []
     });
-    const geometry = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+    const geometry = child.geometry.clone();
     geometry.applyMatrix4(new THREE.Matrix4().multiplyMatrices(parentInverse, child.matrixWorld));
     const entry = sets.get(key);
     entry.geometries.push(geometry);
@@ -162,7 +162,7 @@ function batch(group, outlineItems = []) {
       material = material.clone();
       material.userData.outlineSlots = true;
     }
-    const geometry = mergeGeometries(data.geometries);
+    const geometry = mergeBatchGeometry(data.geometries);
     for (const piece of data.geometries) piece.dispose();
     const mesh = new THREE.Mesh(geometry, material);
     mesh.castShadow = data.castShadow;
@@ -171,6 +171,31 @@ function batch(group, outlineItems = []) {
     mesh.layers.mask = data.layers;
     group.add(mesh);
   }
+}
+
+function mergeBatchGeometry(pieces) {
+  if (!pieces.some(piece => piece.index)) return mergeGeometries(pieces);
+
+  // Preserve the original triangle order and shared vertices within each piece.
+  const vertexCount = pieces.reduce((count, piece) => count + piece.attributes.position.count, 0);
+  const indexCount = pieces.reduce((count, piece) => count + (piece.index?.count ?? piece.attributes.position.count), 0);
+  const indices = vertexCount > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+  let vertexOffset = 0;
+  let indexOffset = 0;
+  for (const piece of pieces) {
+    const count = piece.attributes.position.count;
+    const index = piece.index?.array;
+    if (index) {
+      for (let i = 0; i < index.length; i++) indices[indexOffset++] = vertexOffset + index[i];
+      piece.setIndex(null);
+    } else {
+      for (let i = 0; i < count; i++) indices[indexOffset++] = vertexOffset + i;
+    }
+    vertexOffset += count;
+  }
+  const geometry = mergeGeometries(pieces);
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geometry;
 }
 
 function lathe(parent, color, profile, x, y, z, sides = 10, shadow = true) {
