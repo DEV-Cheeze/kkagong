@@ -310,7 +310,7 @@ export function attachProfileNotebook({ getProfile, getFocus, paintAvatar, propP
     get('self-focus-note').hidden = !profile.focusIncomplete;
     get('self-coffee').textContent = profile.coffeeName ? t(profile.coffeeName) : '–';
     get('self-current-task').textContent = profile.task || t('선택한 할 일이 없어요.');
-    if (dialog.hasAttribute('data-spread') && !dialog.hasAttribute('data-props')) paintHistory(today, now);
+    if (index.getAttribute('aria-expanded') === 'true') paintHistory(today, now);
     if (dialog.hasAttribute('data-calendar')) calendar.render(today, now, selectedDay);
   }
 

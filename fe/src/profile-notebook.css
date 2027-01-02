@@ -18,14 +18,14 @@
   position: relative;
   height: min(456px, calc(100dvh - 48px));
 }
-.profile-info, .profile-turn-left { position: absolute; top: 0; left: 0; pointer-events: none; }
 .profile-notebook[data-turning="props"] .profile-props { grid-template-columns: minmax(0, 1fr) var(--turn-page-width); }
 .profile-notebook[data-turning="props-closing"] .profile-props { grid-template-columns: minmax(0, 1fr) var(--open-page); }
-.profile-history, .profile-calendar {
+.profile-info, .profile-history, .profile-calendar {
   min-width: 0; min-height: 0; height: 100%; max-height: none;
 }
 .profile-info { width: var(--closed-page); padding: 20px 17px 18px 28px; container: profile-paper / inline-size; }
 .profile-notebook[data-turning="history"] .profile-pages > .profile-info,
+.profile-notebook[data-props] .profile-pages > .profile-info,
 .profile-notebook[data-calendar] .profile-pages > .profile-info { visibility: hidden; }
 .profile-notebook[data-spread] .profile-info {
   width: var(--open-page); padding-inline: 16px 22px; background: var(--left-paper);
@@ -102,10 +102,8 @@
 .profile-notebook[data-spread] .profile-binding { --binding-page-width: var(--open-page); }
 .profile-leaf { position: absolute; inset: 0 0 0 auto; width: var(--open-page); visibility: hidden; }
 .profile-notebook:is([data-spread], [data-turning="history"]):not([data-props]) #self-focus-page,
-.profile-notebook:is([data-calendar], [data-turning="calendar"]) .profile-calendar-leaf { visibility: visible; }
+.profile-notebook[data-calendar] .profile-calendar-leaf { visibility: visible; }
 .profile-notebook[data-calendar] #self-focus-page { left: 0; right: auto; }
-.profile-notebook[data-calendar][data-turning="calendar"] .profile-pages > .profile-info { visibility: visible; }
-.profile-notebook[data-turning="calendar"] #self-focus-page,
 .profile-notebook[data-calendar][data-turning="history"] #self-focus-page { visibility: hidden; }
 .profile-sheet:has(> .profile-turn-left) .profile-pages > .profile-info,
 .profile-notebook[data-calendar] .profile-sheet:has(> .profile-turn-left) #self-focus-page,
@@ -115,6 +113,7 @@
   pointer-events: none; image-rendering: pixelated;
 }
 .profile-turn-front { position: absolute; top: 0; z-index: 1; transform-origin: top left; pointer-events: none; }
+.profile-turn-left { position: absolute; top: 0; left: 0; pointer-events: none; }
 .profile-history, .profile-calendar { display: grid; align-content: start; gap: 10px; padding: 15px 14px 16px 26px; }
 .profile-history h2, .profile-calendar h2 { margin: 0; font: 1.06rem/1.35 var(--pixel); }
 .profile-history-heading { padding-right: 29px; }
@@ -263,18 +262,10 @@
 @media (min-width: 621px) {
   .profile-notebook[data-calendar] .profile-history { padding-inline: 16px 23px; background: var(--left-paper); }
 }
-@media (min-width: 621px) and (prefers-reduced-motion: no-preference) {
-  .profile-notebook[data-calendar]:not([data-turning]) #self-focus-page .profile-history > * {
-    animation: profile-history-reveal .18s ease-out both;
-  }
-}
-@keyframes profile-history-reveal {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
 @media (max-width: 620px) {
   .profile-notebook { --index-width: 28px; --open-page: var(--closed-page); width: var(--closed-page); }
   .profile-notebook[data-spread] .profile-sheet { width: var(--open-page); }
+  .profile-notebook[data-props] .profile-binding { --binding-page-width: calc(var(--open-page) / 2); width: 19px; }
   .profile-notebook[data-spread] .profile-info { display: none; }
   .profile-index { padding-right: 2px; }
   .profile-info { padding-inline: 23px 13px; }
@@ -295,7 +286,5 @@
   .profile-notebook[data-calendar] .profile-calendar-leaf { animation: none; }
 }
 
-.profile-notebook[data-props] .profile-pages > .profile-info,
-.profile-notebook[data-props] #self-focus-page { visibility: hidden; }
 .profile-prop-bookmark { --flag-tip: #d7ab83; --flag-highlight: #f6d4a9; top: 89px; }
 .profile-prop-bookmark[aria-expanded="true"] { --flag-tip: #c58f65; }
