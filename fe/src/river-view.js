@@ -241,6 +241,7 @@ function createFacadeAtlas(palette) {
   const width = 1536;
   const height = 1536;
   const circuits = new Map();
+  const pixelColors = new Map();
   let contexts;
   let material;
   let left;
@@ -252,6 +253,37 @@ function createFacadeAtlas(palette) {
     contexts = [day, night].map(texture => texture.image.getContext('2d'));
     material = palette.facade(day, night);
     left = top = rowHeight = 0;
+  }
+  function paintTile(ctx, spec, columns, side, night, lit, x, tileWidth, tileHeight) {
+    if (spec.sign || (side && ['samsung', 'daelim', 'riverwell', 'hanshin'].includes(spec.pattern))) {
+      ctx.save();
+      ctx.translate(x, top);
+      paintFacade(ctx, spec, columns, spec.floors, night, side, lit);
+      ctx.restore();
+      return;
+    }
+
+    // The unsigned facades use opaque, pixel-aligned rectangles. Build the tile
+    // in memory so each window does not issue several Canvas 2D draw calls.
+    const image = ctx.createImageData(tileWidth, tileHeight);
+    const pixels = new Uint32Array(image.data.buffer);
+    let color;
+    paintFacade({
+      set fillStyle(hex) {
+        color = pixelColors.get(hex);
+        if (color !== undefined) return;
+        const rgb = Number.parseInt(hex.slice(1), 16);
+        color = new Uint32Array(new Uint8Array([rgb >> 16, rgb >> 8, rgb, 255]).buffer)[0];
+        pixelColors.set(hex, color);
+      },
+      fillRect(x, y, width, height) {
+        for (let row = y; row < y + height; row++) {
+          const start = row * tileWidth + x;
+          pixels.fill(color, start, start + width);
+        }
+      }
+    }, spec, columns, spec.floors, night, side, lit);
+    ctx.putImageData(image, x, top);
   }
   newPage();
   function face(parent, spec, side, x, y, z, faceWidth, faceHeight) {
@@ -271,12 +303,8 @@ function createFacadeAtlas(palette) {
     const circuit = circuits.get(id);
     const tiles = [];
     for (const [index, ctx] of contexts.entries()) {
-      ctx.save();
-      ctx.translate(left, top);
-      paintFacade(ctx, spec, columns, spec.floors, index === 1, side, false);
-      ctx.translate(tileWidth, 0);
-      paintFacade(ctx, spec, columns, spec.floors, index === 1, side, true);
-      ctx.restore();
+      paintTile(ctx, spec, columns, side, index === 1, false, left, tileWidth, tileHeight);
+      paintTile(ctx, spec, columns, side, index === 1, true, left + tileWidth, tileWidth, tileHeight);
     }
     for (let i = 0; i < uv.count; i++) {
       const unlitU = (left + .5 + uv.getX(i) * (tileWidth - 1)) / width;
@@ -403,7 +431,7 @@ function parcTower(parent, beacons, view, palette, facade, spec) {
   return { ...tower, redFrame: true };
 }
 
-function makeCity(parent, view, palette, beacons) {
+function* makeCity(parent, view, palette, beacons) {
   const city = groupAt(parent);
   const { face: facade, windowLights } = createFacadeAtlas(palette);
   const twinTowers = { column: 222, row: 248, depth: 63.5 };
@@ -421,7 +449,10 @@ function makeCity(parent, view, palette, beacons) {
       columns: 4 + i % 4, day, dark, density: .26, sides: false, equipment: i % 4 === 0
     };
     // The Yeouinaru and Sibeom blocks use their mapped outlines below.
-    if (x < 210 || x > 583) building(city, beacons, view, palette, facade, distantBlock);
+    if (x < 210 || x > 583) {
+      building(city, beacons, view, palette, facade, distantBlock);
+      yield;
+    }
   }
   // Pick a few widely separated rooftops so the red lights break up the skyline.
   const secondaryBeaconColumns = new Set([-20, 635]);
@@ -440,6 +471,7 @@ function makeCity(parent, view, palette, beacons) {
     });
     if (glass) box(block.group, palette.light('#96bfd8', '#8fa2b0'), block.w * .27, block.top - .44, .035,
       block.w * .27, .083, .10, false);
+    yield;
   }
 
   const tallIfc = building(city, beacons, view, palette, facade, {
@@ -460,11 +492,13 @@ function makeCity(parent, view, palette, beacons) {
     box(tallIfc.group, palette.light('#8fa6b5', '#a6bac0'), tallIfc.w * offset, tallIfc.top - 1.82,
       .034, .033, 3.46, .045, false);
   }
+  yield;
   for (const [x, top, depth, floors] of [[-8, 193, 60, 32], [71, 208, 69, 29]]) {
     building(city, beacons, view, palette, facade, {
       x, top, depth, width: 33, floors, columns: 10, glass: true, equipment: true,
       dark: '#344156', day: '#9ab1b9', warm: false, density: .53
     });
+    yield;
   }
   for (const side of [-1, 1]) {
     box(tallIfc.group, palette.light('#d5b69e', '#a6a3a1'), side * tallIfc.w * .47,
@@ -476,14 +510,17 @@ function makeCity(parent, view, palette, beacons) {
   });
   box(conrad.group, palette.tone('#666c78', '#1b2736'), 0, conrad.top - .40, -conrad.d * .52,
     conrad.w + .15, .095, conrad.d + .17, false);
+  yield;
   const westTower = parcTower(city, beacons, view, palette, facade, {
     x: 112.5, top: 54, width: 47.4, depth: 54.6, floors: 69, columns: 15,
     dark: '#202b3b', day: '#8c9fac', glass: true, density: .62, span: 4.15
   });
+  yield;
   const eastTower = parcTower(city, beacons, view, palette, facade, {
     x: 142, top: 109, width: 31, depth: 56.5, floors: 53, columns: 10,
     dark: '#242c39', day: '#869ca8', glass: true, density: .51, span: 3.9
   });
+  yield;
   const shops = building(city, beacons, view, palette, facade, {
     x: 157, top: 281, width: 78, depth: 49.5, floors: 7, columns: 21, span: 4.7,
     day: '#cabdab', dark: '#586277', style: 'podium', warm: true, density: .56
@@ -512,8 +549,10 @@ function makeCity(parent, view, palette, beacons) {
     box(city, palette.light(color), point.x, point.y, point.z, view.width(width, depth), .102, .16, false);
   }
   batch(city);
+  yield;
   const yeouinaruOrigin = view.point(twinTowers.column, twinTowers.row, twinTowers.depth);
   makeYeouinaruRiverfront(parent, palette, facade, beacons, bankY, yeouinaruOrigin);
+  yield;
   for (const sign of [-1, 1]) {
     for (let section = 0; section < 3; section++) {
       const district = groupAt(parent);
@@ -540,8 +579,10 @@ function makeCity(parent, view, palette, beacons) {
         cityBlock(district, beacons, palette, facade, new THREE.Vector3(x + sign * offset[0], bankY + floor * .29, z + offset[1]),
           3.8 + random() * 4.7, { floors: floor, columns: 5 + i % 4, day: '#a49c8d',
             dark: '#3c464f', style: foreground ? 'podium' : 'apartment', equipment: i % 2 === 0, density: .37, sides: false });
+        yield;
       }
       batch(district);
+      yield;
     }
     for (let section = 0; section < 3; section++) {
       const nearDistrict = groupAt(parent);
@@ -570,8 +611,10 @@ function makeCity(parent, view, palette, beacons) {
             density: .42, equipment: true, yaw
           });
         }
+        yield;
       }
       batch(nearDistrict);
+      yield;
     }
     if (sign > 0) continue;
     const blocks = groupAt(parent);
@@ -586,6 +629,7 @@ function makeCity(parent, view, palette, beacons) {
         floors, columns: 6 + i % 4, day, dark, style: row ? 'apartment' : 'podium',
         equipment: true, density: .38, yaw: Math.PI - sign * .15
       });
+      yield;
     }
     batch(blocks);
   }
@@ -594,6 +638,7 @@ function makeCity(parent, view, palette, beacons) {
   const mapoBlock = (district, x, z, width, spec) => cityBlock(district, beacons, palette, facade,
     new THREE.Vector3(x, (spec.bottom ?? bankY) + spec.floors * spec.floorHeight, z), width, spec);
   makeMapoRiverfront(mapo, palette, bankY, (x, z, width, spec) => mapoBlock(mapo, x, z, width, spec));
+  yield;
   makeMapoInland(parent, palette, bankY, mapoBlock);
   return { landmarks: [tallIfc, conrad, westTower, eastTower, foreground], setWindowLights: windowLights(parent) };
 }
@@ -646,7 +691,7 @@ function riversideRoad(palette) {
   return palette.facade(road(false), road(true));
 }
 
-function waterside(parent, palette) {
+function* waterside(parent, palette) {
   const shore = groupAt(parent);
   shore.name = 'riverbanks';
   const landColor = palette.tone('#879079', '#46504b');
@@ -713,9 +758,11 @@ function waterside(parent, palette) {
         const water = segment.localToWorld(new THREE.Vector3(-side * .36, waterY + .013, along));
         if (side === 1) reflections.push({ p: water, tone, width: .67 + random() * .46, length: 3.7 + random() * 5.7 });
       }
+      yield;
     }
     if (side > 0) makeYeouinaruPark(landscape, palette, bankY, waterY, x => shoreDepth(line, x), lights, reflections);
     batch(landscape);
+    yield;
   }
   return { shore, reflections, lights };
 }
@@ -1336,8 +1383,9 @@ function aviationLights(parent, eye, points) {
   };
 }
 
-export function createRiverView(parent, eye, window, skySeed, cloudField, balcony) {
+export function* buildRiverView(parent, eye, window, skySeed, cloudField, balcony) {
   const root = groupAt(parent);
+  root.visible = false;
   const view = referenceView(eye, window);
   const palette = exteriorMaterials();
   const skyAnchor = groupAt(root, eye.x, waterY, eye.z, Math.PI);
@@ -1351,18 +1399,22 @@ export function createRiverView(parent, eye, window, skySeed, cloudField, balcon
   });
   const rooftopLights = [];
   const city = groupAt(root);
-  const { landmarks, setWindowLights } = makeCity(city, view, palette, rooftopLights);
+  const { landmarks, setWindowLights } = yield* makeCity(city, view, palette, rooftopLights);
+  yield;
   const beacons = aviationLights(root, eye, rooftopLights);
-  const waterfront = waterside(root, palette);
+  const waterfront = yield* waterside(root, palette);
   const bridgeView = bridge(root, view, palette);
+  yield;
   const windows = [[-32, 'cool', 3.5, 13], [-25, 'red', 3.0, 18], [-17, 'warm', 3.8, 14],
     [3, 'cool', 2.9, 11], [24, 'warm', 3.0, 14], [47, 'cool', 2.8, 12], [62, 'warm', 3.2, 11]]
     .map(([x, tone, width, length]) => ({ p: new THREE.Vector3(x, waterY, shoreDepth(farShore, x) + .4), tone, width, length }));
   const river = makeRiver(root, view, { shore: waterfront.reflections, bridge: bridgeView.reflections, windows }, landmarks);
+  yield;
   const lightBridge = lampGlow(root, view, [...waterfront.lights, ...bridgeView.lights], bridgeView.pools);
   const building = makeRiverfrontBuilding(root, palette, bankY);
   const trafficGroup = groupAt(root);
   const moveTraffic = traffic(trafficGroup, bridgeView.path, palette);
+  yield;
   const staticGroups = [city, waterfront.shore, bridgeView.road, building, balcony].filter(Boolean);
   const balconyMaterials = new Set(balcony?.children.map(object => object.material) ?? []);
   const solid = object => object.material.depthWrite && !object.material.transparent
@@ -1371,7 +1423,6 @@ export function createRiverView(parent, eye, window, skySeed, cloudField, balcon
     object => object.parent?.name !== 'bridge-vehicle');
   let skyLook;
   let sunlight = 1;
-  root.visible = false;
   return {
     surface: river.surface,
     prepareShadows() {
