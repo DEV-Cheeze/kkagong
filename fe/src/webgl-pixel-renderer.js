@@ -21,7 +21,7 @@ import { activeCafeLampMask, cafeContactShadowStrength, cafeLampLightShader, caf
 import { displayBounceShader, displayBounceTint, displayDaylightShader, displayDaylightTint } from './cafe-display-bounce.js';
 import { cafeBaseAmbient, cafeDaylightShader, cafeLampReferenceDaylight, windowDaylightStrength } from './cafe-daylight.js';
 import { cafeWindowSkyShader } from './cafe-window-occlusion.js';
-import { minFloorIncidence, minShadowIncidence, minSunIncidence, sunBlockerLimit, sunFeather, sunlightShadowBias, sunPaneLimit } from './window-sunlight.js';
+import { minFloorIncidence, minShadowIncidence, minSunIncidence, moonExposure, sunBlockerLimit, sunFeather, sunlightShadowBias, sunPaneLimit } from './window-sunlight.js';
 
 // Store the continuous-lighting flag alongside the normal in the surface target.
 const smoothLightingAlpha = .985;
@@ -34,7 +34,7 @@ const windowLightUniforms = [
   'windowMin', 'windowMax', 'windowSunTint', 'windowSunDirection',
   'windowSlope', 'windowOutline', 'windowPanes', 'windowPaneCount',
   'windowBlockers', 'windowBlockerSides', 'windowBlockerCount', 'windowDepth',
-  'windowSpread', 'windowSunAmount', 'windowFeather', 'windowFrameShade',
+  'windowSpread', 'windowSunAmount', 'windowFeather', 'windowFrameShade', 'windowMoonlit',
 ];
 
 const windowLightShader = `
@@ -51,9 +51,17 @@ const windowLightShader = `
   uniform int windowBlockerCount;
   uniform float windowDepth;
   uniform float windowSpread;
+  uniform float windowSunAmount;
+  uniform bool windowMoonlit;
   uniform vec4 windowFeather;
   uniform float windowFrameShade;
-  uniform float windowSunAmount;
+
+  vec3 addMoonlight(vec3 rgb, vec3 albedo, float amount) {
+    float brightness = dot(rgb, vec3(.2126, .7152, .0722));
+    float energy = amount * ${moonExposure.gain} * (1.0 - smoothstep(${moonExposure.dim}, ${moonExposure.bright}, brightness));
+    vec3 tint = windowSunTint * (.25 + .75 * albedo);
+    return sqrt(rgb * rgb + tint * tint * energy);
+  }
 
   float rectangleCoverage(vec2 point, vec4 bounds, float radius) {
     vec2 lower = smoothstep(bounds.xy - radius, bounds.xy + radius, point);
@@ -233,7 +241,7 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
               }
             #endif
           }
-          float shade = max(0.0, windowSunAmount - direct);
+          float shade = windowMoonlit ? 0.0 : max(0.0, windowSunAmount - direct);
           reflection.x *= 1.0 - shade * ${glassSunResponse.reflection.toFixed(2)};
           float reflected = reflection.x + reflection.y;
           if (reflected > 0.0 || shade > 0.0 || direct > 0.0) {
@@ -241,7 +249,8 @@ function writeSurfaceNormal(material, selected, outlinedSlot, contactStrength, c
             diffuseColor.a = baseWeight + reflected;
             vec3 base = sRGBTransferOETF(vec4(outgoingLight, 1.0)).rgb;
             base *= 1.0 - shade * ${glassSunResponse.shade};
-            base = mix(base, windowSunTint, direct * ${glassSunResponse.scatter});
+            base = windowMoonlit ? addMoonlight(base, vec3(1.0), direct * ${glassSunResponse.scatter})
+              : mix(base, windowSunTint, direct * ${glassSunResponse.scatter});
             vec3 color = (base * baseWeight + glassWindowTint * reflection.x + reflectedLamps)
               / max(diffuseColor.a, .0001);
             outgoingLight = sRGBTransferEOTF(vec4(color, 1.0)).rgb;
@@ -376,7 +385,7 @@ const fragmentShader = `
     return mix(lower, upper, ratio.y);
   }
 
-  vec3 applyWindowSunlight(vec3 rgb, vec3 position, vec4 surface) {
+  vec3 applyWindowSunlight(vec3 rgb, vec3 albedo, vec3 position, vec4 surface) {
     if (windowSunAmount <= 0.0 || surface.a < .5) return rgb;
     vec3 normal = normalize(mat3(cameraWorld) * (surface.xyz * 2.0 - 1.0));
     float incidence = dot(normal, windowSunDirection);
@@ -385,6 +394,7 @@ const fragmentShader = `
     vec2 light = sampleWindowLight(position);
     if (light.x <= 0.0 && light.y <= 0.0) return rgb;
     light *= facing * sunVisibility(position, normal, incidence);
+    if (windowMoonlit) return addMoonlight(rgb, albedo, light.x);
     return mix(rgb * (1.0 - light.y), windowSunTint, light.x);
   }
 
@@ -520,7 +530,7 @@ const fragmentShader = `
         float bounce = sampleCafeDisplayLight(position, normal);
         rgb += bounce * vec3(${displayBounceTint.map(channel => channel.toFixed(2)).join(', ')}) * (.22 + .78 * baseColor);
       }
-      if (!glassFoot) rgb = applyWindowSunlight(rgb, position, surface);
+      if (!glassFoot) rgb = applyWindowSunlight(rgb, baseColor, position, surface);
       rgb = applyCafeCounterShadow(rgb, position, cafeContactStrength);
       if (glassFoot) rgb = lightGlassFoot(rgb);
       else if (!tabletopPaper) rgb = applyTabletopShadow(rgb, position);
@@ -655,6 +665,7 @@ export class WebGLPixelRenderer {
       windowBlockerCount: { value: 0 },
       windowDepth: { value: 0 },
       windowSpread: { value: 0 },
+      windowMoonlit: { value: false },
       windowFeather: { value: new THREE.Vector4() },
       windowFrameShade: { value: 0 },
       windowSunAmount: { value: 0 },
@@ -739,6 +750,7 @@ export class WebGLPixelRenderer {
     this.contactDaylight = look.contactDaylight ?? look.interiorDaylight;
     this.sunShadow = sunlight ? sunShadow : null;
     this.windowLight = sunlight;
+    this.uniforms.windowMoonlit.value = Boolean(sunlight?.moonlit);
     const blockers = sunlight?.blockers ?? [];
     this.uniforms.windowBlockerCount.value = blockers.length;
     this.setSunTransmission(1);
@@ -765,10 +777,10 @@ export class WebGLPixelRenderer {
     }
   }
 
-  setSunTransmission(value) {
+  setSunTransmission(value, moonTransmission = 1) {
     this.sunTransmission = value;
     this.uniforms.exteriorLift.value = this.exteriorLift * (.60 + .40 * value);
-    this.uniforms.windowSunAmount.value = (this.windowLight?.amount ?? 0) * (this.windowLight?.moonlit ? 1 : value);
+    this.uniforms.windowSunAmount.value = (this.windowLight?.amount ?? 0) * (this.windowLight?.moonlit ? moonTransmission : value);
   }
 
   setFlash(strength) {

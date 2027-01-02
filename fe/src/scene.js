@@ -298,6 +298,8 @@ class CafeScene {
     this.cloudField = createCloudField(this.skySeed);
     this.sunTransmission = 1;
     this.filteredSunlight = 1;
+    this.moonTransmission = 1;
+    this.filteredMoonlight = 1;
     this.street = null;
     this.seats = this.map.seats;
     this.visitors = new Map();
@@ -573,7 +575,7 @@ class CafeScene {
     this.sunTransmission = value;
     this.lights.sun.intensity = 1.60 * this.directSun * value;
     this.lights.sun.shadow.intensity = this.directShadow * value;
-    this.renderer.setSunTransmission(value);
+    this.renderer.setSunTransmission(value, this.moonTransmission);
   }
 
   applyFlash(strength) {
@@ -1326,14 +1328,20 @@ class CafeScene {
     const time = canAnimate ? now : 710;
     const step = canAnimate ? Math.max(0, Math.min(elapsed, .20)) : 0;
     const skySeconds = canAnimate ? Math.max(0, (now - this.skyStart) / 1000) : 0;
-    const sunlight = this.cloudField.sunlight(cafe ? this.cafeConditions : this.conditions, skySeconds);
-    this.filteredSunlight = this.conditionsChanged || !canAnimate ? sunlight
-      : THREE.MathUtils.lerp(this.filteredSunlight, sunlight, 1 - Math.exp(-step / .18));
+    const weather = cafe ? this.cafeConditions : this.conditions;
+    const sunlight = this.cloudField.sunlight(weather, skySeconds);
+    const moonlight = this.cloudField.moonlight(weather, skySeconds);
+    const lightBlend = this.conditionsChanged || !canAnimate ? 1 : 1 - Math.exp(-step / .18);
+    this.filteredSunlight = THREE.MathUtils.lerp(this.filteredSunlight, sunlight, lightBlend);
+    this.filteredMoonlight = THREE.MathUtils.lerp(this.filteredMoonlight, moonlight, lightBlend);
     const transmission = Math.round(72 * this.filteredSunlight) / 72;
+    const moonTransmission = Math.round(72 * this.filteredMoonlight) / 72;
+    const transmissionChanged = transmission !== this.sunTransmission || moonTransmission !== this.moonTransmission;
+    this.moonTransmission = moonTransmission;
     if (this.conditionsChanged) {
       this.sunTransmission = transmission;
       this.applyLighting();
-    } else if (transmission !== this.sunTransmission) this.setSunTransmission(transmission);
+    } else if (transmissionChanged) this.setSunTransmission(transmission);
     if (isFirst) this.layoutFirst();
     let riverVisible = false;
     if (cafe) this.map.updateView(isFirst, this.yaw, this.zoom);
@@ -1359,7 +1367,8 @@ class CafeScene {
     } else {
       tabletopModels.push(...this.myRoom.tabletopModels);
     }
-    this.world.tabletopShadows.update(tabletopModels, this.tableWindowLight, this.sunTransmission,
+    const windowTransmission = this.tableWindowLight?.moonlit ? moonTransmission : transmission;
+    this.world.tabletopShadows.update(tabletopModels, this.tableWindowLight, windowTransmission,
       cafe ? this.cafeLamp : this.lamp, cafe ? null : this.myRoom.tabletopLights);
     this.player.visible = this.seated && !isFirst;
     let animatedRoom = false;
@@ -1423,7 +1432,9 @@ class CafeScene {
     else if (canAnimate && riverVisible) this.raf = requestAnimationFrame(this.riverFrame);
     else if (!document.hidden) {
       let nextFrame = Math.min(baristaAt, propAt);
-      if ((canAnimate && (animatedRoom || coffee.animated || this.conditions.sunOpacity > .012)) || coffee.draining) {
+      const movingCloudShadows = this.conditions.sunOpacity > .012
+        || (this.tableWindowLight?.moonlit && this.cloudField.clearAmount > 0);
+      if ((canAnimate && (animatedRoom || coffee.animated || movingCloudShadows)) || coffee.draining) {
         const interval = animatedRoom ? ROOM_ANIMATION_MS : coffee.animated ? 68 : 140;
         const period = !canAnimate ? 2500 : this.renderer instanceof WebGLPixelRenderer ? interval : 2 * interval;
         nextFrame = Math.min(nextFrame, now + period);

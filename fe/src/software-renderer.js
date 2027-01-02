@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { avatarDisplayAmount } from './props/display-light.js';
 import { paintPixelEdges } from './pixel-style.js';
+import { moonlightEnergy } from './window-sunlight.js';
 import { homeLight } from './atmosphere.js';
 import { cafeContactShadowStrength, defaultCafeLampAppearance, roomExposure, withinCafeLightVolume } from './cafe-lighting.js';
 import { cafeBaseAmbient, windowDaylightStrength } from './cafe-daylight.js';
@@ -268,11 +269,11 @@ export class SoftwareRenderer {
     this.lightVersion++;
   }
 
-  setSunTransmission(value) {
+  setSunTransmission(value, moonTransmission = 1) {
     this.sunTransmission = value;
     this.exteriorLift = this.uncloudedLift * (.60 + .40 * value);
     this.shadowContrast = this.directShadow * value;
-    if (this.sunlight && !this.sunlight.moonlit) this.sunlight.amount = this.windowAmount * value;
+    if (this.sunlight) this.sunlight.amount = this.windowAmount * (this.sunlight.moonlit ? moonTransmission : value);
   }
 
   setLampAppearance(appearance, cafeLampField, contactLevel) {
@@ -690,7 +691,7 @@ export class SoftwareRenderer {
             if (glassSun) {
               const direct = glassDirectSun(glassSun, receivesShadow ? this.shadow : null,
                 this.glassSunSample, wx, wy, wz, nx, ny, nz);
-              glassShadow = Math.max(0, glassSun.amount - direct);
+              glassShadow = glassSun.moonlit ? 0 : Math.max(0, glassSun.amount - direct);
               glassScatter = direct * glassSunResponse.scatter;
               windowReflection *= 1 - glassShadow * glassSunResponse.reflection;
             }
@@ -740,9 +741,17 @@ export class SoftwareRenderer {
         if (glassShadow > 0 || glassScatter > 0) {
           const brightness = (1 - glassSunResponse.shade * glassShadow) * (1 - glassScatter);
           const tint = glassSun.color;
-          red = red * brightness + tint[0] * glassScatter * 255;
-          green = green * brightness + tint[1] * glassScatter * 255;
-          blueOut = blueOut * brightness + tint[2] * glassScatter * 255;
+          if (glassSun.moonlit) {
+            const energy = moonlightEnergy(glassScatter, (.2126 * red + .7152 * green + .0722 * blueOut) / 255) * 255 ** 2;
+            red = Math.sqrt(red * red + energy * tint[0] ** 2);
+            green = Math.sqrt(green * green + energy * tint[1] ** 2);
+            blueOut = Math.sqrt(blueOut * blueOut + energy * tint[2] ** 2);
+          } else {
+            const brightness = (1 - glassSunResponse.shade * glassShadow) * (1 - glassScatter);
+            red = red * brightness + tint[0] * glassScatter * 255;
+            green = green * brightness + tint[1] * glassScatter * 255;
+            blueOut = blueOut * brightness + tint[2] * glassScatter * 255;
+          }
         }
         const reflection = windowReflection + lampReflection;
         if (reflection > 0) {
