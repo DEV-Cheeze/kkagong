@@ -21,13 +21,19 @@ export const riverInkBand = { below: .05, above: .32 };
 export const streetInkBand = { bottom: -.08, top: .085, frontZ: room.frontZ + .30 };
 import { avatarDisplayTint } from './props/display-light.js';
 
-export const propContourStyle = { start: .012, span: .034 };
+export const propContourStyle = {
+  silhouette: .51, start: .024, span: .065, depthBias: .012, depthScale: .0028
+};
 export const cloudInk = { color: [.55, .65, .77], strength: .76 };
+export const rearOpeningInk = {
+  left: room.rear.left * room.widthScale, right: room.rear.right * room.widthScale, z: room.backZ,
+  width: .145, depth: .19, reduction: .87
+};
 
 export function paintPixelEdges(colors, depth, width, height, perspective, grade = [1, 1, 1], camera,
   daylightStrength = 1, lamps = defaultCafeLampAppearance, exposure = 1, flash = 0, exteriorLift = 0, sunlight, sunShadow,
   surfaceNormals, riverLevel = Infinity, cloudPixels, hasStreet = false, streetSunlight, streetSurfaceTags,
-  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, smoothLightingPixels, avatarDisplayPixels, cafeDisplayBounce, cafeLampOcclusion, cafeDaylight = -1, cafeWindowSky) {
+  roomFloorShadow, cafeCounterShadows, contactStrength = 1, tabletopShadows, ceramicShadowPixels, surfaceStylePixels, avatarDisplayPixels, cafeDisplayBounce, cafeLampOcclusion, cafeDaylight = -1, cafeWindowSky) {
   const { color, paletteStep, span } = inkStyle;
   const { start, strength } = perspective ? inkStyle.first : inkStyle.iso;
   const { fill, exteriorInfluence } = trackLightColor;
@@ -81,9 +87,11 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       const down = depth[below + x];
       let bend = Math.max(left + right, up + down) - 2 * distance;
       const source = colors[index];
-      const style = smoothLightingPixels?.[index] ?? 0;
-      const smoothLighting = Boolean(style & 1);
-      const propContour = Boolean(style & 2);
+      const style = surfaceStylePixels?.[index] ?? 0;
+      const uninked = (style & 32) !== 0;
+      const smoothLighting = uninked || Boolean(style & 9);
+      const propContour = !uninked && Boolean(style & 2);
+      let inkStrength = uninked ? 0 : strength;
       let r = source & 255;
       let g = (source >>> 8) & 255;
       let b = (source >>> 16) & 255;
@@ -107,6 +115,13 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         const worldX = eye[12] + eye[0] * viewX + eye[4] * viewY - eye[8] * distance;
         const worldY = eye[13] + eye[1] * viewX + eye[5] * viewY - eye[9] * distance;
         const worldZ = eye[14] + eye[2] * viewX + eye[6] * viewY - eye[10] * distance;
+        if (style & 8) {
+          const { left, right, z, width, depth, reduction } = rearOpeningInk;
+          const edge = Math.min(Math.abs(worldX - left), Math.abs(worldX - right));
+          const jamb = Math.max(edge / width, Math.abs(worldZ - z) / depth);
+          const feather = Math.max(0, Math.min(1, (jamb - .55) / .45));
+          inkStrength *= 1 - reduction * (1 - feather * feather * (3 - 2 * feather));
+        }
         if (streetSample && worldZ >= streetLightStartZ) {
           const offset = index * 3;
           const nx = surfaceNormals[offset], ny = surfaceNormals[offset + 1], nz = surfaceNormals[offset + 2];
@@ -248,7 +263,15 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
       }
       const threshold = (propContour ? propContourStyle.start : start) + (perspective ? distance * .0028 : 0);
       const edge = Math.min(1, Math.max(0, (bend - threshold) / (propContour ? propContourStyle.span : span)));
-      const mix = edge * edge * (3 - 2 * edge) * strength;
+      let mix = edge * edge * (3 - 2 * edge) * inkStrength;
+      if (propContour) {
+        const limit = distance - propContourStyle.depthBias - (perspective ? distance * propContourStyle.depthScale : 0);
+        const touchesBackground = (left >= limit && !(surfaceStylePixels[index - Number(x > 0)] & 2)) ||
+          (right >= limit && !(surfaceStylePixels[index + Number(x < width - 1)] & 2)) ||
+          (up >= limit && !(surfaceStylePixels[above + x] & 2)) ||
+          (down >= limit && !(surfaceStylePixels[below + x] & 2));
+        if (touchesBackground) mix = Math.max(mix, propContourStyle.silhouette);
+      }
       const ink = inside ? .12 + .88 * localExposure : 1;
       r += (color[0] * ink - r) * mix;
       g += (color[1] * ink - g) * mix;

@@ -234,7 +234,7 @@ export class SoftwareRenderer {
     this.depth = new Float32Array(width * height);
     this.surfaceNormals = null;
     this.ceramicShadowPixels = null;
-    this.smoothLightingPixels = null;
+    this.surfaceStylePixels = null;
     this.avatarDisplayPixels = null;
     this.streetSurfaceTags = null;
     this.cloudPixels = null;
@@ -298,6 +298,7 @@ export class SoftwareRenderer {
     if (settings.material !== material) {
       settings.side = material.side;
       settings.colorWrite = material.colorWrite;
+      settings.depthOffset = material.polygonOffset ? material.polygonOffsetUnits : 0;
       settings.alphaTest = material.alphaTest * 255;
       settings.sourceAtop = material.userData.sourceAtop;
       settings.lit = !material.isMeshBasicMaterial;
@@ -307,6 +308,18 @@ export class SoftwareRenderer {
       settings.counterFinish = material.userData.counterFinish;
       settings.cafeContactShadow = material.userData.cafeContactShadow;
       settings.smoothLighting = material.userData.smoothLighting;
+      settings.rearOpeningWall = material.userData.rearOpeningWall;
+      settings.suppressInk = material.userData.suppressInk;
+      const metal = material.isMeshStandardMaterial && material.metalness > 0;
+      settings.environment = material.envMap?.mapping === THREE.EquirectangularReflectionMapping
+        && (metal || material.combine === THREE.MixOperation) ? this.cachedTexture(material.envMap) : null;
+      settings.environmentMix = metal ? material.metalness : material.reflectivity;
+      // Approximate the PBR reflection tint when rendering on the CPU.
+      settings.environmentTint = metal && settings.environment
+        ? colorOf(material.color).map(channel => channel / 255) : neutralTint;
+      const emission = material.emissive;
+      settings.emissive = emission && (emission.r || emission.g || emission.b)
+        ? colorOf(emission.clone().multiplyScalar(material.emissiveIntensity)) : null;
       settings.propContour = material.userData.propContour;
       settings.tabletopPaper = material.userData.tabletopPaper;
       settings.glassFresnel = material.userData.glassFresnel;
@@ -371,9 +384,8 @@ export class SoftwareRenderer {
     }
     const matrix = mesh.matrixWorld.elements;
     const same = entry.worldMatrix.length && matrix.every((value, i) => value === entry.worldMatrix[i]);
-    const material = mesh.material;
-    const smooth = Boolean(entry.normals && (material.isMeshLambertMaterial || material.userData.streetFacade)
-      && !material.flatShading);
+    const litSurface = mesh.material.isMeshLambertMaterial || mesh.material.isMeshStandardMaterial;
+    const smooth = Boolean(entry.normals && litSurface && !mesh.material.flatShading);
     if (!same || entry.lightVersion !== this.lightVersion || entry.positionVersion !== entry.positions.version
       || entry.smooth !== smooth || (smooth && entry.normalVersion !== entry.normals.version)) {
       entry.smooth = smooth;
@@ -541,12 +553,16 @@ export class SoftwareRenderer {
     const glassReflection = this.cafeWindowOnly && style.glassReflection;
     const liquidReflection = glassReflection === 'liquid';
     const cupRefraction = colors && target.cupRefractionSource && style.cupRefraction;
+    const { environment, environmentMix, environmentTint, emissive } = style;
     const glassSun = glassReflection && this.sunlight?.amount > .004 ? this.sunlight : null;
     const normalSign = back ? -1 : 1;
+    // Convert the depth-buffer offset to the camera-space depth used by this rasterizer.
+    const depthOffset = colors ? style.depthOffset * (target.far - target.near) / 2 ** 23 : 0;
+    const perspectiveDepthScale = 1 / (target.near * target.far);
     const localLights = colors && style.lit && target.localLights.length ? target.localLights : null;
     const surfaceNormals = target.surfaceNormals;
     const ceramicShadowPixels = target.ceramicShadowPixels;
-    const smoothLightingPixels = target.smoothLightingPixels;
+    const surfaceStylePixels = target.surfaceStylePixels;
     const avatarDisplayPixels = target.avatarDisplayPixels;
     const displayLight = style.displayLight;
     const selectionPixels = target.selectionPixels;
@@ -588,8 +604,9 @@ export class SoftwareRenderer {
         } else {
           d = f * a.d + s * b.d + t * c.d;
         }
-        if (d >= depth[pixel] || d > target.far) continue;
-        if (perspective && (texture || shadedBySun || localLights || riverShadows || smooth || cupRefraction || clipBelow !== undefined)) {
+        const biasedDepth = depthOffset ? d + depthOffset * (perspective ? d * d * perspectiveDepthScale : 1) : d;
+        if (biasedDepth >= depth[pixel] || d > target.far) continue;
+        if (perspective && (texture || shadedBySun || localLights || riverShadows || smooth || environment || cupRefraction || clipBelow !== undefined)) {
           f *= d;
           s *= d;
           t *= d;
@@ -616,13 +633,13 @@ export class SoftwareRenderer {
           }
         }
         if (!colors || style.depthWrite) {
-          depth[pixel] = d;
+          depth[pixel] = biasedDepth;
           if (selectionPixels) selectionPixels[pixel] = style.selected;
         }
         if (!colors || !style.colorWrite) continue;
         if (avatarDisplayPixels && style.depthWrite) avatarDisplayPixels[pixel] = avatarLight;
-        if (smoothLightingPixels && style.depthWrite) smoothLightingPixels[pixel] = (style.smoothLighting ? 1 : 0) | (style.propContour ? 2 : 0)
-          | (style.tabletopPaper ? 16 : 0);
+        if (surfaceStylePixels && style.depthWrite) surfaceStylePixels[pixel] = (style.smoothLighting ? 1 : 0) | (style.propContour ? 2 : 0)
+          | (style.rearOpeningWall ? 8 : 0) | (style.tabletopPaper ? 16 : 0) | (style.suppressInk ? 32 : 0);
         if (ceramicShadowPixels && style.depthWrite) {
           ceramicShadowPixels[pixel] = style.ceramicShadow
             ? Math.round(255 * (f * a.ceramicShadow + s * b.ceramicShadow + t * c.ceramicShadow)) : 0;
@@ -642,8 +659,9 @@ export class SoftwareRenderer {
           shade = (.904 + ny * .08) * ambient + direct * .135 * this.direct * directTransmission + .21 * this.flash;
         }
         let windowReflection = 0, lampReflection = 0, glassShadow = 0, glassScatter = 0;
+        let reflectedColor = 0;
         let opticalSample, opticalChord;
-        if (glassFresnel || glassReflection || cupRefraction) {
+        if (glassFresnel || glassReflection || environment || cupRefraction) {
           const view = target.view;
           const wx = f * a.wx + s * b.wx + t * c.wx;
           const wy = f * a.wy + s * b.wy + t * c.wy;
@@ -704,7 +722,8 @@ export class SoftwareRenderer {
           surfaceNormals[offset + 2] = style.lit ? nz : 0;
         }
         if (streetSurfaceTags && style.depthWrite) streetSurfaceTags[pixel] = streetTag;
-        if (!smooth && !shadedBySun && !texture && opacity === 255 && !style.sourceAtop && !localLights && !riverShadows && !mirror && !cupRefraction) {
+        if (!smooth && !shadedBySun && !texture && opacity === 255 && !style.sourceAtop
+          && !localLights && !riverShadows && !mirror && !environment && !emissive && !cupRefraction) {
           colors[pixel] = base;
           continue;
         }
@@ -738,8 +757,17 @@ export class SoftwareRenderer {
         let red = Math.min(255, (fill + (texel & 255) * contactStrength) * redShade / 255);
         let green = Math.min(255, (fill + ((texel >>> 8) & 255) * contactStrength) * greenShade / 255);
         let blueOut = Math.min(255, (fill + ((texel >>> 16) & 255) * contactStrength) * blueShade / 255);
+        if (emissive) {
+          red = Math.min(255, Math.hypot(red, emissive[0]));
+          green = Math.min(255, Math.hypot(green, emissive[1]));
+          blueOut = Math.min(255, Math.hypot(blueOut, emissive[2]));
+        }
+        if (environment) {
+          red = Math.min(255, red + ((reflectedColor & 255) * environmentTint[0] - red) * environmentMix);
+          green = Math.min(255, green + (((reflectedColor >>> 8) & 255) * environmentTint[1] - green) * environmentMix);
+          blueOut = Math.min(255, blueOut + (((reflectedColor >>> 16) & 255) * environmentTint[2] - blueOut) * environmentMix);
+        }
         if (glassShadow > 0 || glassScatter > 0) {
-          const brightness = (1 - glassSunResponse.shade * glassShadow) * (1 - glassScatter);
           const tint = glassSun.color;
           if (glassSun.moonlit) {
             const energy = moonlightEnergy(glassScatter, (.2126 * red + .7152 * green + .0722 * blueOut) / 255) * 255 ** 2;
@@ -759,9 +787,10 @@ export class SoftwareRenderer {
           opacity = baseWeight + 255 * reflection;
           const windowWeight = 255 * windowReflection;
           const lamp = this.glassSample;
-          red = (red * baseWeight + glassWindowColor[0] * windowWeight * 255 + lamp[2] * 255 * 255) / opacity;
-          green = (green * baseWeight + glassWindowColor[1] * windowWeight * 255 + lamp[3] * 255 * 255) / opacity;
-          blueOut = (blueOut * baseWeight + glassWindowColor[2] * windowWeight * 255 + lamp[4] * 255 * 255) / opacity;
+          const scale = lampReflection > 0 ? 255 * 255 : 0;
+          red = (red * baseWeight + glassWindowColor[0] * windowWeight * 255 + lamp[2] * scale) / opacity;
+          green = (green * baseWeight + glassWindowColor[1] * windowWeight * 255 + lamp[3] * scale) / opacity;
+          blueOut = (blueOut * baseWeight + glassWindowColor[2] * windowWeight * 255 + lamp[4] * scale) / opacity;
         }
         if (opacity === 255 && !style.sourceAtop) {
           colors[pixel] = mirror ? mixCounterReflection(mirror, x, y, target, d, red, green, blueOut)
@@ -839,7 +868,7 @@ export class SoftwareRenderer {
     let hasStreet = false;
     let hasGlassFoot = false;
     let hasCeramicShadow = false;
-    let hasSmoothLighting = false;
+    let hasSurfaceStyle = false;
     let hasAvatarDisplay = false;
     let streetSunlight;
     let roomFloorShadow;
@@ -867,7 +896,8 @@ export class SoftwareRenderer {
         if (object.material.userData.ceramicShadow) hasCeramicShadow = true;
         if (object.castShadow && !object.material.transparent) shadowCasters?.push(object);
         if (object.frustumCulled && !this.viewFrustum.intersectsObject(object)) return;
-        if (object.material.userData.smoothLighting || object.material.userData.propContour) hasSmoothLighting = true;
+        const { smoothLighting, propContour, rearOpeningWall, suppressInk, tabletopPaper } = object.material.userData;
+        if (smoothLighting || propContour || rearOpeningWall || suppressInk || tabletopPaper) hasSurfaceStyle = true;
         const displayLight = object.material.userData.displayLight?.value;
         if (displayLight && (displayLight.x || displayLight.y || displayLight.z || displayLight.w)) hasAvatarDisplay = true;
         if (object.material.transparent) transparent.push(object);
@@ -916,10 +946,10 @@ export class SoftwareRenderer {
       this.avatarDisplayPixels.fill(0);
       target.avatarDisplayPixels = this.avatarDisplayPixels;
     }
-    if (hasSmoothLighting) {
-      this.smoothLightingPixels ??= new Uint8Array(this.depth.length);
-      this.smoothLightingPixels.fill(0);
-      target.smoothLightingPixels = this.smoothLightingPixels;
+    if (hasSurfaceStyle) {
+      this.surfaceStylePixels ??= new Uint8Array(this.depth.length);
+      this.surfaceStylePixels.fill(0);
+      target.surfaceStylePixels = this.surfaceStylePixels;
     }
     for (const mesh of opaque) this.drawMesh(mesh, target);
     for (const mesh of backdrop) this.drawMesh(mesh, target);
@@ -949,7 +979,7 @@ export class SoftwareRenderer {
       this.lightStrength, this.pixelLamps, exposure, this.flash, this.exteriorLift,
       this.sunlight, this.shadowMap.enabled ? this.shadow : null, target.surfaceNormals, riverLevel,
       target.cloudPixels, hasStreet, streetSunlight, target.streetSurfaceTags, roomFloorShadow, cafeCounterShadows,
-      this.cafeContactStrength, scene.tabletopShadows, target.ceramicShadowPixels, target.smoothLightingPixels, target.avatarDisplayPixels,
+      this.cafeContactStrength, scene.tabletopShadows, target.ceramicShadowPixels, target.surfaceStylePixels, target.avatarDisplayPixels,
       cafeDisplayBounce, target.cafeLampOcclusion, cafeDaylight, cafeWindowSky);
     if (outlined || modelOutline) {
       const tolerance = 2 / (target.height * target.projection[5]);
