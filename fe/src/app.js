@@ -17,7 +17,7 @@ import { attachCafePresence } from './presence.js';
 import { attachRoomNotices } from './room-notices.js';
 import { attachAnnouncementBoard } from './announcement-board.js';
 import { attachReports } from './reports.js';
-import { attachAdCarousel } from './ad-carousel.js';
+import { attachSponsorCarousel } from './sponsor-carousel.js';
 import { attachGuestNotebook } from './guest-notebook.js';
 import { createAvatarLabel } from './avatar-label.js';
 import { attachProfileNotebook } from './profile-notebook.js';
@@ -293,7 +293,7 @@ const bulletin = attachAnnouncementBoard({
     scene?.clearKeys();
   }
 });
-const adCarousel = attachAdCarousel();
+const sponsorCarousel = attachSponsorCarousel();
 const tasks = attachTasks({
   isGuest,
   onError: reportError,
@@ -540,7 +540,7 @@ function updateRoomControls() {
   }
   timerStack.hidden = !seated;
   roomStatus.hidden = !scene;
-  updateAdVisibility();
+  updateSponsorVisibility();
   setAttribute(roomStatus, 'aria-label', solo ? '마이룸 현황' : '카페 현황');
   roomOnlineGroup.hidden = solo || !ordered;
   get('report-toggle').hidden = solo;
@@ -551,8 +551,8 @@ function updateRoomControls() {
   waitForBaristaUi(entryLoading.showNewControls(stage));
 }
 
-function updateAdVisibility() {
-  adCarousel.setVisible({
+function updateSponsorVisibility() {
+  sponsorCarousel.setVisible({
     room: Boolean(scene && !inMyRoom() && hasSeat() && activity !== 'focus'),
     bulletin: true
   });
@@ -1428,7 +1428,7 @@ const timer = attachTimer({
     activity = next;
     activityEnd = end;
     focusSessionActive = focusActive;
-    updateAdVisibility();
+    updateSponsorVisibility();
     if (scene) {
       scene.setActivity(activity, focusSessionActive);
       scene.setCoffeeAmount(coffeeSample());

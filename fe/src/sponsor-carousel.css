@@ -1,0 +1,80 @@
+.sponsor-carousel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 5px;
+  background: #fff0d7;
+}
+.room-status > .sponsor-carousel { width: 304px; height: 58px; }
+body:has(#timer-focus-screen[open]) .room-status > .sponsor-carousel,
+.stage:has(#timer-notebook[data-timer-running]:not([hidden])) .room-status > .sponsor-carousel { display: none; }
+#bulletin-sponsor-slot > .sponsor-carousel {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.sponsor-copy {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.sponsor-copy[data-dragging] { scroll-snap-type: none; }
+.sponsor-copy[data-swipe] { user-select: none; }
+@media (any-pointer: fine) {
+  .sponsor-copy[data-swipe] .sponsor-slide { cursor: grab; }
+  .sponsor-copy[data-dragging], .sponsor-copy[data-dragging] .sponsor-slide { cursor: grabbing; }
+}
+.sponsor-slide {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 2px 1px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  scroll-snap-align: start;
+  text-align: left;
+}
+.sponsor-slide:hover { background: #ead9bc; }
+.sponsor-slide:focus-visible { outline-offset: -2px; }
+#bulletin-sponsor-slot .sponsor-slide {
+  --sponsor-fill: #eef0dc;
+  --sponsor-hover: #e5e8cf;
+  min-height: 88px;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 0;
+  background: var(--sponsor-fill);
+}
+#bulletin-sponsor-slot .sponsor-slide:has(.sponsor-art-coffee) { --sponsor-fill: #f6e7d2; --sponsor-hover: #efdfc5; }
+#bulletin-sponsor-slot .sponsor-slide:hover { background: var(--sponsor-hover); }
+.sponsor-art {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 34px;
+  border: 1px solid #aab18b;
+  border-radius: 2px;
+  background: #d8debd;
+  color: #493729;
+}
+.sponsor-art-coffee { background: #eed4b9; border-color: #c79f7b; }
+.sponsor-art .icon { width: 21px; height: 21px; }
+#bulletin-sponsor-slot .sponsor-art { border: 0; background: transparent; }
+#bulletin-sponsor-slot .sponsor-art .icon { width: 26px; height: 26px; }
+.sponsor-text { min-width: 0; white-space: normal; }
+.sponsor-label, .sponsor-title { display: block; }
+.sponsor-label { color: var(--muted); font-size: .625rem; }
+.sponsor-title { font-size: .76rem; line-height: 1.35; overflow-wrap: anywhere; }
+@media (max-width: 960px) {
+  .room-status > .sponsor-carousel { display: none; }
+}
