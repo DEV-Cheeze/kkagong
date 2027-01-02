@@ -2,7 +2,10 @@ package kkagong.be.domain.room.service;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -50,6 +53,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 public class RoomService {
 
   private static final String MEMBER_UPDATED = "ROOM_MEMBER_UPDATED";
+  private static final Duration CHEER_NOTE_COOLDOWN = Duration.ofSeconds(30);
 
   private final RoomManager roomManager;
   private final RoomStateRepository roomStateRepository;
@@ -59,6 +63,8 @@ public class RoomService {
   private final RoomSubscriptionInterceptor roomSubscriptions;
   private final GuestRestrictionService restrictions;
   private final Clock clock;
+  private final Cache<Long, Instant> nextCheerNoteAt = Caffeine.newBuilder()
+      .expireAfterWrite(CHEER_NOTE_COOLDOWN).build();
 
   public RoomInfoResponse joinRoom(long guestId) {
     synchronized (restrictions.lockFor(guestId)) {
@@ -183,10 +189,15 @@ public class RoomService {
               && sessions.isGuestConnected(member.guestId(), sentAt))
           .findFirst()
           .orElseThrow(() -> new ErrorException(ErrorCode.ROOM_PARTICIPATION_CHANGED));
+      Instant availableAt = nextCheerNoteAt.getIfPresent(guestId);
+      if (availableAt != null && sentAt.isBefore(availableAt)) {
+        throw new ErrorException(ErrorCode.CHEER_NOTE_COOLDOWN);
+      }
       messageSender.sendToGuest(Long.toString(recipient.guestId()), "/queue/cheer-notes", Map.of(
           "type", "CAFE_CHEER_NOTE", "data", Map.of(
               "id", UUID.randomUUID(), "sender", profile.nickname(), "sentAt", sentAt.toString(),
               "recipientId", recipientId, "messageId", messageId, "paperId", paperId)));
+      nextCheerNoteAt.put(guestId, sentAt.plus(CHEER_NOTE_COOLDOWN));
     }
   }
 
