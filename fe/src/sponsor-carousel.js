@@ -9,9 +9,9 @@ function mountCarousel(slot, template) {
   slot.prepend(carousel);
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   const hover = matchMedia('(hover: hover)');
-  const viewport = carousel.querySelector('.ad-copy');
-  const slides = [...viewport.querySelectorAll('.ad-slide')];
-  const announcement = carousel.querySelector('[data-ad-announcement]');
+  const viewport = carousel.querySelector('.sponsor-copy');
+  const slides = [...viewport.querySelectorAll('.sponsor-slide')];
+  const announcement = carousel.querySelector('[data-sponsor-announcement]');
   const canSwipe = slides.length > 1;
   let selected = 0;
   let drag;
@@ -29,7 +29,7 @@ function mountCarousel(slot, template) {
     const slide = slides[selected];
     slide.inert = false;
     if (moveFocus) slide.focus({ preventScroll: true });
-    else if (autoplayTarget === undefined) announcement.textContent = slide.querySelector('.ad-title').textContent;
+    else if (autoplayTarget === undefined) announcement.textContent = slide.querySelector('.sponsor-title').textContent;
     if (selected === autoplayTarget) autoplayTarget = undefined;
     restartAutoplay();
   }
@@ -71,8 +71,8 @@ function mountCarousel(slot, template) {
   viewport.toggleAttribute('data-swipe', canSwipe);
   slides.forEach((slide, index) => {
     slide.inert = index !== selected;
-    if (slide.dataset.adTarget) {
-      slide.addEventListener('click', () => document.getElementById(slide.dataset.adTarget).click());
+    if (slide.dataset.sponsorTarget) {
+      slide.addEventListener('click', () => document.getElementById(slide.dataset.sponsorTarget).click());
     }
   });
 
@@ -150,16 +150,16 @@ function mountCarousel(slot, template) {
   };
 }
 
-export function attachAdCarousel() {
+export function attachSponsorCarousel() {
   const get = id => document.getElementById(id);
-  const template = get('ad-carousel-template');
-  const showRoomAd = mountCarousel(get('room-status'), template);
-  const showBulletinAd = mountCarousel(get('bulletin-ad-slot'), template);
+  const template = get('sponsor-carousel-template');
+  const showRoomBanner = mountCarousel(get('room-status'), template);
+  const showBulletinBanner = mountCarousel(get('bulletin-sponsor-slot'), template);
 
   return {
     setVisible({ room, bulletin }) {
-      showRoomAd(room);
-      showBulletinAd(bulletin);
+      showRoomBanner(room);
+      showBulletinBanner(bulletin);
     }
   };
 }
