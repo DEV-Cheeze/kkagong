@@ -1,7 +1,7 @@
 import { defaultCafeLampAppearance, lampBounce, lampGain, lightningBounce, room, roomExposure, sampleCafeLampLight, softenLampHighlights, trackLightColor, worldLampBounds } from './cafe-lighting.js';
 import { cafeLampReferenceDaylight, localCafeDaylight, windowDaylightReach } from './cafe-daylight.js';
 import { sampleCafeWindowSky } from './cafe-window-occlusion.js';
-import { minFloorIncidence, minSunIncidence, sampleWindowSunlight, sunVisibilityAt } from './window-sunlight.js';
+import { minFloorIncidence, minSunIncidence, moonlightEnergy, sampleWindowSunlight, sunVisibilityAt } from './window-sunlight.js';
 import { asphaltSunlitFill, asphaltSunlitGain, leafSunlitFill, lightStreetChannel, shadowTint, streetLightStartZ, sunlitFill, sunlitGain } from './street-sunlight.js';
 import { floorShadowTint, sampleRoomFloorShadow } from './cafe-floor-shadow.js';
 import { counterShadowTint, counterTop, sampleCounterShadow } from './counter-lighting.js';
@@ -204,10 +204,20 @@ export function paintPixelEdges(colors, depth, width, height, perspective, grade
         b += displayBounce * displayBounceTint[2] * (56 + .78 * ((source >>> 16) & 255));
       }
       if (sunAmount > 0 || frameShade > 0) {
-        const base = (1 - frameShade) * (1 - sunAmount);
-        r = r * base + sunTint[0] * sunAmount;
-        g = g * base + sunTint[1] * sunAmount;
-        b = b * base + sunTint[2] * sunAmount;
+        if (sunlight.moonlit) {
+          const energy = moonlightEnergy(sunAmount, (.2126 * r + .7152 * g + .0722 * b) / 255);
+          const red = sunTint[0] * (.25 + .75 * (source & 255) / 255);
+          const green = sunTint[1] * (.25 + .75 * ((source >>> 8) & 255) / 255);
+          const blue = sunTint[2] * (.25 + .75 * ((source >>> 16) & 255) / 255);
+          r = Math.sqrt(r * r + energy * red * red);
+          g = Math.sqrt(g * g + energy * green * green);
+          b = Math.sqrt(b * b + energy * blue * blue);
+        } else {
+          const base = (1 - frameShade) * (1 - sunAmount);
+          r = r * base + sunTint[0] * sunAmount;
+          g = g * base + sunTint[1] * sunAmount;
+          b = b * base + sunTint[2] * sunAmount;
+        }
       }
       if (counterShade > 0) {
         r *= 1 - counterShade * counterShadowTint[0];

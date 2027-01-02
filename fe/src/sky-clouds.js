@@ -134,6 +134,19 @@ export function createCloudField(seed) {
   let clearAmount = defaultCloudAmount;
   const shows = (cloud, weather) => weather === 'clear' ? cloud.minimumAmount <= clearAmount : !cloud.clearOnly;
   const place = {};
+  function lightTransmission(look, seconds, [dx, dy, dz], shade) {
+    let transmission = 1;
+    for (const cloud of clouds) {
+      if (!shows(cloud, look.weather)) continue;
+      const { x, y, z, sx, sy, sz, fade } = cloudPlacement(cloud, seconds, weatherClouds.clear, place);
+      const distance = x * dx + y * dy + z * dz;
+      if (fade < .01 || distance <= 0 || Math.hypot(x - distance * dx, y - distance * dy, z - distance * dz) > 1.6 * sx) continue;
+      const coverage = lightThroughPuffs(forms[cloud.form], x / sx, y / sy, z / sz, dx / sx, dy / sy, dz / sz);
+      transmission *= 1 - shade * fade * coverage;
+      if (transmission < .07) break;
+    }
+    return Math.max(.07, transmission);
+  }
   return {
     forms, clouds, shows,
     get clearAmount() { return clearAmount; },
@@ -145,18 +158,10 @@ export function createCloudField(seed) {
     },
     sunlight(look, seconds) {
       if (look.sunOpacity < .012 || look.cloudLight < .01) return 1;
-      const [dx, dy, dz] = look.solarVector;
-      let transmission = 1;
-      for (const cloud of clouds) {
-        if (!shows(cloud, look.weather)) continue;
-        const { x, y, z, sx, sy, sz, fade } = cloudPlacement(cloud, seconds, weatherClouds.clear, place);
-        const distance = x * dx + y * dy + z * dz;
-        if (fade < .01 || distance <= 0 || Math.hypot(x - distance * dx, y - distance * dy, z - distance * dz) > 1.6 * sx) continue;
-        const coverage = lightThroughPuffs(forms[cloud.form], x / sx, y / sy, z / sz, dx / sx, dy / sy, dz / sz);
-        transmission *= 1 - .93 * look.cloudLight * fade * coverage;
-        if (transmission < .07) break;
-      }
-      return Math.max(.07, transmission);
+      return lightTransmission(look, seconds, look.solarVector, .93 * look.cloudLight);
+    },
+    moonlight(look, seconds) {
+      return look.moonBeam >= .004 ? lightTransmission(look, seconds, look.lunarVector, .93) : 1;
     }
   };
 }

@@ -1,7 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { ceilingLamps, room } from './cafe-lighting.js';
-import { blurShadowTile, captureCasters, rasterizeShadowTile } from './shadow-raster.js';
-import { sampleWindowSunlight } from './window-sunlight.js';
+import { blurShadowTile, captureCasters, createCasterCapture, rasterizeShadowTile } from './shadow-raster.js';
+import { moonExposure, sampleWindowSunlight } from './window-sunlight.js';
 
 const size = 128;
 export const tabletopShadowLimit = 8;
@@ -38,7 +38,7 @@ function shadowDirection(table, models, lights, lampLevel, sun, transmission, sa
         sunPower = Math.max(sunPower, sample.light);
       }
     }
-    if (!sun.moonlit) sunPower *= transmission;
+    sunPower *= transmission * (sun.moonlit ? moonExposure.gain : 1);
   }
   let flux = sunPower;
   let slopeX = 0, slopeZ = 0;

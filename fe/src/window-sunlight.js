@@ -2,13 +2,18 @@ import * as THREE from './vendor/three.module.min.js';
 
 export const sunPaneLimit = 6;
 export const sunBlockerLimit = 2;
-export const frameShade = .22;
 export const sunlightShadowBias = .016;
 export const minSunIncidence = .025;
 export const minFloorIncidence = .28;
 export const minShadowIncidence = .14;
-export const sunFeather = { near: .014, growth: .0045, limit: .044, spillWidth: 1.9, spillStrength: .16, frameShade };
+export const sunFeather = { near: .014, growth: .0045, limit: .044, spillWidth: 1.9, spillStrength: .16, frameShade: .22 };
 export const cafeSunFeather = { near: .032, growth: .012, limit: .104, spillWidth: 2.35, spillStrength: .29, frameShade: .12 };
+const moonFeather = { near: .065, growth: .025, limit: .23, spillWidth: 2.1, spillStrength: .23, frameShade: 0 };
+export const moonExposure = { dim: .18, bright: .60, gain: .36 };
+
+export function moonlightEnergy(amount, brightness) {
+  return amount * moonExposure.gain * (1 - THREE.MathUtils.smoothstep(brightness, moonExposure.dim, moonExposure.bright));
+}
 
 function projectBlockers(blockers, plane, [slopeX, slopeY]) {
   const length = Math.hypot(slopeX, slopeY);
@@ -51,12 +56,12 @@ export function projectWindowLight(look, window, blind) {
   }
   if (!panes.length) return null;
 
-  const feather = window.feather ?? sunFeather;
   const tint = new THREE.Color(moonlit ? look.moonColor : look.beamColor).getHex(THREE.SRGBColorSpace);
+  const feather = moonlit ? moonFeather : window.feather ?? sunFeather;
   return {
     min: window.min, max: window.max, z: window.z, direction, slope, outline, panes,
     blockers: projectBlockers(window.blockers ?? [], window.z, slope),
-    feather, spread: feather.growth / Math.max(.25, Math.abs(direction[2])),
+    spread: feather.growth / Math.max(.25, Math.abs(direction[2])), feather,
     amount, moonlit, sourceColor: moonlit ? look.moonColor : look.sunColor,
     color: [(tint >>> 16) / 255, (tint >>> 8 & 255) / 255, (tint & 255) / 255]
   };
